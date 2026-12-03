@@ -217,26 +217,32 @@ pub fn named_tools<'a>(page: &'a Value, names: &[String]) -> impl Iterator<Item 
         })
 }
 
-/// Bytes of an input schema a failed call carries; a larger one is named
-/// for a `tools/list` fetch instead.
-const CORRECTION_SCHEMA: usize = 8_000;
-/// Closest tool names a call to an unknown tool carries.
+/// Bytes of corrections one `mcp_request` result carries, so a batch of
+/// refused calls stays within the result budget.
+pub const CORRECTION_ROOM: usize = 6_000;
 const SUGGESTIONS: usize = 5;
 
 /// What a `tools/call` to `name` that the server refused needs to succeed
 /// on its next try, from the server's whole tool list: the tool's input
-/// schema when it exists, else the closest tool names.
-pub fn correction(tools: &[Value], name: &str) -> Value {
+/// schema when it exists and fits in `room` bytes, else the closest tool
+/// names. A `gated` call may have taken effect before the server refused
+/// it, so its guidance says to check before calling again.
+pub fn correction(tools: &[Value], name: &str, gated: bool, room: usize) -> Value {
     if let Some(tool) = tools.iter().find(|t| t["name"] == name) {
         let schema = advertised_tool(tool.clone())["inputSchema"].take();
-        if schema.to_string().len() <= CORRECTION_SCHEMA {
-            return json!({
-                "input_schema": schema,
-                "next": format!("Call {name} again with arguments that match input_schema."),
-            });
+        let next = if gated {
+            format!(
+                "Check whether {name} took effect before you call it again with arguments \
+                 that match its input schema."
+            )
+        } else {
+            format!("Call {name} again with arguments that match its input schema.")
+        };
+        if schema.to_string().len() <= room {
+            return json!({ "input_schema": schema, "next": next });
         }
         return json!({ "next": format!(
-            "Read {name}'s input schema with tools/list and params {{\"names\": [\"{name}\"]}}."
+            "{next} Read the schema with tools/list and params {{\"names\": [\"{name}\"]}}."
         ) });
     }
     let mut scored: Vec<(usize, usize, &str)> = tools
@@ -663,17 +669,25 @@ mod tests {
             json!({ "name": "pull_request_read", "inputSchema": { "$schema": "x", "type": "object",
                 "properties": { "pullNumber": { "type": "number" } } } }),
         ];
-        let guessed = correction(&tools, "workflow_runs_list");
+        let guessed = correction(&tools, "workflow_runs_list", false, CORRECTION_ROOM);
         assert_eq!(guessed["unknown_tool"], "workflow_runs_list");
         assert_eq!(guessed["suggestions"][0], "list_workflow_runs");
         assert_eq!(
-            correction(&tools, "listWorkflowRuns")["suggestions"][0],
+            correction(&tools, "listWorkflowRuns", false, CORRECTION_ROOM)["suggestions"][0],
             "list_workflow_runs",
             "camelCase splits into the same words"
         );
         assert_eq!(
-            correction(&tools, "pull_request_read")["input_schema"],
+            correction(&tools, "pull_request_read", false, CORRECTION_ROOM)["input_schema"],
             json!({ "type": "object", "properties": { "pullNumber": { "type": "number" } } })
+        );
+        let cramped = correction(&tools, "pull_request_read", true, 10);
+        assert!(cramped.get("input_schema").is_none());
+        assert_eq!(
+            cramped["next"],
+            "Check whether pull_request_read took effect before you call it again with \
+             arguments that match its input schema. Read the schema with tools/list and \
+             params {\"names\": [\"pull_request_read\"]}."
         );
     }
 

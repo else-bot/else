@@ -24,6 +24,9 @@ pub struct ToolsRead {
     pub changed: bool,
 }
 
+/// Records the skill `bot_id` read. A different skill than the one it read
+/// before drops the tool names it read with the old one, since a replaced
+/// installation may serve other tools.
 pub async fn record_skill(
     pool: &SqlitePool,
     bot_id: Uuid,
@@ -32,7 +35,12 @@ pub async fn record_skill(
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO mcp_reads (bot_id, mcp_id, skill_digest) VALUES (?, ?, ?)
-         ON CONFLICT (bot_id, mcp_id) DO UPDATE SET skill_digest = excluded.skill_digest",
+         ON CONFLICT (bot_id, mcp_id) DO UPDATE SET
+             tools = CASE WHEN skill_digest IS NULL OR skill_digest = excluded.skill_digest
+                     THEN tools END,
+             tools_changed = CASE WHEN skill_digest IS NULL OR skill_digest = excluded.skill_digest
+                             THEN tools_changed ELSE 0 END,
+             skill_digest = excluded.skill_digest",
     )
     .bind(bot_id)
     .bind(mcp_id)

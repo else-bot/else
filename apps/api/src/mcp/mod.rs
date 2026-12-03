@@ -56,10 +56,10 @@ pub enum Error {
     Paused,
     #[error("{0}")]
     Secret(String),
-    /// The server answered with a JSON-RPC error that means it ran nothing:
-    /// an unknown method or tool, or invalid params.
-    #[error("The MCP server refused the request: {0}")]
-    Refused(String),
+    /// The server answered with a JSON-RPC error for an unknown method or
+    /// tool, or invalid params. Its text may echo credentials, so it stays out.
+    #[error("The MCP server rejected the request: an unknown tool or invalid arguments.")]
+    Refused,
 }
 
 impl Error {
@@ -77,7 +77,7 @@ impl Error {
             Self::Timeout => "timeout",
             Self::Paused => "paused",
             Self::Secret(_) => "secret_unavailable",
-            Self::Refused(_) => "refused",
+            Self::Refused => "refused",
         }
     }
 }

@@ -365,7 +365,7 @@ fn agent(input: &TurnInput, project: &str, delegation_rules: &str) -> String {
          latest [else.bot installed MCPs] block lists them with what you read before. Before \
          using one, read its skill with mcp_list and its id unless the block marks the skill \
          read and unchanged. Then use mcp_request: tools/list for its tool index unless the \
-         block lists its tools, tools/list with names for the schemas of tools whose \
+         block lists its tools, unchanged and including the one you need, tools/list with names for the schemas of tools whose \
          arguments you do not know, and tools/call, with calls to batch a loop over items or \
          pages. mcp_connect starts the owner's \
          sign-in card; auth_required with parked \

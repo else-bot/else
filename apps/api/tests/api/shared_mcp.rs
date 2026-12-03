@@ -748,5 +748,19 @@ async fn a_bot_keeps_what_it_read_and_a_refused_call_carries_its_correction() {
         Some(true),
         "another bot's newer list flags the names this bot read"
     );
+    let reader_id: Uuid = sqlx::query_scalar("SELECT id FROM bots WHERE name = 'Reader'")
+        .fetch_one(&app.db.pool)
+        .await
+        .unwrap();
+    else_api::db::mcp_reads::record_skill(&app.db.pool, reader_id, "ci", &"f".repeat(64))
+        .await
+        .unwrap();
+    let reads = else_api::db::mcp_reads::for_bot(&app.db.pool, reader_id)
+        .await
+        .unwrap();
+    assert_eq!(
+        reads["ci"].tools, None,
+        "names read with an earlier skill are dropped when a new skill is read"
+    );
     h.release(third).await;
 }

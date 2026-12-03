@@ -507,8 +507,6 @@ impl From<sqlx::Error> for PrepareError {
     }
 }
 
-/// Run `op` up to [`FINISH_ATTEMPTS`] times, backing off from 100 ms to 5 s
-/// between tries, and return its last error.
 /// The installed shared MCPs with what `bot_id` already read of each. A bot
 /// whose reads cannot be loaded gets the list without them, so it reads again.
 async fn installed_mcps(
@@ -551,6 +549,8 @@ async fn installed_mcps(
         .collect())
 }
 
+/// Run `op` up to [`FINISH_ATTEMPTS`] times, backing off from 100 ms to 5 s
+/// between tries, and return its last error.
 async fn with_backoff<E: std::fmt::Display, F: Future<Output = Result<(), E>>>(
     turn_id: Uuid,
     what: &str,

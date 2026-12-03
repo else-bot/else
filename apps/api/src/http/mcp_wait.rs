@@ -238,7 +238,7 @@ async fn check(
             message: error.to_string(),
             permanent: !matches!(
                 error,
-                Error::Connection | Error::Http(_) | Error::Timeout | Error::Io(_)
+                Error::Connection | Error::Http(_) | Error::Timeout | Error::Io(_) | Error::Refused
             ),
         }),
     }
@@ -308,7 +308,7 @@ async fn qualify(library: &Library, mcp_id: &str, tool: &str) -> Result<(), Unqu
             format!("Listing the MCP's tools failed: {error}"),
             !matches!(
                 error,
-                Error::Connection | Error::Http(_) | Error::Timeout | Error::Io(_)
+                Error::Connection | Error::Http(_) | Error::Timeout | Error::Io(_) | Error::Refused
             ),
         )),
     }

@@ -252,12 +252,23 @@ async fn remember_tools(state: &AppState, reader: Option<Uuid>, id: &PackageId, 
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|t| t["name"].as_str().map(str::to_owned))
+        .filter_map(|t| t["name"].as_str())
+        .filter(|name| plain_tool_name(name))
+        .map(str::to_owned)
         .collect();
     let id = String::from(id.clone());
     if let Err(error) = crate::db::mcp_reads::record_tools(&state.db, reader, &id, names).await {
         tracing::warn!(%error, "recording an MCP tool list failed");
     }
+}
+
+/// A tool name the installed-MCPs block can show as it is: the MCP
+/// specification's characters only, so a name cannot add lines to the block.
+fn plain_tool_name(name: &str) -> bool {
+    (1..=MAX_TOOL_NAME).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'/'))
 }
 
 /// The server's whole tool list, for correcting a refused call; `None`
@@ -287,7 +298,7 @@ async fn whole_tool_list(state: &AppState, id: &PackageId) -> Option<Vec<Value>>
 /// it, or its tool error says the tool does not exist.
 fn needs_correction(outcome: Result<&Value, &Error>) -> bool {
     match outcome {
-        Err(Error::Refused(_)) => true,
+        Err(Error::Refused) => true,
         Ok(result) => result["isError"] == true && super::mcp_result::names_unknown_tool(result),
         Err(_) => false,
     }
@@ -473,9 +484,15 @@ async fn run(c: Call<'_>, op: Op) -> ToolResult {
             upstream_error = matches!(&result, Ok((value, _)) if value["isError"] == true);
             let correction = match &called {
                 Some(name) if needs_correction(result.as_ref().map(|(value, _)| value)) => {
-                    whole_tool_list(state, &request.id)
-                        .await
-                        .map(|tools| super::mcp_result::correction(&tools, name))
+                    whole_tool_list(state, &request.id).await.map(|tools| {
+                        let gated = request.effect.is_some_and(|e| e != Effect::Local);
+                        super::mcp_result::correction(
+                            &tools,
+                            name,
+                            gated,
+                            super::mcp_result::CORRECTION_ROOM,
+                        )
+                    })
                 }
                 _ => None,
             };
@@ -669,9 +686,17 @@ async fn batch(
     if !refused.is_empty()
         && let Some(tools) = whole_tool_list(state, id).await
     {
+        let mut room = super::mcp_result::CORRECTION_ROOM;
         for i in refused {
-            value["results"][i]["correction"] =
-                super::mcp_result::correction(&tools, &calls[i].name);
+            let call = &calls[i];
+            let gated = call.effect != Effect::Local;
+            let correction = super::mcp_result::correction(&tools, &call.name, gated, room);
+            let size = correction.to_string().len();
+            if size > room {
+                break;
+            }
+            room -= size;
+            value["results"][i]["correction"] = correction;
         }
     }
     let value = fitted_batch(state, grant, id, value).await;
@@ -712,7 +737,9 @@ fn summarized(
         .zip(outcomes)
         .map(|(call, outcome)| match outcome {
             // The request may have reached the MCP before the answer was lost.
-            Err(error @ (Error::Timeout | Error::Connection)) if call.effect != Effect::Local => {
+            Err(error @ (Error::Timeout | Error::Connection | Error::Refused))
+                if call.effect != Effect::Local =>
+            {
                 unknown = true;
                 json!({"name": call.name, "status": "unknown",
                     "error": {"code": error.code(), "message": error.to_string()}})
@@ -1214,12 +1241,15 @@ mod tests {
     }
 
     #[test]
-    fn a_gated_call_the_server_refused_failed_without_running() {
+    fn a_gated_call_the_server_refused_has_an_unknown_outcome() {
         let calls = [call("create_ticket", Effect::External)];
-        let refused = Error::Refused("unknown tool \"create_ticket\"".into());
-        let (value, ending, _) = summarized(&id(), &calls, vec![Err(refused)], None);
-        assert_eq!(ending, Ending::Failed);
-        assert_eq!(value["results"][0]["status"], "error");
+        let (value, ending, _) = summarized(&id(), &calls, vec![Err(Error::Refused)], None);
+        assert_eq!(
+            ending,
+            Ending::Unknown,
+            "a handler may refuse after a partial effect"
+        );
+        assert_eq!(value["results"][0]["status"], "unknown");
         assert_eq!(value["results"][0]["error"]["code"], "refused");
     }
 

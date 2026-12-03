@@ -251,10 +251,13 @@ impl McpMemory {
             Some(digest) if current == Some(digest.as_str()) => SkillRead::Current,
             Some(_) => SkillRead::Changed,
         };
-        Self {
-            skill,
-            tools: read.tools,
-        }
+        // A changed skill may come with a replaced server, so the names read
+        // with the old one are stale too.
+        let tools = read.tools.map(|tools| crate::db::mcp_reads::ToolsRead {
+            changed: tools.changed || skill == SkillRead::Changed,
+            ..tools
+        });
+        Self { skill, tools }
     }
 }
 
