@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use super::grok_home;
 use crate::app::providers::{FailureCode, TurnOutcome, Usage};
-use crate::app::tools::{DEFERRED_TOOLS, SERVER_NAME, TOOL_NAMES};
+use crate::app::tools::{SERVER_NAME, TOOL_NAMES};
 use crate::providers::cli::attempt::{Event, Protocol, StopCause, Violation};
 use crate::providers::cli::json::Fields;
 use crate::providers::cli::stream_json;
@@ -79,21 +79,17 @@ impl Tracker {
     /// A use_tool target Grok refuses without running it, so the model can
     /// retry and none is a policy breach. Grok's use_tool runs only
     /// server__tool MCP names: it refuses an unqualified name, such as its
-    /// own search_tool or a bare else.bot tool name. It also refuses an
-    /// else.bot tool under a name its catalog lacks: Claude's
-    /// mcp__elsebot__<tool> from memory, or a deferred tool named directly
-    /// instead of through elsebot__use_tool.
+    /// own search_tool or a bare else.bot tool name. It also refuses any
+    /// elsebot name missing from its catalog, such as Claude's
+    /// mcp__elsebot__<tool>, its own search_tool under the elsebot prefix, or
+    /// a deferred tool named directly; such a name could reach only else.bot.
     fn refused(&self, target: &str) -> bool {
-        if !target.contains("__") {
-            return true;
-        }
-        let tool = target
-            .trim_prefix("mcp__")
-            .strip_prefix(SERVER_NAME)
-            .and_then(|rest| rest.strip_prefix("__"));
-        tool.is_some_and(|tool| {
-            self.mcp && (TOOL_NAMES.contains(&tool) || DEFERRED_TOOLS.contains(&tool))
-        })
+        !target.contains("__")
+            || self.mcp
+                && target
+                    .trim_prefix("mcp__")
+                    .strip_prefix(SERVER_NAME)
+                    .is_some_and(|rest| rest.starts_with("__"))
     }
 
     fn check_model(&self, model: &Value) -> Result<(), Violation> {
