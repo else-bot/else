@@ -169,6 +169,10 @@ impl Connection {
                     tracing::warn!(error = %logged, %method, "MCP request failed");
                     return Err(transport_error(error.error.as_ref()));
                 }
+                Ok(Err(rmcp::ServiceError::McpError(error))) if ran_nothing(error.code) => {
+                    let message = task_secrets::redact(&error.message, &self.redact);
+                    return Err(Error::Refused(message.chars().take(500).collect()));
+                }
                 Ok(Err(error)) => {
                     let error = task_secrets::redact(&error.to_string(), &self.redact);
                     tracing::warn!(%error, %method, "MCP request failed");
@@ -193,6 +197,19 @@ impl Connection {
         }
         let _ = self.service.close_with_timeout(CLOSE_TIMEOUT).await;
     }
+}
+
+/// JSON-RPC errors a server returns before it runs anything. Any other
+/// error may follow a partial effect, so its outcome stays unknown.
+fn ran_nothing(code: rmcp::model::ErrorCode) -> bool {
+    use rmcp::model::ErrorCode;
+    [
+        ErrorCode::PARSE_ERROR,
+        ErrorCode::INVALID_REQUEST,
+        ErrorCode::METHOD_NOT_FOUND,
+        ErrorCode::INVALID_PARAMS,
+    ]
+    .contains(&code)
 }
 
 fn transport_error(error: &(dyn std::error::Error + 'static)) -> Error {

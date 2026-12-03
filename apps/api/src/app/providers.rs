@@ -216,6 +216,46 @@ pub struct InstalledMcp {
     pub id: String,
     pub name: String,
     pub description: String,
+    /// What this turn's bot already read of it.
+    pub memory: McpMemory,
+}
+
+/// What a bot already read of one shared MCP, so it skips reads whose
+/// answer has not changed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct McpMemory {
+    pub skill: SkillRead,
+    /// Tool names from the bot's last whole `tools/list` index.
+    pub tools: Option<crate::db::mcp_reads::ToolsRead>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SkillRead {
+    #[default]
+    Unread,
+    /// The bot read the skill and documentation installed now.
+    Current,
+    /// The bot read an earlier skill or documentation.
+    Changed,
+}
+
+impl McpMemory {
+    /// `read` against the package's current skill digest; a package whose
+    /// files could not be read counts as changed, so the bot reads again.
+    pub fn new(read: Option<crate::db::mcp_reads::Read>, current: Option<&str>) -> Self {
+        let Some(read) = read else {
+            return Self::default();
+        };
+        let skill = match read.skill_digest {
+            None => SkillRead::Unread,
+            Some(digest) if current == Some(digest.as_str()) => SkillRead::Current,
+            Some(_) => SkillRead::Changed,
+        };
+        Self {
+            skill,
+            tools: read.tools,
+        }
+    }
 }
 
 /// The saved task a turn runs instead of an owner message.
@@ -802,7 +842,32 @@ pub trait Provider: Send + Sync {
 
 #[cfg(test)]
 mod tests {
-    use super::{FailureCode, Unknown};
+    use super::{FailureCode, McpMemory, SkillRead, Unknown};
+
+    #[test]
+    fn a_skill_read_is_current_only_while_its_digest_matches() {
+        use crate::db::mcp_reads::Read;
+        let read = |digest: &str| {
+            Some(Read {
+                skill_digest: Some(digest.into()),
+                tools: None,
+            })
+        };
+        assert_eq!(McpMemory::new(None, Some("a")).skill, SkillRead::Unread);
+        assert_eq!(
+            McpMemory::new(read("a"), Some("a")).skill,
+            SkillRead::Current
+        );
+        assert_eq!(
+            McpMemory::new(read("a"), Some("b")).skill,
+            SkillRead::Changed
+        );
+        assert_eq!(
+            McpMemory::new(read("a"), None).skill,
+            SkillRead::Changed,
+            "an unreadable package is read again"
+        );
+    }
 
     #[tokio::test]
     async fn failure_codes_keep_their_stored_strings() {

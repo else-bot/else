@@ -3,13 +3,18 @@
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::app::providers::{DelegationContext, InstalledMcp, Origin, TurnInput};
+use crate::app::providers::{
+    DelegationContext, InstalledMcp, McpMemory, Origin, SkillRead, TurnInput,
+};
 
 /// Which representative turn to export.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Turn {
     /// The main bot answering the owner in its own conversation.
     Owner,
+    /// [`Turn::Owner`] for a bot that read GitHub's skill and tool index in
+    /// earlier conversations.
+    McpRead,
     /// A task the main bot delegated to Research for an owner request, at
     /// the depth limit so it cannot delegate.
     DelegatedTask,
@@ -30,7 +35,7 @@ pub enum Turn {
 /// A representative turn. Keep schemas on the same path as MCP tools/list.
 pub fn export(turn: Turn) -> Value {
     let delegation = match turn {
-        Turn::Owner => DelegationContext {
+        Turn::Owner | Turn::McpRead => DelegationContext {
             origin: Origin::OwnerRequest,
             main_bot: true,
             can_create_bot: true,
@@ -85,7 +90,7 @@ pub fn export(turn: Turn) -> Value {
     };
     let input = TurnInput {
         bot_id: match turn {
-            Turn::Owner => Uuid::from_u128(1),
+            Turn::Owner | Turn::McpRead => Uuid::from_u128(1),
             Turn::DelegatedTask
             | Turn::RoutineTask
             | Turn::MailEvent
@@ -97,7 +102,7 @@ pub fn export(turn: Turn) -> Value {
         turn_id: Uuid::from_u128(3),
         turn_no: 1,
         bot_name: match turn {
-            Turn::Owner => "Main".into(),
+            Turn::Owner | Turn::McpRead => "Main".into(),
             Turn::DelegatedTask
             | Turn::RoutineTask
             | Turn::MailEvent
@@ -136,6 +141,19 @@ pub fn export(turn: Turn) -> Value {
             id: "github".into(),
             name: "GitHub".into(),
             description: "Repositories, issues, and pull requests.".into(),
+            memory: if turn == Turn::McpRead {
+                McpMemory {
+                    skill: SkillRead::Current,
+                    tools: Some(crate::db::mcp_reads::ToolsRead {
+                        names: ["get_pull_request", "issue_read", "list_pull_requests"]
+                            .map(String::from)
+                            .to_vec(),
+                        changed: false,
+                    }),
+                }
+            } else {
+                McpMemory::default()
+            },
         }]),
         handoff: None,
         jobs: vec![],

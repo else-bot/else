@@ -56,6 +56,10 @@ pub enum Error {
     Paused,
     #[error("{0}")]
     Secret(String),
+    /// The server answered with a JSON-RPC error that means it ran nothing:
+    /// an unknown method or tool, or invalid params.
+    #[error("The MCP server refused the request: {0}")]
+    Refused(String),
 }
 
 impl Error {
@@ -73,6 +77,7 @@ impl Error {
             Self::Timeout => "timeout",
             Self::Paused => "paused",
             Self::Secret(_) => "secret_unavailable",
+            Self::Refused(_) => "refused",
         }
     }
 }
@@ -495,6 +500,11 @@ impl Package {
             .collect()
     }
 
+    /// What `mcp_list` returns a bot to read, as [`skill_digest`].
+    pub fn skill_digest(&self) -> String {
+        skill_digest(&self.skill, &self.documentation)
+    }
+
     /// The approval card text for replacing this package with `input`.
     pub fn replacement(&self, input: &Installation) -> String {
         let mut changed = Vec::new();
@@ -741,6 +751,40 @@ fn exchange(a: &Path, b: &Path) -> std::io::Result<()> {
         b,
         RenameFlags::EXCHANGE,
     )?)
+}
+
+/// A digest of an MCP's skill and documentation, so a bot that read them
+/// learns when either changed.
+pub fn skill_digest(skill: &str, documentation: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(skill);
+    hash.update([0]);
+    hash.update(documentation);
+    hash.finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// The current [`skill_digest`] of each of `ids` installed under `root`.
+/// A package that cannot be read is left out.
+pub async fn skill_digests(
+    root: PathBuf,
+    ids: Vec<PackageId>,
+) -> std::collections::HashMap<String, String> {
+    tokio::task::spawn_blocking(move || {
+        ids.into_iter()
+            .filter_map(|id| {
+                let path = root.join(&id.0);
+                let skill = read_file(&path.join("SKILL.md")).ok()?;
+                let documentation = read_file(&path.join("README.md")).ok()?;
+                Some((id.0, skill_digest(&skill, &documentation)))
+            })
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
 }
 
 /// The packages installed under `root`, sorted by name. Reads only the

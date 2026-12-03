@@ -610,3 +610,143 @@ async fn a_local_batch_returns_every_result_in_order_with_its_own_errors() {
     assert_eq!(body["calls"], 13, "no refused batch reached the MCP");
     h.release(turn).await;
 }
+
+/// Answers unknown tools and missing arguments with JSON-RPC errors, as
+/// servers built on the official SDKs do, and lists one more tool once
+/// `grow` is called.
+const REFUSING: &str = r#"
+import json, sys
+grown = False
+for line in sys.stdin:
+    m = json.loads(line)
+    if 'id' not in m: continue
+    out = {'jsonrpc':'2.0','id':m['id']}
+    if m['method'] == 'initialize':
+        out['result'] = {'protocolVersion': m['params']['protocolVersion'], 'serverInfo': {'name':'ci','version':'1'}, 'capabilities':{'tools':{}}}
+    elif m['method'] == 'tools/list':
+        tools = [{'name':'echo','inputSchema':{'type':'object'}}, {'name':'list_workflow_runs','inputSchema':{'type':'object','properties':{'repo':{'type':'string'}},'required':['repo']}}]
+        if grown: tools.append({'name':'get_job_logs','inputSchema':{'type':'object'}})
+        out['result'] = {'tools': tools}
+    elif m['method'] == 'tools/call':
+        name, args = m['params']['name'], m['params'].get('arguments') or {}
+        if name == 'grow':
+            grown = True
+            out['result'] = {'content':[{'type':'text','text':'grown'}]}
+        elif name == 'echo' or (name == 'list_workflow_runs' and 'repo' in args):
+            out['result'] = {'content':[{'type':'text','text':'ok'}]}
+        elif name == 'list_workflow_runs':
+            out['error'] = {'code':-32602,'message':'missing properties: ["repo"]'}
+        elif name == 'boom':
+            out['error'] = {'code':-32603,'message':'internal failure'}
+        else:
+            out['error'] = {'code':-32602,'message':'unknown tool "%s"' % name}
+    else: out['result'] = {}
+    print(json.dumps(out), flush=True)
+"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_keeps_what_it_read_and_a_refused_call_carries_its_correction() {
+    use else_api::app::providers::{McpMemory, SkillRead};
+    use else_api::db::mcp_reads::ToolsRead;
+    let h = harness(TestApp::builder()).await;
+    let app = &h.app;
+    let reader = app.create_bot("Reader").await;
+    let other = app.create_bot("Other").await;
+    let (first, token) = h.running(&reader, GATE).await;
+    let ci = json!({"id":"ci","name":"CI","description":"Workflow runs","skill":"Use ci for CI.","documentation":"Runs and logs.","config":{"type":"stdio","command":"python3","args":["-u","-c",REFUSING]}});
+    tool(app, &token, "mcp_install", ci).await.ok();
+    tool(app, &token, "mcp_list", json!({"id":"ci"})).await.ok();
+    let index = json!({"id":"ci","method":"tools/list","params":{}});
+    tool(app, &token, "mcp_request", index.clone()).await.ok();
+    h.release(first).await;
+    app.wait_turn(first, &["completed"]).await;
+
+    let (second, token) = h.running(&reader, GATE).await;
+    let read = McpMemory {
+        skill: SkillRead::Current,
+        tools: Some(ToolsRead {
+            names: vec!["echo".into(), "list_workflow_runs".into()],
+            changed: false,
+        }),
+    };
+    let input = h.inputs(second).await.pop().unwrap();
+    assert_eq!(input.mcps.unwrap()[0].memory, read);
+    let packet = h.packets().await.pop().unwrap();
+    assert!(
+        packet.contains(
+            "- ci (CI): Workflow runs\n  Skill: read before, unchanged.\n  \
+             Tools: echo, list_workflow_runs\n"
+        ),
+        "{packet}"
+    );
+
+    let call = |name: &str, arguments: Value| json!({"id":"ci","method":"tools/call","params":{"name":name,"arguments":arguments},"effect":"local"});
+    let guessed = tool(
+        app,
+        &token,
+        "mcp_request",
+        call("workflow_runs_list", json!({})),
+    )
+    .await;
+    assert!(guessed.error);
+    assert_eq!(
+        guessed.result["error"]["code"], "refused",
+        "{}",
+        guessed.body
+    );
+    assert_eq!(
+        guessed.result["correction"]["suggestions"][0],
+        "list_workflow_runs"
+    );
+    let missing = tool(
+        app,
+        &token,
+        "mcp_request",
+        call("list_workflow_runs", json!({})),
+    )
+    .await;
+    assert_eq!(
+        missing.result["correction"]["input_schema"]["required"],
+        json!(["repo"]),
+        "{}",
+        missing.body
+    );
+    let internal = tool(app, &token, "mcp_request", call("boom", json!({}))).await;
+    assert_eq!(internal.result["error"]["code"], "connection_failed");
+    assert!(internal.result.get("correction").is_none());
+    let batch = tool(
+        app,
+        &token,
+        "mcp_request",
+        json!({"id":"ci","method":"tools/call","calls":[
+            {"name":"echo","effect":"local"},{"name":"nope","effect":"local"}]}),
+    )
+    .await;
+    assert_eq!(batch.result["results"][0]["status"], "ok");
+    assert_eq!(batch.result["results"][1]["error"]["code"], "refused");
+    assert_eq!(
+        batch.result["results"][1]["correction"]["unknown_tool"],
+        "nope"
+    );
+
+    tool(app, &token, "mcp_request", call("grow", json!({})))
+        .await
+        .ok();
+    let (elsewhere, other_token) = h.running(&other, GATE).await;
+    tool(app, &other_token, "mcp_request", index).await.ok();
+    h.release(elsewhere).await;
+    h.release(second).await;
+    app.wait_turn(second, &["completed"]).await;
+    let (third, _) = h.running(&reader, GATE).await;
+    let input = h.inputs(third).await.pop().unwrap();
+    assert_eq!(
+        input.mcps.unwrap()[0]
+            .memory
+            .tools
+            .as_ref()
+            .map(|t| t.changed),
+        Some(true),
+        "another bot's newer list flags the names this bot read"
+    );
+    h.release(third).await;
+}
