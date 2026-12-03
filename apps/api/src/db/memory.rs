@@ -13,6 +13,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{SqliteConnection, SqlitePool};
+use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 use super::turns::{ConversationKind, ItemKind};
@@ -23,6 +24,9 @@ pub const MAX_PART_BYTES: usize = 64_000;
 pub const SEARCH_PAGE: i64 = 20;
 /// How long one search may run before SQLite interrupts it.
 pub const SEARCH_BUDGET: Duration = Duration::from_secs(5);
+/// Searches that may hold a pooled connection at once, so slow searches leave
+/// the rest of the pool to the scheduler, sockets and waits.
+pub const SEARCH_CONCURRENCY: usize = 2;
 /// Serialized result budget for one retrieval response.
 pub const RESPONSE_BUDGET: usize = 16_000;
 
@@ -402,9 +406,10 @@ pub struct SearchPage {
 
 /// Lexical search over originals with the fixed `simple` configuration,
 /// ordered by rank, then newest first. Entries replaced by an explicit owner
-/// correction are left out unless `include_superseded`. SQLite interrupts the
-/// search once it runs past `budget`, so it never holds a pooled connection
-/// for longer.
+/// correction are left out unless `include_superseded`. At most
+/// [`SEARCH_CONCURRENCY`] searches hold a pooled connection at once, and
+/// waiting for a turn and a connection counts against `budget`; SQLite
+/// interrupts the statement once it runs past it.
 pub async fn search(
     pool: &SqlitePool,
     bot_id: Uuid,
@@ -414,20 +419,33 @@ pub async fn search(
     offset: i64,
     budget: Duration,
 ) -> Result<SearchPage, SearchError> {
+    static SEARCHES: Semaphore = Semaphore::const_new(SEARCH_CONCURRENCY);
     let deadline = Instant::now() + budget;
     let (pool, query) = (pool.clone(), search_query(query));
     // Spawned so a dropped caller cannot strand a running statement on the
     // connection past the deadline.
-    tokio::spawn(async move {
-        let mut conn = pool.acquire().await?;
+    let task = tokio::spawn(async move {
+        let wait = tokio::time::Instant::from_std(deadline);
+        let Ok(permit) = tokio::time::timeout_at(wait, SEARCHES.acquire()).await else {
+            return Err(SearchError::TimedOut);
+        };
+        let _permit = permit.expect("the search semaphore is never closed");
+        let mut conn = match tokio::time::timeout_at(wait, pool.acquire()).await {
+            Ok(conn) => conn?,
+            Err(_) => return Err(SearchError::TimedOut),
+        };
         let interrupted = Arc::new(AtomicBool::new(false));
-        let flag = interrupted.clone();
+        let search = Arc::downgrade(&interrupted);
+        // Inert once `interrupted` drops, so a handler that outlives this
+        // search on the pooled connection never interrupts another query.
         conn.lock_handle()
             .await?
-            .set_progress_handler(1_000, move || {
-                let late = Instant::now() >= deadline;
-                flag.store(late, Ordering::Relaxed);
-                !late
+            .set_progress_handler(1_000, move || match search.upgrade() {
+                Some(flag) if Instant::now() >= deadline => {
+                    flag.store(true, Ordering::Relaxed);
+                    false
+                }
+                _ => true,
             });
         let page = search_page(
             &mut conn,
@@ -443,9 +461,11 @@ pub async fn search(
             Err(_) if interrupted.load(Ordering::Relaxed) => Err(SearchError::TimedOut),
             page => Ok(page?),
         }
-    })
-    .await
-    .expect("memory search task panicked")
+    });
+    match task.await {
+        Ok(page) => page,
+        Err(err) => std::panic::resume_unwind(err.into_panic()),
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -491,7 +511,7 @@ async fn search_page(
     .await?;
     let more = hits.len() as i64 > SEARCH_PAGE;
     hits.truncate(SEARCH_PAGE as usize);
-    let next_offset = more.then_some(offset + SEARCH_PAGE);
+    let next_offset = more.then(|| offset.checked_add(SEARCH_PAGE)).flatten();
     Ok(SearchPage {
         hits,
         watermark,

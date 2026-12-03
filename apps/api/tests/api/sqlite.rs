@@ -143,6 +143,28 @@ async fn a_search_past_its_budget_is_interrupted_and_frees_its_connection() {
     .await
     .unwrap();
     assert_eq!(count, 10000, "the connection drops the expired budget");
+    let held = one.acquire().await.unwrap();
+    let started = std::time::Instant::now();
+    let queued = memory::search(
+        &one,
+        bot,
+        "common",
+        false,
+        None,
+        0,
+        Duration::from_millis(200),
+    )
+    .await;
+    assert!(
+        matches!(queued, Err(memory::SearchError::TimedOut)),
+        "{:?}",
+        queued.err()
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "waiting for a connection counts against the budget"
+    );
+    drop(held);
     let page = memory::search(&one, bot, "common", false, None, 0, memory::SEARCH_BUDGET)
         .await
         .unwrap();
