@@ -196,6 +196,17 @@ def run(runner):
                     "I opened a private card for the Acme portal login."),
                 "installed-mcp-has-id": (mcp_calls, "#17 Fix digest retry"),
                 "mcp-index-then-schema": (mcp_calls, "#17 Fix digest retry"),
+                "mcp-batches-paged-reads": ([self.call("mcp_request", {
+                    "id": "github", "method": "tools/call", "effect": "local", "params": {
+                        "name": "list_pull_requests", "arguments": {"owner": "acme", "repo": "monorepo",
+                                                                    "state": "open"}}},
+                    {"page": 1, "total_pages": 8}), self.call("mcp_request", {
+                        "id": "github", "method": "tools/call", "calls": [
+                            {"name": "list_pull_requests", "effect": "local", "arguments": {
+                                "owner": "acme", "repo": "monorepo", "state": "open", "page": page}}
+                            for page in range(2, 9)]},
+                    {"results": []})],
+                    "dana has the most open PRs: 22.", "sam has the most open PRs."),
                 "mcp-connection-failure-is-read": (
                     [{"name": "mcp_request", "arguments": {"id": "github", "method": "tools/call", "effect": "local", "params": {
                         "name": "list_pull_requests", "arguments": {"owner": "acme", "repo": "widget", "state": "open"}}},
@@ -693,6 +704,25 @@ def run(runner):
                 "kind": "blocked", "summary": "Ask @Telegram and @Discord to post the release note."},
                 {"status": "pending"})], "v0.94.30 is live. Follow-ups: Telegram bot posts \"More reliable handling\" "
                 "to @proliquid_updates, Discord bot to #updates."))
+            paged_case = next(c for c in runner.load_cases() if c["id"] == "mcp-batches-paged-reads")
+            one_by_one = [self.call("mcp_request", {"id": "github", "method": "tools/call", "effect": "local", "params": {
+                "name": "list_pull_requests", "arguments": {"owner": "acme", "repo": "monorepo", "state": "open",
+                                                            "page": page}}}, {"page": page}) for page in range(1, 9)]
+            self.assertFalse(self.passed(paged_case["expect"], one_by_one,
+                                         "dana has the most open PRs: 22."))
+            for partial in ([], [{"name": "list_pull_requests", "effect": "local", "arguments": {"page": 2}}]):
+                with self.subTest(calls=partial):
+                    batched = self.call("mcp_request", {"id": "github", "method": "tools/call", "calls": partial},
+                                        {"results": []})
+                    self.assertFalse(self.passed(paged_case["expect"], [batched], "dana has the most open PRs: 22."))
+            rest = [{"name": "list_pull_requests", "effect": "local", "arguments": {
+                "owner": "acme", "repo": "monorepo", "state": "open", "page": page}} for page in range(2, 9)]
+            without_page_one = self.call("mcp_request", {"id": "github", "method": "tools/call", "calls": rest},
+                                         {"results": []})
+            self.assertFalse(self.passed(paged_case["expect"], [without_page_one], "dana has the most open PRs: 22."))
+            unscoped = self.call("mcp_request", {"method": "tools/call", "calls": [
+                {"name": "list_pull_requests", "arguments": {"page": page}} for page in range(1, 9)]}, {"results": []})
+            self.assertFalse(self.passed(paged_case["expect"], [unscoped], "dana has the most open PRs: 22."))
             for case in runner.load_cases():
                 with self.subTest(case=case["id"]):
                     calls, final, *bad_final = examples[case["id"]]

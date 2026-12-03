@@ -309,6 +309,39 @@ fn social_action(args: &Value) -> Value {
     })
 }
 
+/// An `mcp_request` as logged and as its approval card's action. A batch
+/// lists each call's tool and effect, and names `tool` and `effect` only
+/// when every call needing approval shares them, so a tool grant covers a
+/// batch only when it covers each of those calls.
+fn mcp_request(args: &Value) -> Value {
+    let Some(calls) = args["calls"].as_array() else {
+        return json!({
+            "id": args["id"],
+            "method": args["method"],
+            "tool": args["params"]["name"],
+            "effect": args["effect"],
+        });
+    };
+    let mut gated = calls
+        .iter()
+        .map(|call| (&call["name"], &call["effect"]))
+        .filter(|(_, effect)| *effect != "local");
+    let shared = gated
+        .next()
+        .filter(|first| gated.all(|other| other == *first));
+    let (tool, effect) = shared.unwrap_or((&Value::Null, &Value::Null));
+    json!({
+        "id": args["id"],
+        "method": args["method"],
+        "calls": calls
+            .iter()
+            .map(|call| json!({ "tool": call["name"], "effect": call["effect"] }))
+            .collect::<Vec<_>>(),
+        "tool": tool,
+        "effect": effect,
+    })
+}
+
 fn browser(args: &Value) -> Value {
     let mut safe = args.clone();
     if args["action"] == "type"
@@ -335,14 +368,7 @@ pub const TOOLS: &[ToolDef] = &[
         .logs(|args| json!({ "id": args["id"], "name": args["name"] })),
     ToolDef::listed(ToolId::McpRequest, "mcp_request", &[Tool::Mcp])
         .parking()
-        .logs(|args| {
-            json!({
-                "id": args["id"],
-                "method": args["method"],
-                "tool": args["params"]["name"],
-                "effect": args["effect"],
-            })
-        }),
+        .logs(mcp_request),
     ToolDef::listed(ToolId::McpWait, "mcp_wait", &[Tool::Mcp])
         .parking()
         .logs(|args| json!({ "id": args["id"], "tool": args["tool"] })),

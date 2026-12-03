@@ -484,6 +484,17 @@ impl Package {
         self.config == input.config
     }
 
+    /// A digest of how this package connects. An approval bound to it does
+    /// not carry over to a replaced connection.
+    pub fn revision(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let config = serde_json::to_vec(&self.config).unwrap_or_default();
+        Sha256::digest(config)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
     /// The approval card text for replacing this package with `input`.
     pub fn replacement(&self, input: &Installation) -> String {
         let mut changed = Vec::new();

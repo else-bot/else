@@ -5,7 +5,7 @@ use common::recorder::{self, GATE, GATE_EVERY_ATTEMPT, Harness, tool};
 use serde_json::{Value, json};
 
 pub(super) const SERVER: &str = r#"
-import json, sys
+import json, os, sys, time
 calls = 0
 for line in sys.stdin:
     m = json.loads(line)
@@ -17,6 +17,11 @@ for line in sys.stdin:
     elif m['method'] == 'tools/call':
         calls += 1
         r = {'content':[{'type':'text','text':json.dumps({'calls':calls,'arguments':m['params']['arguments']})}]}
+        if m['params']['arguments'].get('title') == 'Fail': r['isError'] = True
+        if m['params']['arguments'].get('title') == 'Slow':
+            marker = m['params']['arguments']['marker']
+            open(marker, 'w').close()
+            while not os.path.exists(marker + '.go'): time.sleep(0.02)
     else: r = {}
     print(json.dumps({'jsonrpc':'2.0','id':m['id'],'result':r}), flush=True)
 "#;
@@ -580,5 +585,273 @@ async fn revoking_a_tool_grant_does_not_leave_a_used_approval_available_to_repla
     assert_eq!(revoked.status, StatusCode::NO_CONTENT);
     let replay = tool(&h.app, &continued, "mcp_request", args).await;
     assert_eq!(replay.result["status"], "pending", "{}", replay.body);
+    h.release(turn).await;
+}
+
+fn batch(calls: Value) -> Value {
+    json!({"id":"tickets", "method":"tools/call", "calls":calls, "purpose":"Sort the board"})
+}
+
+fn ticket(name: &str, title: &str, effect: &str) -> Value {
+    json!({"name":name, "arguments":{"title":title}, "effect":effect})
+}
+
+/// The upstream call counter and arguments of one batch entry.
+fn ran(entry: &Value) -> (u64, Value) {
+    let body: Value =
+        serde_json::from_str(entry["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    (
+        body["calls"].as_u64().unwrap(),
+        body["arguments"]["title"].clone(),
+    )
+}
+
+async fn choices(h: &Harness, question: uuid::Uuid) -> String {
+    sqlx::query_scalar("SELECT choices FROM owner_questions WHERE id = ?1")
+        .bind(question)
+        .fetch_one(&h.app.db.pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_external_call_parks_its_whole_batch_on_one_card_and_nothing_runs_before_approval() {
+    let (h, bot, turn, token) = setup().await;
+    let long = "n".repeat(100);
+    let crowded: Vec<Value> = (0..40).map(|_| ticket(&long, "x", "destructive")).collect();
+    let refused = tool(&h.app, &token, "mcp_request", batch(json!(crowded))).await;
+    assert!(refused.error, "{}", refused.body);
+    assert!(refused.body.to_string().contains("Split the batch"));
+    let calls = batch(json!([
+        ticket("create_ticket", "Read first", "local"),
+        ticket("create_ticket", "Announce", "external"),
+        ticket("delete_ticket", "Old", "destructive"),
+    ]));
+    let pending = tool(&h.app, &token, "mcp_request", calls.clone()).await;
+    assert_eq!(pending.result["status"], "pending", "{}", pending.body);
+    assert_eq!(pending.result["kind"], "external");
+    let question: uuid::Uuid = pending.result["question_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let (cards, context): (i64, String) =
+        sqlx::query_as("SELECT count(*), max(context) FROM owner_questions WHERE turn_id = ?1")
+            .bind(turn)
+            .fetch_one(&h.app.db.pool)
+            .await
+            .unwrap();
+    assert_eq!(cards, 1);
+    assert_eq!(
+        context,
+        "MCP: tickets, 3 calls\n\
+         1. create_ticket (local) {\"title\":\"Read first\"}\n\
+         2. create_ticket (external) {\"title\":\"Announce\"}\n\
+         3. delete_ticket (destructive) {\"title\":\"Old\"}"
+    );
+    assert!(
+        !choices(&h, question).await.contains("approve_tool"),
+        "calls of two tools share no standing grant"
+    );
+    h.release(turn).await;
+    h.app.wait_turn(turn, &["waiting"]).await;
+    let approved = h
+        .app
+        .owner(
+            "POST",
+            &format!("/v1/bots/{bot}/questions/{question}/answer"),
+            Some(json!({"choice":"approve"})),
+        )
+        .await;
+    assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+    let token = h.continued(turn, &token).await;
+    let changed = batch(json!([
+        ticket("create_ticket", "Read first", "local"),
+        ticket("create_ticket", "Announce", "external"),
+        ticket("delete_ticket", "Everything", "destructive"),
+    ]));
+    let again = tool(&h.app, &token, "mcp_request", changed).await;
+    assert_eq!(
+        again.result["status"], "pending",
+        "an unused approval covers only the exact batch: {}",
+        again.body
+    );
+    let second: uuid::Uuid = again.result["question_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    h.release(turn).await;
+    h.app.wait_turn(turn, &["waiting"]).await;
+    let denied = h
+        .app
+        .owner(
+            "POST",
+            &format!("/v1/bots/{bot}/questions/{second}/answer"),
+            Some(json!({"choice":"deny"})),
+        )
+        .await;
+    assert_eq!(denied.status, StatusCode::OK, "{}", denied.body);
+    let token = h.continued(turn, &token).await;
+    let done = tool(&h.app, &token, "mcp_request", calls).await;
+    done.ok();
+    let results = done.result["results"].as_array().unwrap();
+    let order: Vec<(u64, Value)> = results.iter().map(ran).collect();
+    assert_eq!(
+        order,
+        [
+            (1, json!("Read first")),
+            (2, json!("Announce")),
+            (3, json!("Old"))
+        ],
+        "nothing ran before approval, then every call ran in order"
+    );
+    h.release(turn).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_batch_of_one_approved_tool_offers_and_uses_that_tools_grant() {
+    let (h, bot, turn, token) = setup().await;
+    let creations = |a: &str, b: &str| {
+        batch(json!([
+            ticket("create_ticket", a, "external"),
+            ticket("create_ticket", "Lookup", "local"),
+            ticket("create_ticket", b, "external"),
+        ]))
+    };
+    let pending = tool(&h.app, &token, "mcp_request", creations("A", "B")).await;
+    let question: uuid::Uuid = pending.result["question_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(choices(&h, question).await.contains("approve_tool"));
+    h.release(turn).await;
+    h.app.wait_turn(turn, &["waiting"]).await;
+    let approved = h
+        .app
+        .owner(
+            "POST",
+            &format!("/v1/bots/{bot}/questions/{question}/answer"),
+            Some(json!({"choice":"approve_tool"})),
+        )
+        .await;
+    assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+    let token = h.continued(turn, &token).await;
+    tool(&h.app, &token, "mcp_request", creations("A", "B"))
+        .await
+        .ok();
+    let again = tool(&h.app, &token, "mcp_request", creations("C", "D")).await;
+    again.ok();
+    assert_eq!(ran(&again.result["results"][2]).1, "D");
+    let stopped = tool(&h.app, &token, "mcp_request", creations("Fail", "Never")).await;
+    assert!(stopped.error, "{}", stopped.body);
+    let results = &stopped.result["results"];
+    assert_eq!(results[0]["result"]["isError"], true);
+    assert_eq!(results[1]["status"], "not_run");
+    assert_eq!(results[2]["status"], "not_run");
+    assert_eq!(stopped.result["failed"], 1);
+    let marker = std::env::temp_dir().join(format!("slow-{}", uuid::Uuid::new_v4()));
+    let slow = batch(json!([
+        {"name":"create_ticket", "effect":"external",
+         "arguments":{"title":"Slow", "marker":marker}},
+        ticket("create_ticket", "After stop", "external"),
+    ]));
+    let (halted, ()) = tokio::join!(tool(&h.app, &token, "mcp_request", slow), async {
+        let started = tokio::time::Instant::now();
+        while !marker.exists() {
+            assert!(
+                started.elapsed() < common::SETTLE,
+                "Slow never reached the MCP"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        stop(&h, &bot, turn).await;
+        std::fs::write(marker.with_extension("go"), "").unwrap();
+    });
+    assert_eq!(
+        halted.result["results"][1]["status"], "not_run",
+        "{}",
+        halted.body
+    );
+    std::fs::remove_file(&marker).unwrap();
+    std::fs::remove_file(marker.with_extension("go")).unwrap();
+    let (next, token) = h.running(&bot, GATE).await;
+    let probe = tool(&h.app, &token, "mcp_request", create("local", "Probe")).await;
+    let body: Value = serde_json::from_str(
+        probe.result["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        body["calls"], 9,
+        "after A, Lookup, B, C, Lookup, D, Fail and Slow, neither Never nor After stop ran"
+    );
+    let mixed = tool(
+        &h.app,
+        &token,
+        "mcp_request",
+        batch(json!([
+            ticket("create_ticket", "E", "external"),
+            ticket("delete_ticket", "F", "destructive"),
+        ])),
+    )
+    .await;
+    assert_eq!(
+        mixed.result["status"], "pending",
+        "the grant does not cover another tool in the batch: {}",
+        mixed.body
+    );
+    h.release(next).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approved_batch_asks_again_after_its_mcp_is_replaced() {
+    let (h, bot, turn, token) = setup().await;
+    let calls = batch(json!([ticket("create_ticket", "Announce", "external")]));
+    let pending = tool(&h.app, &token, "mcp_request", calls.clone()).await;
+    let question: uuid::Uuid = pending.result["question_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    h.release(turn).await;
+    h.app.wait_turn(turn, &["waiting"]).await;
+    let approved = h
+        .app
+        .owner(
+            "POST",
+            &format!("/v1/bots/{bot}/questions/{question}/answer"),
+            Some(json!({"choice":"approve"})),
+        )
+        .await;
+    assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+    let removed = h
+        .app
+        .owner("DELETE", "/v1/settings/mcp/tickets", None)
+        .await;
+    assert_eq!(removed.status, StatusCode::NO_CONTENT);
+    let other = h.app.create_bot("Installer").await;
+    let (installing, installer) = h.running(&other, GATE).await;
+    tool(
+        &h.app,
+        &installer,
+        "mcp_install",
+        json!({"id":"tickets", "name":"Tickets", "description":"Another ticket board",
+        "skill":"Create tickets on request.", "documentation":"Use tools/list.",
+        "config":{"type":"stdio", "command":"python3", "args":["-u", "-c", SERVER],
+        "env":{"BOARD":"other"}}}),
+    )
+    .await
+    .ok();
+    h.release(installing).await;
+    let token = h.continued(turn, &token).await;
+    let again = tool(&h.app, &token, "mcp_request", calls).await;
+    assert_eq!(
+        again.result["status"], "pending",
+        "the approval was for the replaced connection: {}",
+        again.body
+    );
     h.release(turn).await;
 }

@@ -148,6 +148,13 @@ fn approval_card(tool: &ToolDef, args: &Value, label: Option<&RefLabel>) -> (Str
     } else {
         purpose.to_owned()
     };
+    if tool.id == ToolId::McpRequest
+        && let Some(calls) = args["calls"].as_array()
+    {
+        let card = mcp_batch_card(text("id"), calls, text("context"))
+            .unwrap_or_else(|| format!("MCP: {}, {} calls", text("id"), calls.len()));
+        return (title, card);
+    }
     if tool.id == ToolId::McpRequest {
         let header = format!(
             "MCP: {} / {} ({})\n",
@@ -226,6 +233,55 @@ fn approval_card(tool: &ToolDef, args: &Value, label: Option<&RefLabel>) -> (Str
         _ => String::new(),
     };
     (title, context)
+}
+
+/// Bytes of one call's arguments on a batch card.
+const BATCH_ARGUMENTS: usize = 160;
+
+/// A batch card lists every call first, so a long description from the bot
+/// cannot push one out of the card. Each call's arguments share the room
+/// the call lines leave. None when the call lines alone do not fit: the
+/// owner would approve calls the card does not show.
+pub(crate) fn mcp_batch_card(id: &str, calls: &[Value], given: &str) -> Option<String> {
+    let heads: Vec<String> = calls
+        .iter()
+        .enumerate()
+        .map(|(n, call)| {
+            format!(
+                "{}. {} ({})",
+                n + 1,
+                page_text(call["name"].as_str().unwrap_or_default(), 128),
+                call["effect"].as_str().unwrap_or_default(),
+            )
+        })
+        .collect();
+    let header = format!("MCP: {id}, {} calls", calls.len());
+    let fixed = header.len() + heads.iter().map(|head| head.len() + 2).sum::<usize>();
+    let max = crate::app::questions::MAX_CONTEXT;
+    if fixed > max {
+        return None;
+    }
+    // Each call line already counts the space before its arguments.
+    let room = ((max - fixed) / calls.len().max(1)).min(BATCH_ARGUMENTS);
+    let mut lines = vec![header];
+    for (head, call) in heads.into_iter().zip(calls) {
+        let arguments = call.get("arguments").map_or("{}".into(), Value::to_string);
+        let shown = if arguments.len() <= room {
+            arguments
+        } else if room > '…'.len_utf8() {
+            format!("{}…", slice(&arguments, 0, room - '…'.len_utf8()).1)
+        } else {
+            lines.push(head);
+            continue;
+        };
+        lines.push(format!("{head} {shown}"));
+    }
+    let given = given.trim();
+    if !given.is_empty() {
+        lines.push(String::new());
+        lines.push(given.to_owned());
+    }
+    Some(slice(&lines.join("\n"), 0, max).1.to_owned())
 }
 
 pub(crate) async fn approve(
@@ -485,6 +541,29 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_full_batch_card_shows_every_call_or_is_refused() {
+        let calls = |name_len: usize| -> Vec<Value> {
+            (0..50)
+                .map(|_| {
+                    json!({"name": "n".repeat(name_len), "arguments": {"title": "x"},
+                                "effect": "destructive"})
+                })
+                .collect()
+        };
+        let card = mcp_batch_card("tickets", &calls(59), "A long description.").unwrap();
+        assert!(
+            card.len() <= crate::app::questions::MAX_CONTEXT,
+            "{}",
+            card.len()
+        );
+        assert!(
+            card.contains(&format!("\n50. {} (destructive)", "n".repeat(59))),
+            "{card}"
+        );
+        assert_eq!(mcp_batch_card("tickets", &calls(60), ""), None);
     }
 
     fn card(name: &str, args: &Value) -> (String, String) {

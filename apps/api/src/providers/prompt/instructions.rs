@@ -364,8 +364,9 @@ fn agent(input: &TurnInput, project: &str, delegation_rules: &str) -> String {
          Shared MCPs. Installations and their signed-in accounts are shared by all bots; the \
          latest [else.bot installed MCPs] block lists them. Before first using one in a \
          conversation, read its skill with mcp_list and its id, then use mcp_request: \
-         tools/list for its tool index, tools/list with names for the schemas you need, and \
-         tools/call. mcp_connect starts the owner's sign-in card; auth_required with parked \
+         tools/list for its tool index, with names for the schemas you need, and tools/call, \
+         with calls to batch a loop over items or pages. mcp_connect starts the owner's \
+         sign-in card; auth_required with parked \
          true means end this attempt. Never request tokens in chat or open sign-in URLs \
          yourself. For git with github.com in your computer, pass the GitHub MCP's id as \
          github on computer_run or computer_job_start instead of a token. Pushing a release, a \

@@ -559,3 +559,54 @@ async fn else_side_mcp_request_failures_use_the_json_error_envelope() {
     let invalid = invalid.result;
     assert_eq!(invalid["error"]["code"], "invalid_request", "{invalid}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_local_batch_returns_every_result_in_order_with_its_own_errors() {
+    let h = harness(TestApp::builder()).await;
+    let app = &h.app;
+    let bot = app.create_bot("Batcher").await;
+    let (turn, token) = h.running(&bot, GATE).await;
+    tool(app, &token, "mcp_install", installation()).await.ok();
+    let echo = |n: u64| json!({"name":"echo","arguments":{"n":n},"effect":"local"});
+    let mut calls: Vec<Value> = (1..=12).map(echo).collect();
+    calls[4] = json!({"name":"reject","effect":"local"});
+    let called = tool(
+        app,
+        &token,
+        "mcp_request",
+        json!({"id":"t3-code","method":"tools/call","calls":calls}),
+    )
+    .await;
+    assert!(
+        called.error,
+        "a failed call flags the batch: {}",
+        called.body
+    );
+    let results = called.result["results"].as_array().unwrap();
+    assert_eq!(results.len(), 12);
+    assert_eq!(called.result["failed"], 1);
+    assert_eq!(results[4]["name"], "reject");
+    assert_eq!(results[4]["result"]["isError"], true);
+    for (i, entry) in results.iter().enumerate().filter(|(i, _)| *i != 4) {
+        let body: Value =
+            serde_json::from_str(entry["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(body["arguments"]["n"], i + 1);
+    }
+    let too_many: Vec<Value> = (1..=51).map(echo).collect();
+    for refused in [
+        json!({"id":"t3-code","method":"tools/call","calls":too_many}),
+        json!({"id":"t3-code","method":"tools/call","calls":[echo(1)],"effect":"local"}),
+        json!({"id":"t3-code","method":"tools/call","calls":[echo(1)],"params":{}}),
+        json!({"id":"t3-code","method":"tools/list","calls":[echo(1)]}),
+        json!({"id":"t3-code","method":"tools/call","calls":[{"name":"echo","arguments":{}}]}),
+        json!({"id":"t3-code","method":"tools/call","calls":[]}),
+    ] {
+        let response = tool(app, &token, "mcp_request", refused.clone()).await;
+        assert!(response.error, "{refused}: {}", response.body);
+    }
+    let after = tool(app, &token, "mcp_request", json!({"id":"t3-code","method":"tools/call","params":{"name":"echo","arguments":{}},"effect":"local"})).await.result;
+    let body: Value =
+        serde_json::from_str(after["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(body["calls"], 13, "no refused batch reached the MCP");
+    h.release(turn).await;
+}
