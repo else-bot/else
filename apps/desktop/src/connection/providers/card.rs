@@ -1,5 +1,7 @@
 mod view;
 
+pub(super) use view::monogram;
+
 use super::{models::Overrides, *};
 use else_wire::provider_access::{Mode, ProviderAccess, Proxy, Save, Test, Tested};
 use gpui_kit::component::IndexPath;
@@ -156,6 +158,13 @@ impl Form {
     }
 }
 
+fn host(base_url: &str) -> &str {
+    let rest = base_url
+        .split_once("://")
+        .map_or(base_url, |(_, rest)| rest);
+    rest.split('/').next().unwrap_or(rest)
+}
+
 fn credential_label(value: &Credential) -> String {
     format!("{} · {}", value.entry, value.variable)
 }
@@ -184,6 +193,13 @@ enum Status {
     Saved,
     Reloaded,
     ReloadFailed(String),
+}
+
+pub(super) struct Summary {
+    pub label: SharedString,
+    pub route: SharedString,
+    pub available: bool,
+    pub dirty: bool,
 }
 
 pub(super) struct Card {
@@ -227,6 +243,37 @@ impl Card {
                 .is_some_and(|form| form.dirty(&self.saved, cx))
     }
 
+    pub(super) fn summary(&self, cx: &App) -> Summary {
+        let route = match (&self.saved.mode, &self.saved.proxy) {
+            (Mode::Proxy, Some(proxy)) => format!("Proxy · {}", host(&proxy.base_url)),
+            (Mode::Proxy, None) => "CLIProxyAPI".to_owned(),
+            (Mode::Direct, _) => "Direct CLI login".to_owned(),
+        };
+        Summary {
+            label: self.saved.label.clone().into(),
+            route: route.into(),
+            available: self.saved.available,
+            dirty: self
+                .form
+                .as_ref()
+                .is_some_and(|form| form.dirty(&self.saved, cx)),
+        }
+    }
+
+    /// After an unconfirmed save the local snapshot may be stale, so
+    /// Revert reloads the server's settings instead of restoring it.
+    fn revert(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.locked() {
+            return;
+        }
+        if matches!(self.status, Status::SaveUnconfirmed(_)) {
+            self.reload(window, cx);
+        } else {
+            self.replace(self.saved.clone(), Status::Idle, window, cx);
+        }
+        cx.notify();
+    }
+
     fn busy(&self) -> bool {
         matches!(
             self.status,
@@ -250,14 +297,24 @@ impl Card {
         cx.notify();
     }
 
-    fn choose_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
-        if !self.locked()
-            && let Some(form) = &mut self.form
-            && form.mode != mode
-        {
-            form.mode = mode;
-            self.edited(true, cx);
+    /// A Direct save keeps the saved proxy, so leaving Proxy drops the
+    /// proxy draft rather than hiding edits that would never be saved.
+    fn choose_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
+        if self.locked() || self.form.as_ref().is_none_or(|form| form.mode == mode) {
+            return;
         }
+        if mode == Mode::Direct {
+            self.form = Some(Form::new(
+                &self.saved,
+                self.credentials.as_deref().unwrap_or_default(),
+                window,
+                cx,
+            ));
+        }
+        if let Some(form) = &mut self.form {
+            form.mode = mode;
+        }
+        self.edited(true, cx);
     }
 
     fn edit_model(&mut self, model: &str, show: bool, window: &mut Window, cx: &mut Context<Self>) {
