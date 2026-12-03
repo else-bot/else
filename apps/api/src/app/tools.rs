@@ -311,8 +311,8 @@ fn social_action(args: &Value) -> Value {
 
 /// An `mcp_request` as logged and as its approval card's action. A batch
 /// lists each call's tool and effect, and names `tool` and `effect` only
-/// when every call needing approval shares them: a standing grant for that
-/// one tool and effect then covers the batch, and nothing else does.
+/// when every call needing approval shares them, so a tool grant covers a
+/// batch only when it covers each of those calls.
 fn mcp_request(args: &Value) -> Value {
     let Some(calls) = args["calls"].as_array() else {
         return json!({

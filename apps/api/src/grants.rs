@@ -182,6 +182,19 @@ impl Grants {
             .await
     }
 
+    /// Whether `grant` is still live: Stop and a finished attempt revoke it.
+    pub async fn holds(&self, grant: &Grant) -> bool {
+        let grant = grant.clone();
+        self.state
+            .call(move |state| {
+                state
+                    .by_digest
+                    .values()
+                    .any(|live| *live == grant && live.expires_at > Instant::now())
+            })
+            .await
+    }
+
     /// The attempt of `turn_id` delegated or asked for a secret and must end.
     pub async fn park(&self, turn_id: Uuid) {
         self.state

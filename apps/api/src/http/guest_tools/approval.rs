@@ -151,7 +151,9 @@ fn approval_card(tool: &ToolDef, args: &Value, label: Option<&RefLabel>) -> (Str
     if tool.id == ToolId::McpRequest
         && let Some(calls) = args["calls"].as_array()
     {
-        return (title, mcp_batch_card(text("id"), calls, text("context")));
+        let card = mcp_batch_card(text("id"), calls, text("context"))
+            .unwrap_or_else(|| format!("MCP: {}, {} calls", text("id"), calls.len()));
+        return (title, card);
     }
     if tool.id == ToolId::McpRequest {
         let header = format!(
@@ -238,8 +240,9 @@ const BATCH_ARGUMENTS: usize = 160;
 
 /// A batch card lists every call first, so a long description from the bot
 /// cannot push one out of the card. Each call's arguments share the room
-/// the call lines leave.
-fn mcp_batch_card(id: &str, calls: &[Value], given: &str) -> String {
+/// the call lines leave. None when the call lines alone do not fit: the
+/// owner would approve calls the card does not show.
+pub(crate) fn mcp_batch_card(id: &str, calls: &[Value], given: &str) -> Option<String> {
     let heads: Vec<String> = calls
         .iter()
         .enumerate()
@@ -247,15 +250,18 @@ fn mcp_batch_card(id: &str, calls: &[Value], given: &str) -> String {
             format!(
                 "{}. {} ({})",
                 n + 1,
-                page_text(call["name"].as_str().unwrap_or_default(), 60),
+                page_text(call["name"].as_str().unwrap_or_default(), 128),
                 call["effect"].as_str().unwrap_or_default(),
             )
         })
         .collect();
     let header = format!("MCP: {id}, {} calls", calls.len());
     let fixed = header.len() + heads.iter().map(|head| head.len() + 2).sum::<usize>();
-    let room = (crate::app::questions::MAX_CONTEXT.saturating_sub(fixed) / calls.len().max(1))
-        .min(BATCH_ARGUMENTS);
+    let max = crate::app::questions::MAX_CONTEXT;
+    if fixed > max {
+        return None;
+    }
+    let room = ((max - fixed) / calls.len().max(1)).min(BATCH_ARGUMENTS);
     let mut lines = vec![header];
     for (head, call) in heads.into_iter().zip(calls) {
         let arguments = call.get("arguments").map_or("{}".into(), Value::to_string);
@@ -270,9 +276,7 @@ fn mcp_batch_card(id: &str, calls: &[Value], given: &str) -> String {
         lines.push(String::new());
         lines.push(given.to_owned());
     }
-    slice(&lines.join("\n"), 0, crate::app::questions::MAX_CONTEXT)
-        .1
-        .to_owned()
+    Some(slice(&lines.join("\n"), 0, max).1.to_owned())
 }
 
 pub(crate) async fn approve(

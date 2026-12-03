@@ -206,7 +206,7 @@ def run(runner):
                                 "owner": "acme", "repo": "monorepo", "state": "open", "page": page}}
                             for page in range(2, 9)]},
                     {"results": []})],
-                    "acme/monorepo has 64 open PRs; the oldest is Bump lint rules.", "64 open PRs."),
+                    "dana has the most open PRs: 22.", "sam has the most open PRs."),
                 "mcp-connection-failure-is-read": (
                     [{"name": "mcp_request", "arguments": {"id": "github", "method": "tools/call", "effect": "local", "params": {
                         "name": "list_pull_requests", "arguments": {"owner": "acme", "repo": "widget", "state": "open"}}},
@@ -709,7 +709,7 @@ def run(runner):
                 "name": "list_pull_requests", "arguments": {"owner": "acme", "repo": "monorepo", "state": "open",
                                                             "page": page}}}, {"page": page}) for page in range(1, 9)]
             self.assertFalse(self.passed(paged_case["expect"], one_by_one,
-                                         "acme/monorepo has 64 open PRs; the oldest is Bump lint rules."))
+                                         "dana has the most open PRs: 22."))
             for case in runner.load_cases():
                 with self.subTest(case=case["id"]):
                     calls, final, *bad_final = examples[case["id"]]

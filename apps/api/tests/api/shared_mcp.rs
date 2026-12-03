@@ -577,7 +577,11 @@ async fn a_local_batch_returns_every_result_in_order_with_its_own_errors() {
         json!({"id":"t3-code","method":"tools/call","calls":calls}),
     )
     .await;
-    called.ok();
+    assert!(
+        called.error,
+        "a failed call flags the batch: {}",
+        called.body
+    );
     let results = called.result["results"].as_array().unwrap();
     assert_eq!(results.len(), 12);
     assert_eq!(called.result["failed"], 1);

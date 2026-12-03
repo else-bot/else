@@ -114,7 +114,6 @@ struct RequestArgs {
     context: Option<String>,
 }
 
-/// One `tools/call` in a batch, with the effect of that call alone.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BatchCall {
@@ -128,7 +127,6 @@ fn empty_arguments() -> Value {
     json!({})
 }
 
-/// Calls one batch may hold.
 const MAX_BATCH: usize = 50;
 /// Calls of an all-local batch in flight at once.
 const BATCH_CONCURRENCY: usize = 8;
@@ -374,7 +372,7 @@ async fn run(c: Call<'_>, op: Op) -> ToolResult {
                             .iter()
                             .all(|call| !call.name.is_empty() && call.arguments.is_object()) =>
                 {
-                    return batch(c, &request.id, calls).await;
+                    return batch(c, &request.id, calls, request.purpose.as_deref()).await;
                 }
                 _ => {
                     return Err(invalid(&format!(
@@ -476,8 +474,15 @@ async fn fitted(state: &AppState, grant: &Grant, id: &PackageId, value: Value) -
 /// in the batch asks for one approval of the whole batch before any call
 /// runs. An all-local batch runs concurrently and reports every call. Any
 /// other batch runs in order and stops at the first failure, so a later
-/// call never acts on an earlier one that failed.
-async fn batch(c: Call<'_>, id: &PackageId, calls: Vec<BatchCall>) -> ToolResult {
+/// call never acts on an earlier one that failed. It also stops when the
+/// attempt is stopped or the MCP's connection changes, which a single call
+/// would find at its own dispatch.
+async fn batch(
+    c: Call<'_>,
+    id: &PackageId,
+    calls: Vec<BatchCall>,
+    purpose: Option<&str>,
+) -> ToolResult {
     use futures_util::{StreamExt, stream};
     let Call {
         state, grant, args, ..
@@ -487,17 +492,31 @@ async fn batch(c: Call<'_>, id: &PackageId, calls: Vec<BatchCall>) -> ToolResult
         .map(|call| call.effect)
         .max()
         .unwrap_or(Effect::Local);
-    let note = match strongest.approval() {
-        Some(kind) => super::guest_tools::approval::approve(state, grant, c.tool, args, kind)
-            .await?
-            .map(|note| format!("; {note}")),
-        None => None,
+    let mut note = String::new();
+    if let Some(kind) = strongest.approval() {
+        let listed = args["calls"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        if super::guest_tools::approval::mcp_batch_card(&String::from(id.clone()), listed, "")
+            .is_none()
+        {
+            return Err(invalid(
+                "An approval card cannot list this many calls with these tool names. Split the \
+                 batch. Nothing was done.",
+            ));
+        }
+        if let Some(approved) =
+            super::guest_tools::approval::approve(state, grant, c.tool, args, kind).await?
+        {
+            note = format!("; {approved}");
+        }
     }
-    .unwrap_or_default();
     let one = |call: &BatchCall| {
         let params = json!({"name": call.name, "arguments": call.arguments});
         state.mcps.request(id, "tools/call".into(), params)
     };
+    let mut halted = None;
     let mut outcomes: Vec<Result<Value, Error>> = if strongest == Effect::Local {
         stream::iter(&calls)
             .map(one)
@@ -505,8 +524,24 @@ async fn batch(c: Call<'_>, id: &PackageId, calls: Vec<BatchCall>) -> ToolResult
             .collect()
             .await
     } else {
+        let installed = state.mcps.read(id).await.ok();
         let mut outcomes = Vec::with_capacity(calls.len());
         for call in &calls {
+            if !outcomes.is_empty() {
+                let same = match (&installed, state.mcps.read(id).await) {
+                    (Some(before), Ok(now)) => before.connects_as(&now),
+                    (None, _) => true,
+                    (Some(_), Err(_)) => false,
+                };
+                if !state.grants.holds(grant).await {
+                    halted = Some("the request was stopped");
+                } else if !same {
+                    halted = Some("the MCP was replaced or removed");
+                }
+                if halted.is_some() {
+                    break;
+                }
+            }
             let outcome = one(call).await;
             let failed = !matches!(&outcome, Ok(result) if result["isError"] != true);
             outcomes.push(outcome);
@@ -521,8 +556,11 @@ async fn batch(c: Call<'_>, id: &PackageId, calls: Vec<BatchCall>) -> ToolResult
         .all(|outcome| matches!(outcome, Err(Error::AuthRequired(_))))
         && let Some(Err(Error::AuthRequired(connection))) = outcomes.pop()
     {
-        return Err(auth_required(state, grant, id, None, *connection, "auth_required").await);
+        return Err(auth_required(state, grant, id, purpose, *connection, "auth_required").await);
     }
+    let signed_out = outcomes
+        .iter()
+        .any(|outcome| matches!(outcome, Err(Error::AuthRequired(_))));
     let ran = outcomes.len();
     let mut failed = 0;
     let mut results: Vec<Value> = calls
@@ -552,24 +590,72 @@ async fn batch(c: Call<'_>, id: &PackageId, calls: Vec<BatchCall>) -> ToolResult
         value["failed"] = json!(failed);
     }
     if skipped > 0 {
+        let why = match halted {
+            Some(why) => format!("After call {ran}, {why}"),
+            None => format!("Call {ran} failed"),
+        };
         value["stopped"] = json!(format!(
-            "Call {ran} failed, so the {skipped} calls after it did not run. Check what the \
-             earlier calls did before you retry the rest."
+            "{why}, so the {skipped} calls after it did not run. Check what the earlier calls \
+             did before you retry the rest."
         ));
     }
-    let value = fitted(state, grant, id, value).await;
+    if signed_out {
+        value["next"] = json!(
+            "Some calls need the owner's sign-in. Call mcp_connect, then retry only the calls \
+             marked auth_required or not_run."
+        );
+    }
+    let value = fitted_batch(state, grant, id, value).await;
+    let total = calls.len();
     let log = match (failed, skipped) {
-        (0, _) => format!("shared MCP batch of {} calls completed{note}", calls.len()),
-        (failed, 0) => format!(
-            "shared MCP batch of {} calls completed, {failed} failed{note}",
-            calls.len()
-        ),
-        (_, skipped) => format!(
-            "shared MCP batch stopped at call {ran} of {}, {skipped} not run{note}",
-            calls.len()
-        ),
+        (0, 0) => format!("shared MCP batch of {total} calls completed{note}"),
+        (failed, 0) => {
+            format!("shared MCP batch of {total} calls completed, {failed} failed{note}")
+        }
+        (_, skipped) => {
+            format!("shared MCP batch stopped at call {ran} of {total}, {skipped} not run{note}")
+        }
     };
+    if failed > 0 || halted.is_some() {
+        return Err(Refusal::flagged(value).logged(log));
+    }
     Ok(Done::json(value).logged(log))
+}
+
+/// A batch result cut to the result budget. Each call's payload is cut on
+/// its own share, so every call's name, status and error stay visible.
+async fn fitted_batch(state: &AppState, grant: &Grant, id: &PackageId, mut value: Value) -> Value {
+    use super::mcp_result::{RESULT_BUDGET, UNSAVED_BUDGET, fit};
+    if value.to_string().len() <= RESULT_BUDGET {
+        return value;
+    }
+    let saved = save_whole(state, grant, id, &value).await;
+    let budget = if saved.is_some() {
+        RESULT_BUDGET
+    } else {
+        UNSAVED_BUDGET
+    };
+    if let Some(results) = value["results"].as_array_mut() {
+        let share = budget / results.len().max(1) / 2;
+        for entry in results {
+            if let Some(result) = entry.get_mut("result") {
+                *result = fit(result.take(), share);
+            }
+        }
+    }
+    if let Some(path) = saved {
+        value["whole_result"] = json!(path);
+        let cut = format!(
+            "This is a cut preview. The whole batch result is saved as {path} in your \
+             project (~/work/{path} in your computer): query it with jq, grep or \
+             computer_read_file instead of repeating the calls."
+        );
+        value["next"] = match value["next"].as_str() {
+            Some(sign_in) => json!(format!("{sign_in} {cut}")),
+            None => json!(cut),
+        };
+    }
+    value
 }
 
 /// Bytes of a whole result saved for a bot to query; larger ones keep only

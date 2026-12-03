@@ -5,7 +5,7 @@ use common::recorder::{self, GATE, GATE_EVERY_ATTEMPT, Harness, tool};
 use serde_json::{Value, json};
 
 pub(super) const SERVER: &str = r#"
-import json, sys
+import json, sys, time
 calls = 0
 for line in sys.stdin:
     m = json.loads(line)
@@ -18,6 +18,9 @@ for line in sys.stdin:
         calls += 1
         r = {'content':[{'type':'text','text':json.dumps({'calls':calls,'arguments':m['params']['arguments']})}]}
         if m['params']['arguments'].get('title') == 'Fail': r['isError'] = True
+        if m['params']['arguments'].get('title') == 'Slow':
+            open(m['params']['arguments']['marker'], 'w').close()
+            time.sleep(2)
     else: r = {}
     print(json.dumps({'jsonrpc':'2.0','id':m['id'],'result':r}), flush=True)
 "#;
@@ -613,6 +616,11 @@ async fn choices(h: &Harness, question: uuid::Uuid) -> String {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_external_call_parks_its_whole_batch_on_one_card_and_nothing_runs_before_approval() {
     let (h, bot, turn, token) = setup().await;
+    let long = "n".repeat(100);
+    let crowded: Vec<Value> = (0..40).map(|_| ticket(&long, "x", "destructive")).collect();
+    let refused = tool(&h.app, &token, "mcp_request", batch(json!(crowded))).await;
+    assert!(refused.error, "{}", refused.body);
+    assert!(refused.body.to_string().contains("Split the batch"));
     let calls = batch(json!([
         ticket("create_ticket", "Read first", "local"),
         ticket("create_ticket", "Announce", "external"),
@@ -669,6 +677,17 @@ async fn an_external_call_parks_its_whole_batch_on_one_card_and_nothing_runs_bef
         ],
         "nothing ran before approval, then every call ran in order"
     );
+    let changed = batch(json!([
+        ticket("create_ticket", "Read first", "local"),
+        ticket("create_ticket", "Announce", "external"),
+        ticket("delete_ticket", "Everything", "destructive"),
+    ]));
+    let again = tool(&h.app, &token, "mcp_request", changed).await;
+    assert_eq!(
+        again.result["status"], "pending",
+        "the approval covered only the exact batch: {}",
+        again.body
+    );
     h.release(turn).await;
 }
 
@@ -708,12 +727,48 @@ async fn a_batch_of_one_approved_tool_offers_and_uses_that_tools_grant() {
     again.ok();
     assert_eq!(ran(&again.result["results"][2]).1, "D");
     let stopped = tool(&h.app, &token, "mcp_request", creations("Fail", "Never")).await;
-    stopped.ok();
+    assert!(stopped.error, "{}", stopped.body);
     let results = &stopped.result["results"];
     assert_eq!(results[0]["result"]["isError"], true);
     assert_eq!(results[1]["status"], "not_run");
     assert_eq!(results[2]["status"], "not_run");
     assert_eq!(stopped.result["failed"], 1);
+    let marker = std::env::temp_dir().join(format!("slow-{}", uuid::Uuid::new_v4()));
+    let slow = batch(json!([
+        {"name":"create_ticket", "effect":"external",
+         "arguments":{"title":"Slow", "marker":marker}},
+        ticket("create_ticket", "After stop", "external"),
+    ]));
+    let (halted, ()) = tokio::join!(tool(&h.app, &token, "mcp_request", slow), async {
+        let started = tokio::time::Instant::now();
+        while !marker.exists() {
+            assert!(
+                started.elapsed() < common::SETTLE,
+                "Slow never reached the MCP"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        h.release(turn).await;
+        stop(&h, &bot, turn).await;
+    });
+    assert_eq!(
+        halted.result["results"][1]["status"], "not_run",
+        "{}",
+        halted.body
+    );
+    std::fs::remove_file(&marker).unwrap();
+    let (next, token) = h.running(&bot, GATE).await;
+    let probe = tool(&h.app, &token, "mcp_request", create("local", "Probe")).await;
+    let body: Value = serde_json::from_str(
+        probe.result["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        body["calls"], 9,
+        "after A, Lookup, B, C, Lookup, D, Fail and Slow, neither Never nor After stop ran"
+    );
     let mixed = tool(
         &h.app,
         &token,
@@ -729,5 +784,5 @@ async fn a_batch_of_one_approved_tool_offers_and_uses_that_tools_grant() {
         "the grant does not cover another tool in the batch: {}",
         mixed.body
     );
-    h.release(turn).await;
+    h.release(next).await;
 }
