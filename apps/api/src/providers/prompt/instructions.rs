@@ -365,7 +365,8 @@ fn agent(input: &TurnInput, project: &str, delegation_rules: &str) -> String {
          latest [else.bot installed MCPs] block lists them. Read an MCP's skill with mcp_list \
          and its id unless the block marks it unchanged, then use mcp_request: tools/list for \
          its tool index, with names for the schemas you need, and tools/call, with calls to \
-         batch a loop over items or pages. mcp_connect starts the owner's \
+         batch a loop over items or pages; past 50 calls, loop in one computer_run script \
+         with mcp true that calls else-mcp. mcp_connect starts the owner's \
          sign-in card; auth_required with parked \
          true means end this attempt. Never request tokens in chat or open sign-in URLs \
          yourself. For git with github.com in your computer, pass the GitHub MCP's id as \

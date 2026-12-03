@@ -440,3 +440,155 @@ async fn a_timed_out_command_and_its_descendants_end_and_are_recorded() {
     assert_eq!(out.stdout.trim(), "started");
     gone(&format!("sleep 603.{tag:09}")).await;
 }
+
+/// A computer whose work directory is the bot's project directory, as the
+/// project mount makes it, with `else-mcp` from this checkout.
+async fn mcp_setup() -> (common::recorder::Harness, tempfile::TempDir, String, String) {
+    use common::recorder::harness;
+    let db = Arc::new(common::TestDb::migrated().await);
+    else_api::db::installation::setup(&db.pool).await.unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let projects = root.path().join("projects");
+    let manager = Arc::new(ComputerManager::new(
+        db.pool.clone(),
+        Arc::new(Local {
+            root: root.path().to_owned(),
+        }),
+        ComputerConfig {
+            idle_after: Duration::from_secs(3600),
+            state_dir: root.path().join("state"),
+            projects_dir: Some(projects.clone()),
+            ..ComputerConfig::default()
+        },
+    ));
+    manager.reconcile_startup().await.unwrap();
+    let h = harness(
+        TestApp::builder()
+            .db(db)
+            .projects(&projects)
+            .computers(manager),
+    )
+    .await;
+    let bot = h.app.create_bot("Pager").await;
+    let project = else_api::providers::host::project_dir(&projects, bot.parse().unwrap()).unwrap();
+    std::fs::create_dir_all(root.path().join("home")).unwrap();
+    std::os::unix::fs::symlink(&project, root.path().join("home/work")).unwrap();
+    let cli = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../infra/guest/else-mcp")
+        .canonicalize()
+        .unwrap()
+        .display()
+        .to_string();
+    (h, root, bot, cli)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_script_pages_through_local_mcp_calls_in_one_command_and_each_is_logged() {
+    use common::recorder::{GATE, tool};
+    use serde_json::{Value, json};
+    let (h, root, bot, cli) = mcp_setup().await;
+    let (turn, token) = h.running(&bot, GATE).await;
+    tool(
+        &h.app,
+        &token,
+        "mcp_install",
+        crate::shared_mcp::installation(),
+    )
+    .await
+    .ok();
+    let script = format!(
+        "for n in $(seq 1 60); do python3 {cli} --effect local t3-code echo \"{{\\\"page\\\":$n}}\" \
+         || exit 9; done > pages.jsonl; \
+         python3 {cli} --effect destructive t3-code echo '{{}}'; echo \"refused=$?\"; \
+         python3 {cli} --effect local t3-code echo '{{}}' > after.json"
+    );
+    let ran = tool(
+        &h.app,
+        &token,
+        "computer_run",
+        json!({"command": script, "mcp": true, "effect": "local", "timeout_secs": 120}),
+    )
+    .await;
+    let out = ran.ok();
+    assert_eq!(out["exit_code"], 0, "{out}");
+    assert!(
+        out["stdout"].as_str().unwrap().contains("refused=1"),
+        "{out}"
+    );
+    assert!(
+        out["stderr"].as_str().unwrap().contains("not_local"),
+        "{out}"
+    );
+    let pages: Vec<Value> = std::fs::read_to_string(root.path().join("home/work/pages.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| {
+            serde_json::from_str(
+                serde_json::from_str::<Value>(line).unwrap()["content"][0]["text"]
+                    .as_str()
+                    .unwrap(),
+            )
+            .unwrap()
+        })
+        .collect();
+    assert_eq!(pages.len(), 60);
+    for (i, page) in pages.iter().enumerate() {
+        assert_eq!(page["arguments"]["page"], i + 1, "results arrive in order");
+    }
+    let after: Value = serde_json::from_str(
+        serde_json::from_str::<Value>(
+            &std::fs::read_to_string(root.path().join("home/work/after.json")).unwrap(),
+        )
+        .unwrap()["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(after["calls"], 61, "the refused call never reached the MCP");
+    let spools = std::fs::read_dir(root.path().join("home/work/.else/mcp"))
+        .unwrap()
+        .count();
+    assert_eq!(spools, 0, "the command's spool is gone after it ends");
+    let logged: Vec<String> = sqlx::query_scalar(
+        "SELECT body FROM memory_entry
+         WHERE kind = 'tool_activity' AND body LIKE 'mcp_request %else-mcp%'",
+    )
+    .fetch_all(&h.app.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(logged.len(), 62, "every call is logged");
+    assert_eq!(
+        logged
+            .iter()
+            .filter(|body| body.contains("\"effect\":\"destructive\"")
+                && body.contains("refused: not local"))
+            .count(),
+        1
+    );
+    h.release(turn).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_without_shared_mcp_access_cannot_open_a_spool() {
+    use common::recorder::{GATE, tool};
+    use else_api::grants::Tool;
+    use serde_json::json;
+    let (h, root, bot, _) = mcp_setup().await;
+    let (turn, _) = h.running(&bot, GATE).await;
+    let token = h.grant_with(turn, vec![Tool::Computer]).await;
+    let ran = tool(
+        &h.app,
+        &token,
+        "computer_run",
+        json!({"command": "touch ran", "mcp": true, "effect": "local"}),
+    )
+    .await;
+    assert!(ran.error, "{}", ran.body);
+    assert!(
+        ran.body.to_string().contains("MCP_UNAVAILABLE"),
+        "{}",
+        ran.body
+    );
+    assert!(!root.path().join("home/work/ran").exists(), "nothing ran");
+    h.release(turn).await;
+}
