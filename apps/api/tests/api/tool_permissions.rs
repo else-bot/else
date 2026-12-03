@@ -5,7 +5,7 @@ use common::recorder::{self, GATE, GATE_EVERY_ATTEMPT, Harness, tool};
 use serde_json::{Value, json};
 
 pub(super) const SERVER: &str = r#"
-import json, sys, time
+import json, os, sys, time
 calls = 0
 for line in sys.stdin:
     m = json.loads(line)
@@ -19,8 +19,9 @@ for line in sys.stdin:
         r = {'content':[{'type':'text','text':json.dumps({'calls':calls,'arguments':m['params']['arguments']})}]}
         if m['params']['arguments'].get('title') == 'Fail': r['isError'] = True
         if m['params']['arguments'].get('title') == 'Slow':
-            open(m['params']['arguments']['marker'], 'w').close()
-            time.sleep(2)
+            marker = m['params']['arguments']['marker']
+            open(marker, 'w').close()
+            while not os.path.exists(marker + '.go'): time.sleep(0.02)
     else: r = {}
     print(json.dumps({'jsonrpc':'2.0','id':m['id'],'result':r}), flush=True)
 "#;
@@ -664,6 +665,34 @@ async fn an_external_call_parks_its_whole_batch_on_one_card_and_nothing_runs_bef
         .await;
     assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
     let token = h.continued(turn, &token).await;
+    let changed = batch(json!([
+        ticket("create_ticket", "Read first", "local"),
+        ticket("create_ticket", "Announce", "external"),
+        ticket("delete_ticket", "Everything", "destructive"),
+    ]));
+    let again = tool(&h.app, &token, "mcp_request", changed).await;
+    assert_eq!(
+        again.result["status"], "pending",
+        "an unused approval covers only the exact batch: {}",
+        again.body
+    );
+    let second: uuid::Uuid = again.result["question_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    h.release(turn).await;
+    h.app.wait_turn(turn, &["waiting"]).await;
+    let denied = h
+        .app
+        .owner(
+            "POST",
+            &format!("/v1/bots/{bot}/questions/{second}/answer"),
+            Some(json!({"choice":"deny"})),
+        )
+        .await;
+    assert_eq!(denied.status, StatusCode::OK, "{}", denied.body);
+    let token = h.continued(turn, &token).await;
     let done = tool(&h.app, &token, "mcp_request", calls).await;
     done.ok();
     let results = done.result["results"].as_array().unwrap();
@@ -676,17 +705,6 @@ async fn an_external_call_parks_its_whole_batch_on_one_card_and_nothing_runs_bef
             (3, json!("Old"))
         ],
         "nothing ran before approval, then every call ran in order"
-    );
-    let changed = batch(json!([
-        ticket("create_ticket", "Read first", "local"),
-        ticket("create_ticket", "Announce", "external"),
-        ticket("delete_ticket", "Everything", "destructive"),
-    ]));
-    let again = tool(&h.app, &token, "mcp_request", changed).await;
-    assert_eq!(
-        again.result["status"], "pending",
-        "the approval covered only the exact batch: {}",
-        again.body
     );
     h.release(turn).await;
 }
@@ -748,8 +766,8 @@ async fn a_batch_of_one_approved_tool_offers_and_uses_that_tools_grant() {
             );
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
-        h.release(turn).await;
         stop(&h, &bot, turn).await;
+        std::fs::write(marker.with_extension("go"), "").unwrap();
     });
     assert_eq!(
         halted.result["results"][1]["status"], "not_run",
@@ -757,6 +775,7 @@ async fn a_batch_of_one_approved_tool_offers_and_uses_that_tools_grant() {
         halted.body
     );
     std::fs::remove_file(&marker).unwrap();
+    std::fs::remove_file(marker.with_extension("go")).unwrap();
     let (next, token) = h.running(&bot, GATE).await;
     let probe = tool(&h.app, &token, "mcp_request", create("local", "Probe")).await;
     let body: Value = serde_json::from_str(

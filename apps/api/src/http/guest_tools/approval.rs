@@ -261,14 +261,19 @@ pub(crate) fn mcp_batch_card(id: &str, calls: &[Value], given: &str) -> Option<S
     if fixed > max {
         return None;
     }
+    // Each call line already counts the space before its arguments.
     let room = ((max - fixed) / calls.len().max(1)).min(BATCH_ARGUMENTS);
     let mut lines = vec![header];
     for (head, call) in heads.into_iter().zip(calls) {
         let arguments = call.get("arguments").map_or("{}".into(), Value::to_string);
-        let mut shown = slice(&arguments, 0, room.saturating_sub(3)).1.to_owned();
-        if shown.len() < arguments.len() {
-            shown.push('…');
-        }
+        let shown = if arguments.len() <= room {
+            arguments
+        } else if room > '…'.len_utf8() {
+            format!("{}…", slice(&arguments, 0, room - '…'.len_utf8()).1)
+        } else {
+            lines.push(head);
+            continue;
+        };
         lines.push(format!("{head} {shown}"));
     }
     let given = given.trim();
@@ -536,6 +541,29 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_full_batch_card_shows_every_call_or_is_refused() {
+        let calls = |name_len: usize| -> Vec<Value> {
+            (0..50)
+                .map(|_| {
+                    json!({"name": "n".repeat(name_len), "arguments": {"title": "x"},
+                                "effect": "destructive"})
+                })
+                .collect()
+        };
+        let card = mcp_batch_card("tickets", &calls(59), "A long description.").unwrap();
+        assert!(
+            card.len() <= crate::app::questions::MAX_CONTEXT,
+            "{}",
+            card.len()
+        );
+        assert!(
+            card.contains(&format!("\n50. {} (destructive)", "n".repeat(59))),
+            "{card}"
+        );
+        assert_eq!(mcp_batch_card("tickets", &calls(60), ""), None);
     }
 
     fn card(name: &str, args: &Value) -> (String, String) {

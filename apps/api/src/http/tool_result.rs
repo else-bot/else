@@ -29,6 +29,9 @@ pub(crate) enum Outcome {
     Declined,
     /// An error result, flagged `isError`.
     Failed,
+    /// An error result, flagged `isError`, after an effect that may or may
+    /// not have happened.
+    Unknown,
 }
 
 #[derive(Debug)]
@@ -45,10 +48,17 @@ enum Unflagged {
     Declined,
 }
 
+/// How a call with a result flagged `isError` ended.
+#[derive(Debug, Clone, Copy)]
+enum Flagged {
+    Failed,
+    Unknown,
+}
+
 #[derive(Debug)]
 enum Body {
     Json(Value, Unflagged),
-    FlaggedJson(Value),
+    FlaggedJson(Value, Flagged),
     Text(String),
     Image { meta: Value, png: Vec<u8> },
 }
@@ -102,7 +112,13 @@ impl Refusal {
 
     /// A JSON result flagged `isError`.
     pub(crate) fn flagged(value: Value) -> Self {
-        Self(Reply::new(Body::FlaggedJson(value)))
+        Self(Reply::new(Body::FlaggedJson(value, Flagged::Failed)))
+    }
+
+    /// A JSON result flagged `isError` whose effect may have happened: the
+    /// approval it used keeps no recorded outcome.
+    pub(crate) fn unknown(value: Value) -> Self {
+        Self(Reply::new(Body::FlaggedJson(value, Flagged::Unknown)))
     }
 
     /// The JSON error envelope `{"error":{"code","message"}}`, flagged `isError`.
@@ -165,7 +181,8 @@ pub(crate) fn outcome(result: &ToolResult) -> Outcome {
             Body::Json(_, Unflagged::Done) | Body::Image { .. } => Outcome::Done,
             Body::Json(_, Unflagged::Parked) => Outcome::Parked,
             Body::Json(_, Unflagged::Declined) => Outcome::Declined,
-            Body::FlaggedJson(_) | Body::Text(_) => Outcome::Failed,
+            Body::FlaggedJson(_, Flagged::Failed) | Body::Text(_) => Outcome::Failed,
+            Body::FlaggedJson(_, Flagged::Unknown) => Outcome::Unknown,
         },
     }
 }
@@ -186,7 +203,7 @@ pub(crate) fn amend(
     log: impl FnOnce(Option<String>) -> Option<String>,
 ) -> ToolResult {
     let amend = |mut reply: Reply| {
-        if let Body::Json(value, _) | Body::FlaggedJson(value) = &mut reply.body
+        if let Body::Json(value, _) | Body::FlaggedJson(value, _) = &mut reply.body
             && value.is_object()
         {
             payload(value);
@@ -216,7 +233,7 @@ pub(crate) fn render(result: ToolResult) -> (Value, Option<String>) {
     };
     let value = match body {
         Body::Json(value, _) => text_result(value),
-        Body::FlaggedJson(value) => {
+        Body::FlaggedJson(value, _) => {
             let mut value = text_result(value);
             value["isError"] = json!(true);
             value
@@ -281,6 +298,15 @@ mod tests {
         );
         let settled = Done::json(json!({ "status": "settled", "parked": false })).parked(false);
         assert_eq!(outcome(&Ok(settled)), Outcome::Done);
+    }
+
+    #[test]
+    fn an_unknown_refusal_is_an_error_to_the_bot_with_its_own_outcome() {
+        let unknown: ToolResult = Err(Refusal::unknown(json!({"status": "unknown"})));
+        assert_eq!(outcome(&unknown), Outcome::Unknown);
+        assert_eq!(render(unknown).0["isError"], true);
+        let failed: ToolResult = Err(Refusal::flagged(json!({"status": "failed"})));
+        assert_eq!(outcome(&failed), Outcome::Failed);
     }
 
     #[test]

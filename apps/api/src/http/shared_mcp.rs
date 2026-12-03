@@ -492,6 +492,11 @@ async fn batch(
         .map(|call| call.effect)
         .max()
         .unwrap_or(Effect::Local);
+    // Taken before approval, so the owner approves calls to this connection.
+    let installed = match strongest {
+        Effect::Local => None,
+        _ => state.mcps.read(id).await.ok(),
+    };
     let mut note = String::new();
     if let Some(kind) = strongest.approval() {
         let listed = args["calls"]
@@ -524,23 +529,20 @@ async fn batch(
             .collect()
             .await
     } else {
-        let installed = state.mcps.read(id).await.ok();
         let mut outcomes = Vec::with_capacity(calls.len());
         for call in &calls {
-            if !outcomes.is_empty() {
-                let same = match (&installed, state.mcps.read(id).await) {
-                    (Some(before), Ok(now)) => before.connects_as(&now),
-                    (None, _) => true,
-                    (Some(_), Err(_)) => false,
-                };
-                if !state.grants.holds(grant).await {
-                    halted = Some("the request was stopped");
-                } else if !same {
-                    halted = Some("the MCP was replaced or removed");
-                }
-                if halted.is_some() {
-                    break;
-                }
+            let same = match (&installed, state.mcps.read(id).await) {
+                (Some(before), Ok(now)) => before.connects_as(&now),
+                (None, _) => true,
+                (Some(_), Err(_)) => false,
+            };
+            if !state.grants.holds(grant).await {
+                halted = Some("the request was stopped");
+            } else if !same {
+                halted = Some("the MCP was replaced or removed");
+            }
+            if halted.is_some() {
+                break;
             }
             let outcome = one(call).await;
             let failed = !matches!(&outcome, Ok(result) if result["isError"] != true);
@@ -558,24 +560,61 @@ async fn batch(
     {
         return Err(auth_required(state, grant, id, purpose, *connection, "auth_required").await);
     }
+    let (value, ending, log) = summarized(id, &calls, outcomes, halted);
+    let value = fitted_batch(state, grant, id, value).await;
+    let log = format!("{log}{note}");
+    match ending {
+        Ending::Done => Ok(Done::json(value).logged(log)),
+        Ending::Failed => Err(Refusal::flagged(value).logged(log)),
+        Ending::Unknown => Err(Refusal::unknown(value).logged(format!("{log}, outcome unknown"))),
+    }
+}
+
+/// How a batch ended, for the approval it used.
+#[derive(Debug, PartialEq, Eq)]
+enum Ending {
+    Done,
+    /// A call failed or the batch was halted before its end.
+    Failed,
+    /// A destructive or external call timed out and may have completed.
+    Unknown,
+}
+
+/// The bot's result for a batch whose calls returned `outcomes`, in order,
+/// with how it ended and its log line. Calls past the outcomes did not run.
+fn summarized(
+    id: &PackageId,
+    calls: &[BatchCall],
+    outcomes: Vec<Result<Value, Error>>,
+    halted: Option<&str>,
+) -> (Value, Ending, String) {
     let signed_out = outcomes
         .iter()
         .any(|outcome| matches!(outcome, Err(Error::AuthRequired(_))));
     let ran = outcomes.len();
     let mut failed = 0;
+    let mut unknown = false;
     let mut results: Vec<Value> = calls
         .iter()
         .zip(outcomes)
         .map(|(call, outcome)| match outcome {
+            Err(Error::Timeout) if call.effect != Effect::Local => {
+                unknown = true;
+                json!({"name": call.name, "status": "unknown",
+                    "error": {"code": Error::Timeout.code(), "message": Error::Timeout.to_string()}})
+            }
             Ok(result) => {
-                failed += usize::from(result["isError"] == true);
-                let mut entry = json!({"name": call.name, "result": result});
+                let flagged = result["isError"] == true;
+                failed += usize::from(flagged);
+                let status = if flagged { "error" } else { "ok" };
+                let mut entry = json!({"name": call.name, "status": status, "result": result});
                 super::mcp_result::drop_structured_copy(&mut entry);
                 entry
             }
             Err(error) => {
                 failed += 1;
-                json!({"name": call.name, "error": {"code": error.code(), "message": error.to_string()}})
+                json!({"name": call.name, "status": "error",
+                    "error": {"code": error.code(), "message": error.to_string()}})
             }
         })
         .collect();
@@ -591,12 +630,13 @@ async fn batch(
     }
     if skipped > 0 {
         let why = match halted {
-            Some(why) => format!("After call {ran}, {why}"),
+            Some(why) => format!("Before call {}, {why}", ran + 1),
+            None if unknown => format!("Call {ran} timed out and may have completed"),
             None => format!("Call {ran} failed"),
         };
         value["stopped"] = json!(format!(
-            "{why}, so the {skipped} calls after it did not run. Check what the earlier calls \
-             did before you retry the rest."
+            "{why}, so the last {skipped} calls did not run. Check what the earlier calls did \
+             before you retry the rest."
         ));
     }
     if signed_out {
@@ -605,27 +645,27 @@ async fn batch(
              marked auth_required or not_run."
         );
     }
-    let value = fitted_batch(state, grant, id, value).await;
     let total = calls.len();
     let log = match (failed, skipped) {
-        (0, 0) => format!("shared MCP batch of {total} calls completed{note}"),
-        (failed, 0) => {
-            format!("shared MCP batch of {total} calls completed, {failed} failed{note}")
-        }
+        (0, 0) => format!("shared MCP batch of {total} calls completed"),
+        (failed, 0) => format!("shared MCP batch of {total} calls completed, {failed} failed"),
         (_, skipped) => {
-            format!("shared MCP batch stopped at call {ran} of {total}, {skipped} not run{note}")
+            format!("shared MCP batch stopped at call {ran} of {total}, {skipped} not run")
         }
     };
-    if failed > 0 || halted.is_some() {
-        return Err(Refusal::flagged(value).logged(log));
-    }
-    Ok(Done::json(value).logged(log))
+    let ending = if unknown {
+        Ending::Unknown
+    } else if failed > 0 || halted.is_some() {
+        Ending::Failed
+    } else {
+        Ending::Done
+    };
+    (value, ending, log)
 }
 
-/// A batch result cut to the result budget. Each call's payload is cut on
-/// its own share, so every call's name, status and error stay visible.
-async fn fitted_batch(state: &AppState, grant: &Grant, id: &PackageId, mut value: Value) -> Value {
-    use super::mcp_result::{RESULT_BUDGET, UNSAVED_BUDGET, fit};
+/// A batch result cut to the result budget, saved whole when it is cut.
+async fn fitted_batch(state: &AppState, grant: &Grant, id: &PackageId, value: Value) -> Value {
+    use super::mcp_result::{RESULT_BUDGET, UNSAVED_BUDGET};
     if value.to_string().len() <= RESULT_BUDGET {
         return value;
     }
@@ -635,14 +675,7 @@ async fn fitted_batch(state: &AppState, grant: &Grant, id: &PackageId, mut value
     } else {
         UNSAVED_BUDGET
     };
-    if let Some(results) = value["results"].as_array_mut() {
-        let share = budget / results.len().max(1) / 2;
-        for entry in results {
-            if let Some(result) = entry.get_mut("result") {
-                *result = fit(result.take(), share);
-            }
-        }
-    }
+    let mut value = cut_batch(value, budget);
     if let Some(path) = saved {
         value["whole_result"] = json!(path);
         let cut = format!(
@@ -654,6 +687,37 @@ async fn fitted_batch(state: &AppState, grant: &Grant, id: &PackageId, mut value
             Some(sign_in) => json!(format!("{sign_in} {cut}")),
             None => json!(cut),
         };
+    }
+    value
+}
+
+/// A batch result within `budget` bytes. Every call's name, status and error
+/// code stay; payloads share the room left, and error messages go first when
+/// even that skeleton is too large.
+fn cut_batch(mut value: Value, budget: usize) -> Value {
+    use super::mcp_result::fit;
+    let mut payloads: Vec<(usize, Value)> = Vec::new();
+    if let Some(results) = value["results"].as_array_mut() {
+        for (n, entry) in results.iter_mut().enumerate() {
+            if let Some(result) = entry.as_object_mut().and_then(|e| e.remove("result")) {
+                payloads.push((n, result));
+            }
+        }
+    }
+    let slack = 600;
+    if value.to_string().len() + slack > budget
+        && let Some(results) = value["results"].as_array_mut()
+    {
+        for entry in results {
+            if let Some(error) = entry["error"].as_object_mut() {
+                error.remove("message");
+            }
+        }
+    }
+    let room = budget.saturating_sub(value.to_string().len() + slack);
+    let share = room / payloads.len().max(1);
+    for (n, result) in payloads {
+        value["results"][n]["result"] = fit(result, share);
     }
     value
 }
@@ -960,4 +1024,83 @@ async fn cancel_pending_authorization(
         .await
         .map_err(api_error)?;
     Ok(Json(status))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn call(name: &str, effect: Effect) -> BatchCall {
+        BatchCall {
+            name: name.into(),
+            arguments: json!({}),
+            effect,
+        }
+    }
+
+    fn id() -> PackageId {
+        PackageId::try_from("tickets".to_owned()).unwrap()
+    }
+
+    #[test]
+    fn a_gated_call_that_timed_out_ends_its_batch_with_an_unknown_outcome() {
+        let calls = [
+            call("create_ticket", Effect::External),
+            call("create_ticket", Effect::External),
+            call("delete_ticket", Effect::Destructive),
+        ];
+        let outcomes = vec![Ok(json!({"content": []})), Err(Error::Timeout)];
+        let (value, ending, _) = summarized(&id(), &calls, outcomes, None);
+        assert_eq!(ending, Ending::Unknown);
+        assert_eq!(value["results"][1]["status"], "unknown");
+        assert_eq!(value["results"][1]["error"]["code"], "timeout");
+        assert_eq!(value["results"][2]["status"], "not_run");
+        assert_eq!(
+            value["stopped"],
+            "Call 2 timed out and may have completed, so the last 1 calls did not run. Check \
+             what the earlier calls did before you retry the rest."
+        );
+        assert!(value.get("failed").is_none());
+    }
+
+    #[test]
+    fn a_cut_batch_keeps_every_status_within_its_budget() {
+        let big = "x".repeat(5_000);
+        let results: Vec<Value> = (0..50)
+            .map(|n| {
+                json!({"name": "list_tasks", "status": if n == 7 { "error" } else { "ok" },
+                       "result": {"content": [{"type": "text", "text": big}], "isError": n == 7}})
+            })
+            .collect();
+        let cut = cut_batch(json!({"mcp_id": "tickets", "results": results}), 10_000);
+        assert!(cut.to_string().len() <= 10_000, "{}", cut.to_string().len());
+        assert_eq!(cut["results"].as_array().unwrap().len(), 50);
+        assert_eq!(cut["results"][7]["status"], "error");
+        assert_eq!(cut["results"][49]["status"], "ok");
+
+        let name = "n".repeat(128);
+        let errors: Vec<Value> = (0..50)
+            .map(|_| {
+                json!({"name": name, "status": "error", "error": {
+                "code": "connection_failed", "message": Error::Connection.to_string()}})
+            })
+            .collect();
+        let cut = cut_batch(json!({"mcp_id": "tickets", "results": errors}), 10_000);
+        assert!(cut.to_string().len() <= 10_000, "{}", cut.to_string().len());
+        assert_eq!(cut["results"][49]["error"]["code"], "connection_failed");
+    }
+
+    #[test]
+    fn a_local_read_that_timed_out_is_a_failure() {
+        let calls = [
+            call("list_tasks", Effect::Local),
+            call("list_tasks", Effect::Local),
+        ];
+        let outcomes = vec![Ok(json!({"content": []})), Err(Error::Timeout)];
+        let (value, ending, log) = summarized(&id(), &calls, outcomes, None);
+        assert_eq!(ending, Ending::Failed);
+        assert_eq!(value["results"][1]["error"]["code"], "timeout");
+        assert_eq!(value["results"][1]["status"], "error");
+        assert_eq!(log, "shared MCP batch of 2 calls completed, 1 failed");
+    }
 }

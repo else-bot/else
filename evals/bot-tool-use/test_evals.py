@@ -710,6 +710,11 @@ def run(runner):
                                                             "page": page}}}, {"page": page}) for page in range(1, 9)]
             self.assertFalse(self.passed(paged_case["expect"], one_by_one,
                                          "dana has the most open PRs: 22."))
+            for partial in ([], [{"name": "list_pull_requests", "effect": "local", "arguments": {"page": 2}}]):
+                with self.subTest(calls=partial):
+                    batched = self.call("mcp_request", {"id": "github", "method": "tools/call", "calls": partial},
+                                        {"results": []})
+                    self.assertFalse(self.passed(paged_case["expect"], [batched], "dana has the most open PRs: 22."))
             for case in runner.load_cases():
                 with self.subTest(case=case["id"]):
                     calls, final, *bad_final = examples[case["id"]]

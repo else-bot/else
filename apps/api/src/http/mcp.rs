@@ -179,8 +179,9 @@ async fn call(state: &AppState, grant: &Grant, tool: &'static ToolDef, args: &Va
         owner_questions::track_use(super::tool_defs::run(tool, state, grant, args)).await;
     let outcome = tool_result::outcome(&result);
     let parked = outcome == Outcome::Parked && tool.parks();
-    // A parked call may or may not have run its effect: its use stays started.
-    if let Some(question) = used.filter(|_| !parked) {
+    // A parked call, or one whose effect may have happened, keeps a started
+    // use: its outcome is unknown.
+    if let Some(question) = used.filter(|_| !parked && outcome != Outcome::Unknown) {
         let outcome = if outcome == Outcome::Failed {
             UseOutcome::Error
         } else {
