@@ -8,8 +8,8 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::{
-    Error, Installation, Package, PackageId, Replaced, Summary, TaskSecrets, Transport, install,
-    installed, missing, oauth, read_file, read_package, require_dir,
+    Error, Guard, Installation, Package, PackageId, Replaced, Summary, TaskSecrets, Transport,
+    install, installed, missing, oauth, read_file, read_package, require_dir,
 };
 use crate::actor::Actor;
 use crate::db::task_secrets::{self, Redact};
@@ -344,17 +344,23 @@ impl Library {
             .map_err(missing)
     }
 
+    /// Sends one request on `id`'s shared connection unless `guard` fails
+    /// in the actor first.
     pub async fn request(
         &self,
         id: &PackageId,
         method: String,
         params: Value,
+        guard: Guard,
     ) -> Result<Value, Error> {
         self.on_installed(id, Admit::Turn, |live, config| {
             Box::pin(async move {
-                let (transport, secrets) = live.filled(config).await?;
+                let package = live.package().await?;
+                let (transport, secrets) =
+                    TaskSecrets::fill(config.task_secrets.as_ref(), &package.config).await?;
+                guard.current(&package)?;
                 let session = live.session(config).await?;
-                let result = session.request(&transport, method, params).await?;
+                let result = session.request(&transport, method, params, &guard).await?;
                 Ok(if secrets.is_empty() {
                     result
                 } else {
@@ -373,12 +379,17 @@ impl Library {
         &self,
         id: &PackageId,
         rejected: bool,
+        guard: Guard,
     ) -> Result<super::events::Endpoint, Error> {
         self.on_installed(id, Admit::Turn, move |live, config| {
             Box::pin(async move {
-                let (transport, secrets) = live.filled(config).await?;
+                let package = live.package().await?;
+                guard.current(&package)?;
+                let (transport, secrets) =
+                    TaskSecrets::fill(config.task_secrets.as_ref(), &package.config).await?;
                 let session = live.session(config).await?;
                 let signed_in = session.authorized(&transport, rejected).await?;
+                guard.live().await?;
                 super::events::Endpoint::new(&signed_in, secrets, session.revoked())
             })
         })
@@ -411,11 +422,18 @@ impl Library {
         .await
     }
 
-    pub async fn git_token(&self, id: &PackageId) -> Result<zeroize::Zeroizing<String>, Error> {
+    pub async fn git_token(
+        &self,
+        id: &PackageId,
+        guard: Guard,
+    ) -> Result<zeroize::Zeroizing<String>, Error> {
         self.on_installed(id, Admit::Turn, |live, config| {
             Box::pin(async move {
                 let (transport, _) = live.filled(config).await?;
-                live.session(config).await?.git_token(&transport).await
+                live.session(config)
+                    .await?
+                    .git_token(&transport, &guard)
+                    .await
             })
         })
         .await

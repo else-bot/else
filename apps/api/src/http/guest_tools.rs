@@ -579,7 +579,11 @@ async fn add_github(
             "GITHUB_UNAVAILABLE: this request cannot use shared sign-ins. Nothing was run.",
         ));
     }
-    match state.mcps.git_token(&id).await {
+    match state
+        .mcps
+        .git_token(&id, super::shared_mcp::while_live(state, grant))
+        .await
+    {
         Ok(token) => {
             env.vars.extend(github_env(token));
             Ok(())

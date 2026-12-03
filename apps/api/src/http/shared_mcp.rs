@@ -17,7 +17,7 @@ use uuid::Uuid;
 use super::error::{ApiError, ApiPath};
 use super::{AppState, Routes};
 use crate::grants::Grant;
-use crate::mcp::{Error, Installation, PackageId};
+use crate::mcp::{Error, Guard, Installation, PackageId};
 
 pub fn routes() -> Routes {
     Routes {
@@ -138,7 +138,12 @@ const EVENTS_LIST: &str = "events/list";
 
 /// One `events/list` page from the server's Events extension. A server
 /// without it answers with no events and says so.
-async fn events_list(state: &AppState, id: &PackageId, params: &Value) -> Result<Value, Error> {
+async fn events_list(
+    state: &AppState,
+    guard: &Guard,
+    id: &PackageId,
+    params: &Value,
+) -> Result<Value, Error> {
     use crate::mcp::events::Failure;
     let cursor = match params.get("cursor") {
         None | Some(Value::Null) => None,
@@ -153,7 +158,11 @@ async fn events_list(state: &AppState, id: &PackageId, params: &Value) -> Result
     }
     let mut rejected = false;
     let listed = loop {
-        let endpoint = match state.mcps.events_endpoint(id, rejected).await {
+        let endpoint = match state
+            .mcps
+            .events_endpoint(id, rejected, guard.clone())
+            .await
+        {
             Err(Error::Invalid(reason)) => {
                 return Ok(json!({ "events": [], "unsupported": reason }));
             }
@@ -199,16 +208,21 @@ const MAX_NAMED_TOOLS: usize = 32;
 async fn list_or_request(
     state: &AppState,
     reader: Uuid,
+    guard: Guard,
     id: &PackageId,
     method: String,
     mut params: Value,
 ) -> Result<(Value, bool), Error> {
     use super::mcp_result::{IndexCursor, named_response, named_tools, tool_index};
     if method == EVENTS_LIST {
-        return Ok((events_list(state, id, &params).await?, true));
+        return Ok((events_list(state, &guard, id, &params).await?, true));
     }
     if method != "tools/list" {
-        return Ok((state.mcps.request(id, method, params).await?, true));
+        let result = state
+            .mcps
+            .request(id, method, params, guard.clone())
+            .await?;
+        return Ok((result, true));
     }
     // Unwrap a cursor this index issued before either branch forwards it.
     let at = IndexCursor::parse(params["cursor"].as_str());
@@ -219,7 +233,10 @@ async fn list_or_request(
         };
     }
     let Some(names) = params.as_object_mut().and_then(|p| p.remove("names")) else {
-        let listed = state.mcps.request(id, method, params).await?;
+        let listed = state
+            .mcps
+            .request(id, method, params, guard.clone())
+            .await?;
         if at.offset == 0 && at.upstream.is_none() && listed["nextCursor"].is_null() {
             remember_tools(state, Some(reader), id, &listed["tools"]).await;
         }
@@ -233,7 +250,7 @@ async fn list_or_request(
     for _ in 0..MAX_TOOL_PAGES {
         let page = state
             .mcps
-            .request(id, "tools/list".into(), params.clone())
+            .request(id, "tools/list".into(), params.clone(), guard.clone())
             .await?;
         found.extend(named_tools(&page, &names).cloned());
         let cursor = page.get("nextCursor").filter(|c| c.is_string());
@@ -273,13 +290,18 @@ fn plain_tool_name(name: &str) -> bool {
 
 /// The server's whole tool list, for correcting a refused call; `None`
 /// when it cannot be read within [`MAX_TOOL_PAGES`].
-async fn whole_tool_list(state: &AppState, id: &PackageId) -> Option<Vec<Value>> {
+async fn whole_tool_list(state: &AppState, grant: &Grant, id: &PackageId) -> Option<Vec<Value>> {
     let mut tools = Vec::new();
     let mut params = json!({});
     for _ in 0..MAX_TOOL_PAGES {
         let page = state
             .mcps
-            .request(id, "tools/list".into(), params.clone())
+            .request(
+                id,
+                "tools/list".into(),
+                params.clone(),
+                while_live(state, grant),
+            )
             .await
             .ok()?;
         tools.extend(page["tools"].as_array().cloned().unwrap_or_default());
@@ -317,6 +339,37 @@ pub(crate) fn oversized_purpose(purpose: &str) -> Option<String> {
             purpose.len()
         )
     })
+}
+
+/// A guard that refuses a request once `grant`'s attempt is stopped.
+pub(super) fn while_live(state: &AppState, grant: &Grant) -> Guard {
+    let (grants, grant) = (state.grants.clone(), grant.clone());
+    Guard::new(move || {
+        let (grants, grant) = (grants.clone(), grant.clone());
+        Box::pin(async move { grants.holds(&grant).await })
+    })
+}
+
+/// Asks the owner to approve `args` on the MCP's current connection, and
+/// the guard that sends the approved calls only on that connection, so a
+/// replaced MCP asks again.
+async fn approve_on_connection(
+    c: &Call<'_>,
+    id: &PackageId,
+    kind: crate::app::questions::ApprovalKind,
+) -> Result<(Option<&'static str>, Guard), Refusal> {
+    let revision = c
+        .state
+        .mcps
+        .read(id)
+        .await
+        .map_err(|e| failure(&e))?
+        .revision();
+    let mut bound = c.args.clone();
+    bound["connection_revision"] = json!(revision);
+    let approved =
+        super::guest_tools::approval::approve(c.state, c.grant, c.tool, &bound, kind).await?;
+    Ok((approved, while_live(c.state, c.grant).on_revision(revision)))
 }
 
 /// Runs a shared MCP tool. Every failure reaches the bot in the same JSON
@@ -367,7 +420,12 @@ async fn run(c: Call<'_>, op: Op) -> ToolResult {
             } else {
                 match state
                     .mcps
-                    .request(&input.id, "tools/list".into(), json!({}))
+                    .request(
+                        &input.id,
+                        "tools/list".into(),
+                        json!({}),
+                        while_live(state, grant),
+                    )
                     .await
                 {
                     Ok(_) => Ok(json!({"status":"connected","mcp_id":input.id})),
@@ -461,6 +519,7 @@ async fn run(c: Call<'_>, op: Op) -> ToolResult {
                     )));
                 }
             };
+            let mut guard = while_live(state, grant);
             if request.method == "tools/call" {
                 let kind = match request.effect {
                     Some(effect) => effect.approval(),
@@ -471,28 +530,37 @@ async fn run(c: Call<'_>, op: Op) -> ToolResult {
                     }
                 };
                 if let Some(kind) = kind {
-                    approval =
-                        super::guest_tools::approval::approve(state, grant, c.tool, args, kind)
-                            .await?
+                    let (approved, bound) = approve_on_connection(&c, &request.id, kind).await?;
+                    approval = approved;
+                    guard = bound;
                 }
             }
             let called = (request.method == "tools/call")
                 .then(|| params["name"].as_str().map(str::to_owned))
                 .flatten();
-            let result =
-                list_or_request(state, grant.bot_id, &request.id, request.method, params).await;
+            let result = list_or_request(
+                state,
+                grant.bot_id,
+                guard,
+                &request.id,
+                request.method,
+                params,
+            )
+            .await;
             upstream_error = matches!(&result, Ok((value, _)) if value["isError"] == true);
             let correction = match &called {
                 Some(name) if needs_correction(result.as_ref().map(|(value, _)| value)) => {
-                    whole_tool_list(state, &request.id).await.map(|tools| {
-                        let gated = request.effect.is_some_and(|e| e != Effect::Local);
-                        super::mcp_result::correction(
-                            &tools,
-                            name,
-                            gated,
-                            super::mcp_result::CORRECTION_ROOM,
-                        )
-                    })
+                    whole_tool_list(state, grant, &request.id)
+                        .await
+                        .map(|tools| {
+                            let gated = request.effect.is_some_and(|e| e != Effect::Local);
+                            super::mcp_result::correction(
+                                &tools,
+                                name,
+                                gated,
+                                super::mcp_result::CORRECTION_ROOM,
+                            )
+                        })
                 }
                 _ => None,
             };
@@ -586,8 +654,8 @@ async fn fitted(state: &AppState, grant: &Grant, id: &PackageId, value: Value) -
 /// runs. An all-local batch runs concurrently and reports every call. Any
 /// other batch runs in order and stops at the first failure, so a later
 /// call never acts on an earlier one that failed. It also stops when the
-/// attempt is stopped or the MCP's connection changes, which a single call
-/// would find at its own dispatch.
+/// attempt is stopped or the MCP's connection changes: the package's actor
+/// refuses each call that reaches the send after either.
 async fn batch(
     c: Call<'_>,
     id: &PackageId,
@@ -603,15 +671,8 @@ async fn batch(
         .map(|call| call.effect)
         .max()
         .unwrap_or(Effect::Local);
-    // The approval is bound to this connection, so a replaced MCP asks again.
-    let revision = match strongest {
-        Effect::Local => None,
-        _ => match state.mcps.read(id).await {
-            Ok(package) => Some(package.revision()),
-            Err(error) => return Err(failure(&error)),
-        },
-    };
     let mut note = String::new();
+    let mut guard = while_live(state, grant);
     if let Some(kind) = strongest.approval() {
         let listed = args["calls"]
             .as_array()
@@ -625,17 +686,17 @@ async fn batch(
                  batch. Nothing was done.",
             ));
         }
-        let mut bound = args.clone();
-        bound["connection_revision"] = json!(revision);
-        if let Some(approved) =
-            super::guest_tools::approval::approve(state, grant, c.tool, &bound, kind).await?
-        {
+        let (approved, bound) = approve_on_connection(&c, id, kind).await?;
+        if let Some(approved) = approved {
             note = format!("; {approved}");
         }
+        guard = bound;
     }
     let one = |call: &BatchCall| {
         let params = json!({"name": call.name, "arguments": call.arguments});
-        state.mcps.request(id, "tools/call".into(), params)
+        state
+            .mcps
+            .request(id, "tools/call".into(), params, guard.clone())
     };
     let mut halted = None;
     let mut outcomes: Vec<Result<Value, Error>> = if strongest == Effect::Local {
@@ -647,20 +708,15 @@ async fn batch(
     } else {
         let mut outcomes = Vec::with_capacity(calls.len());
         for call in &calls {
-            let same = state
-                .mcps
-                .read(id)
-                .await
-                .is_ok_and(|now| revision.as_ref() == Some(&now.revision()));
-            if !state.grants.holds(grant).await {
-                halted = Some("the request was stopped");
-            } else if !same {
-                halted = Some("the MCP was replaced or removed");
-            }
+            let outcome = one(call).await;
+            halted = match &outcome {
+                Err(Error::Stopped) => Some("the request was stopped"),
+                Err(Error::Replaced | Error::NotFound) => Some("the MCP was replaced or removed"),
+                _ => None,
+            };
             if halted.is_some() {
                 break;
             }
-            let outcome = one(call).await;
             let failed = !matches!(&outcome, Ok(result) if result["isError"] != true);
             outcomes.push(outcome);
             if failed {
@@ -684,7 +740,7 @@ async fn batch(
         .collect();
     let (mut value, ending, log) = summarized(id, &calls, outcomes, halted);
     if !refused.is_empty()
-        && let Some(tools) = whole_tool_list(state, id).await
+        && let Some(tools) = whole_tool_list(state, grant, id).await
     {
         let mut room = super::mcp_result::CORRECTION_ROOM;
         for i in refused {

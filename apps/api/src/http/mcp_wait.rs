@@ -24,7 +24,7 @@ use crate::app::questions::{ApprovalKind, Effect};
 use crate::db::mcp_waits::{self, Check, CreateError, Due, EventSpec, EventStatus, Spec};
 use crate::grants::Grant;
 use crate::http::waits::{Next, waited};
-use crate::mcp::{Error, Library, PackageId};
+use crate::mcp::{Error, Guard, Library, PackageId};
 use uuid::Uuid;
 
 const NAME: &str = ToolId::McpWait.def().name;
@@ -215,6 +215,7 @@ fn classify(result: &Value, pointer: &str, running: &[Value]) -> Check {
 /// maintenance, which does not count against the wait.
 async fn check(
     library: &Library,
+    guard: Guard,
     mcp_id: &str,
     tool: &str,
     arguments: &Value,
@@ -231,14 +232,22 @@ async fn check(
         }
     };
     let params = json!({ "name": tool, "arguments": arguments });
-    match library.request(&id, "tools/call".into(), params).await {
+    match library
+        .request(&id, "tools/call".into(), params, guard)
+        .await
+    {
         Ok(result) => Some(classify(&result, pointer, running)),
         Err(Error::Paused) => None,
         Err(error) => Some(Check::Failed {
             message: error.to_string(),
             permanent: !matches!(
                 error,
-                Error::Connection | Error::Http(_) | Error::Timeout | Error::Io(_) | Error::Refused
+                Error::Connection
+                    | Error::Http(_)
+                    | Error::Timeout
+                    | Error::Io(_)
+                    | Error::Refused
+                    | Error::Replaced
             ),
         }),
     }
@@ -258,12 +267,15 @@ fn repeatable(tool: &Value) -> bool {
 /// Find `tool` in the server's paginated tool list.
 async fn listed_tool(
     library: &Library,
+    guard: &Guard,
     id: &PackageId,
     tool: &str,
 ) -> Result<Option<Value>, Error> {
     let mut params = json!({});
     for _ in 0..MAX_TOOL_PAGES {
-        let page = library.request(id, "tools/list".into(), params).await?;
+        let page = library
+            .request(id, "tools/list".into(), params, guard.clone())
+            .await?;
         if let Some(found) = page["tools"]
             .as_array()
             .and_then(|tools| tools.iter().find(|t| t["name"] == tool))
@@ -288,13 +300,30 @@ enum Unqualified {
 /// else.bot repeats the status call without the bot, so only a tool whose
 /// server currently declares repeating it safe may be called. Checked when
 /// the wait starts and before every repeat, since a package can be replaced
-/// or its server upgraded while a wait is pending.
-async fn qualify(library: &Library, mcp_id: &str, tool: &str) -> Result<(), Unqualified> {
+/// or its server upgraded while a wait is pending. Returns `guard` bound to
+/// the connection the tool qualified on, for the status call: `approved`
+/// when the owner approved the call on one, else the current one.
+async fn qualify(
+    library: &Library,
+    guard: Guard,
+    approved: Option<String>,
+    mcp_id: &str,
+    tool: &str,
+) -> Result<Guard, Unqualified> {
     let refuse = |message: String, permanent: bool| Unqualified::Refused { message, permanent };
     let id = PackageId::try_from(mcp_id.to_owned()).map_err(|m| refuse(m.into(), true))?;
-    match listed_tool(library, &id, tool).await {
-        Ok(Some(found)) if repeatable(&found) => Ok(()),
-        Ok(Some(_)) => Err(refuse(
+    let listed = match library.read(&id).await {
+        Ok(package) => {
+            let guard = guard.on_revision(approved.unwrap_or_else(|| package.revision()));
+            listed_tool(library, &guard, &id, tool)
+                .await
+                .map(|found| (found, guard))
+        }
+        Err(error) => Err(error),
+    };
+    match listed {
+        Ok((Some(found), guard)) if repeatable(&found) => Ok(guard),
+        Ok((Some(_), _)) => Err(refuse(
             format!(
                 "NOT_REPEATABLE: {mcp_id} does not declare {tool} read-only, or non-destructive \
                  and idempotent, so else.bot will not repeat it. Do not poll it yourself: \
@@ -302,13 +331,18 @@ async fn qualify(library: &Library, mcp_id: &str, tool: &str) -> Result<(), Unqu
             ),
             true,
         )),
-        Ok(None) => Err(refuse(format!("{mcp_id} has no tool named {tool}."), true)),
+        Ok((None, _)) => Err(refuse(format!("{mcp_id} has no tool named {tool}."), true)),
         Err(Error::Paused) => Err(Unqualified::Paused),
         Err(error) => Err(refuse(
             format!("Listing the MCP's tools failed: {error}"),
             !matches!(
                 error,
-                Error::Connection | Error::Http(_) | Error::Timeout | Error::Io(_) | Error::Refused
+                Error::Connection
+                    | Error::Http(_)
+                    | Error::Timeout
+                    | Error::Io(_)
+                    | Error::Refused
+                    | Error::Replaced
             ),
         )),
     }
@@ -329,9 +363,22 @@ async fn park(state: &AppState, grant: &Grant, args: &Value) -> ToolResult {
         Ok(caller) => caller,
         Err(error) => return refused(error, &log),
     };
+    let mut approved = None;
     let note = match approval {
         None => String::new(),
         Some(kind) => {
+            // The approval holds only for this connection, so a replaced
+            // MCP asks again.
+            let revision = match PackageId::try_from(spec.mcp_id.clone()) {
+                Ok(id) => match library.read(&id).await {
+                    Ok(package) => package.revision(),
+                    Err(error) => return Err(Refusal::text(error.to_string()).logged(log)),
+                },
+                Err(message) => return Err(Refusal::text(message).logged(log)),
+            };
+            let mut bound = args.clone();
+            bound["connection_revision"] = json!(revision);
+            approved = Some(revision);
             let title = format!("Check {} on {} until it finishes", spec.tool, spec.mcp_id);
             let context = format!(
                 "{}\n\nMCP: {} / {} ({}). else.bot calls it now and then every {} seconds \
@@ -348,7 +395,7 @@ async fn park(state: &AppState, grant: &Grant, args: &Value) -> ToolResult {
                 state,
                 grant,
                 ToolId::McpWait.def(),
-                args,
+                &bound,
                 kind,
                 title,
                 context,
@@ -358,8 +405,9 @@ async fn park(state: &AppState, grant: &Grant, args: &Value) -> ToolResult {
             .unwrap_or_default()
         }
     };
-    match qualify(library, &spec.mcp_id, &spec.tool).await {
-        Ok(()) => {}
+    let live = crate::http::shared_mcp::while_live(state, grant);
+    let guard = match qualify(library, live, approved, &spec.mcp_id, &spec.tool).await {
+        Ok(guard) => guard,
         Err(Unqualified::Paused) => {
             return Err(Refusal::text(Error::Paused.to_string()).logged(log));
         }
@@ -367,15 +415,16 @@ async fn park(state: &AppState, grant: &Grant, args: &Value) -> ToolResult {
             return Err(Refusal::text(format!("{message} Nothing waits."))
                 .logged(format!("{log} refused{note}")));
         }
-    }
+    };
     // The subscription's start comes before the first status call, so
     // when the server returns a cursor, an event between the two is replayed.
     let watch = match &spec.event {
         None => None,
-        Some(event) => Some(events::start(library, &spec.mcp_id, event).await),
+        Some(event) => Some(events::start(library, &guard, &spec.mcp_id, event).await),
     };
     let first = check(
         library,
+        guard,
         &spec.mcp_id,
         &spec.tool,
         &spec.arguments,
@@ -488,10 +537,11 @@ fn refused(error: CreateError, log: &str) -> ToolResult {
 
 async fn check_and_record(state: Arc<AppState>, wait: Due) {
     let library = &state.mcps;
-    let result = match qualify(library, &wait.mcp_id, &wait.tool).await {
-        Ok(()) => {
+    let result = match qualify(library, Guard::unbound(), None, &wait.mcp_id, &wait.tool).await {
+        Ok(guard) => {
             let checked = check(
                 library,
+                guard,
                 &wait.mcp_id,
                 &wait.tool,
                 &wait.arguments,

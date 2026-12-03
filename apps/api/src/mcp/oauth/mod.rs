@@ -142,6 +142,7 @@ impl Session {
         config: &Transport,
         method: String,
         params: serde_json::Value,
+        guard: &super::Guard,
     ) -> Result<serde_json::Value, Error> {
         self.close_unless_opened_with(config).await;
         if !transport::METHODS.contains(&method.as_str()) || !params.is_object() {
@@ -161,6 +162,7 @@ impl Session {
         loop {
             let result = match self.ensure_connection(config).await {
                 Ok(()) => {
+                    guard.live().await?;
                     self.connection
                         .as_mut()
                         .expect("connected MCP")
@@ -226,8 +228,9 @@ impl Session {
     pub(super) async fn git_token(
         &mut self,
         config: &Transport,
+        guard: &super::Guard,
     ) -> Result<Zeroizing<String>, Error> {
-        self.request(config, "tools/list".into(), serde_json::json!({}))
+        self.request(config, "tools/list".into(), serde_json::json!({}), guard)
             .await?;
         self.github_token()
     }
