@@ -303,6 +303,8 @@ pub enum SettleError {
     EnvMismatch(Vec<String>),
     #[error("skill {0} was installed by another request first")]
     Exists(String),
+    #[error("this request was already approved with a different scope or keys")]
+    Differs,
     #[error(transparent)]
     Secret(#[from] SecretError),
 }
@@ -398,9 +400,54 @@ async fn settle_in(
     })
 }
 
+/// A digest of one approval, keyed so that it reveals nothing about the key
+/// values it covers.
+fn approval_digest(
+    key: Option<&SecretKey>,
+    id: Uuid,
+    scope: Scope,
+    env: Option<&BTreeMap<String, String>>,
+) -> Vec<u8> {
+    use hmac::{Hmac, Mac};
+    let key = key.map_or(&[][..], |key| &key.bytes()[..]);
+    let mut mac = Hmac::<sha2_010::Sha256>::new_from_slice(key).expect("any key length");
+    mac.update(b"skill_approval\0");
+    mac.update(&serde_json::to_vec(&(id, scope, env)).expect("plain data serializes"));
+    mac.finalize().into_bytes().to_vec()
+}
+
+/// A repeated approval of a settled card: the same approval changes
+/// nothing, a different one is refused. Cards approved before digests were
+/// kept compare the scope and whether keys were stored.
+async fn repeat(
+    conn: &mut SqliteConnection,
+    card: InstallInfo,
+    digest: &[u8],
+    scope: Scope,
+    with_keys: bool,
+) -> Result<Settled, SettleError> {
+    if card.status != Status::Installed {
+        return Err(SettleError::Settled(card.status));
+    }
+    let kept: Option<Vec<u8>> =
+        sqlx::query_scalar("SELECT approval_digest FROM skill_installs WHERE id = ?1")
+            .bind(card.id)
+            .fetch_one(conn)
+            .await?;
+    let same = match kept {
+        Some(kept) => kept == digest,
+        None => card.scope == Some(scope) && card.key_stored == with_keys,
+    };
+    if !same {
+        return Err(SettleError::Differs);
+    }
+    answered(card, Status::Installed)
+}
+
 /// Install a pending card's skill for `scope`, store its keys when `env`
 /// is given, and continue its turn, atomically. `env` must name exactly
-/// the card's variables. A retry after success changes nothing.
+/// the card's variables. Repeating the approval changes nothing; a repeat
+/// with a different scope or keys is refused.
 pub async fn approve(
     pool: &SqlitePool,
     key: Option<&SecretKey>,
@@ -409,10 +456,13 @@ pub async fn approve(
     scope: Scope,
     env: Option<&BTreeMap<String, String>>,
 ) -> Result<Settled, SettleError> {
-    let card = load(&mut *pool.acquire().await?, bot_id, id).await?;
+    let digest = approval_digest(key, id, scope, env);
+    let mut conn = pool.acquire().await?;
+    let card = load(&mut conn, bot_id, id).await?;
     if card.status != Status::Pending {
-        return answered(card, Status::Installed);
+        return repeat(&mut conn, card, &digest, scope, env.is_some()).await;
     }
+    drop(conn);
     let sealed = match env {
         Some(env) => {
             if !env.keys().eq(card.env.iter()) {
@@ -426,7 +476,7 @@ pub async fn approve(
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let card = load(&mut tx, bot_id, id).await?;
     if card.status != Status::Pending {
-        return answered(card, Status::Installed);
+        return repeat(&mut tx, card, &digest, scope, env.is_some()).await;
     }
     if installed_commit(&mut tx, &card.skill_id).await?.is_some() {
         return Err(SettleError::Exists(card.skill_id));
@@ -466,6 +516,11 @@ pub async fn approve(
         sealed.is_some(),
     )
     .await?;
+    sqlx::query("UPDATE skill_installs SET approval_digest = ?2 WHERE id = ?1")
+        .bind(id)
+        .bind(&digest)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     Ok(settled)
 }
