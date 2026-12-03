@@ -148,6 +148,11 @@ fn approval_card(tool: &ToolDef, args: &Value, label: Option<&RefLabel>) -> (Str
     } else {
         purpose.to_owned()
     };
+    if tool.id == ToolId::McpRequest
+        && let Some(calls) = args["calls"].as_array()
+    {
+        return (title, mcp_batch_card(text("id"), calls, text("context")));
+    }
     if tool.id == ToolId::McpRequest {
         let header = format!(
             "MCP: {} / {} ({})\n",
@@ -226,6 +231,48 @@ fn approval_card(tool: &ToolDef, args: &Value, label: Option<&RefLabel>) -> (Str
         _ => String::new(),
     };
     (title, context)
+}
+
+/// Bytes of one call's arguments on a batch card.
+const BATCH_ARGUMENTS: usize = 160;
+
+/// A batch card lists every call first, so a long description from the bot
+/// cannot push one out of the card. Each call's arguments share the room
+/// the call lines leave.
+fn mcp_batch_card(id: &str, calls: &[Value], given: &str) -> String {
+    let heads: Vec<String> = calls
+        .iter()
+        .enumerate()
+        .map(|(n, call)| {
+            format!(
+                "{}. {} ({})",
+                n + 1,
+                page_text(call["name"].as_str().unwrap_or_default(), 60),
+                call["effect"].as_str().unwrap_or_default(),
+            )
+        })
+        .collect();
+    let header = format!("MCP: {id}, {} calls", calls.len());
+    let fixed = header.len() + heads.iter().map(|head| head.len() + 2).sum::<usize>();
+    let room = (crate::app::questions::MAX_CONTEXT.saturating_sub(fixed) / calls.len().max(1))
+        .min(BATCH_ARGUMENTS);
+    let mut lines = vec![header];
+    for (head, call) in heads.into_iter().zip(calls) {
+        let arguments = call.get("arguments").map_or("{}".into(), Value::to_string);
+        let mut shown = slice(&arguments, 0, room.saturating_sub(3)).1.to_owned();
+        if shown.len() < arguments.len() {
+            shown.push('…');
+        }
+        lines.push(format!("{head} {shown}"));
+    }
+    let given = given.trim();
+    if !given.is_empty() {
+        lines.push(String::new());
+        lines.push(given.to_owned());
+    }
+    slice(&lines.join("\n"), 0, crate::app::questions::MAX_CONTEXT)
+        .1
+        .to_owned()
 }
 
 pub(crate) async fn approve(

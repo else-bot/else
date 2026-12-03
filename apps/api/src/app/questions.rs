@@ -135,8 +135,8 @@ impl TryFrom<Kind> for ApprovalKind {
 }
 
 /// The effect a bot declares for a tool call; all but `local` need the
-/// owner's approval of that [`Kind`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+/// owner's approval of that [`Kind`]. Ordered from least to most sensitive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Effect {
     Local,

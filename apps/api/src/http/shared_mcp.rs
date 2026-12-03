@@ -93,11 +93,7 @@ pub(super) fn connection_status_schema() -> Value {
 }
 
 pub(super) fn request_schema() -> Value {
-    json!({"description":"Call an installed shared MCP; read its skill with mcp_list first. tools/list gives \
-        names and short descriptions; params {\"names\":[...]} returns the schemas you need. \
-        tools/call takes {name,arguments} and effect; destructive and external calls may \
-        park. Results over 10 KB are cut, the whole one saved as a file. Never repeat a mutation after a timeout. \
-        Use mcp_wait for jobs that keep running.".to_owned(),"inputSchema":{"type":"object","properties":{"id":id(),"method":{"type":"string","enum":["tools/list","tools/call","resources/list","resources/templates/list","resources/read","prompts/list","prompts/get",EVENTS_LIST]},"params":{"type":"object"},"effect":{"type":"string","enum":["local","destructive","external"]},"purpose":{"type":"string","maxLength":300},"context":{"type":"string","maxLength":4000}},"required":["id","method","params"],"additionalProperties":false},"annotations":{"readOnlyHint":false}})
+    json!({"description":"Call an installed shared MCP; read its skill with mcp_list first. tools/list gives a tool index; params {\"names\":[...]} returns schemas. tools/call takes params {name,arguments} and effect, or calls to batch many. Destructive and external calls may park. Results over 10 KB are cut, the whole one saved as a file. Never repeat a mutation after a timeout. Use mcp_wait for jobs that keep running.","inputSchema":{"type":"object","properties":{"id":id(),"method":{"type":"string","enum":["tools/list","tools/call","resources/list","resources/templates/list","resources/read","prompts/list","prompts/get",EVENTS_LIST]},"params":{"type":"object"},"calls":{"type":"array","minItems":1,"maxItems":MAX_BATCH,"description":"For tools/call, instead of params and effect: up to 50 {name,arguments,effect} in one request, for loops over items or pages. Others run in order and stop at the first failure unless all are local.","items":{"type":"object","properties":{"name":{"type":"string","minLength":1},"arguments":{"type":"object"},"effect":{"type":"string","enum":["local","destructive","external"]}},"required":["name","effect"],"additionalProperties":false}},"effect":{"type":"string","enum":["local","destructive","external"]},"purpose":{"type":"string","maxLength":300},"context":{"type":"string","maxLength":4000}},"required":["id","method"],"additionalProperties":false},"annotations":{"readOnlyHint":false}})
 }
 
 #[derive(Deserialize)]
@@ -111,11 +107,31 @@ struct ListArgs {
 struct RequestArgs {
     id: PackageId,
     method: String,
-    params: Value,
+    params: Option<Value>,
+    calls: Option<Vec<BatchCall>>,
     effect: Option<Effect>,
     purpose: Option<String>,
     context: Option<String>,
 }
+
+/// One `tools/call` in a batch, with the effect of that call alone.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BatchCall {
+    name: String,
+    #[serde(default = "empty_arguments")]
+    arguments: Value,
+    effect: Effect,
+}
+
+fn empty_arguments() -> Value {
+    json!({})
+}
+
+/// Calls one batch may hold.
+const MAX_BATCH: usize = 50;
+/// Calls of an all-local batch in flight at once.
+const BATCH_CONCURRENCY: usize = 8;
 
 /// The MCP Events method bots may call, to find events `mcp_wait` can wake on.
 const EVENTS_LIST: &str = "events/list";
@@ -331,7 +347,6 @@ async fn run(c: Call<'_>, op: Op) -> ToolResult {
                 Ok(request)
                     if (METHODS.contains(&request.method.as_str())
                         || request.method == EVENTS_LIST)
-                        && request.params.is_object()
                         && request
                             .purpose
                             .as_ref()
@@ -349,6 +364,26 @@ async fn run(c: Call<'_>, op: Op) -> ToolResult {
                     ));
                 }
             };
+            let params = match (request.params, request.calls) {
+                (Some(params), None) if params.is_object() => params,
+                (None, Some(calls))
+                    if request.method == "tools/call"
+                        && request.effect.is_none()
+                        && (1..=MAX_BATCH).contains(&calls.len())
+                        && calls
+                            .iter()
+                            .all(|call| !call.name.is_empty() && call.arguments.is_object()) =>
+                {
+                    return batch(c, &request.id, calls).await;
+                }
+                _ => {
+                    return Err(invalid(&format!(
+                        "Give object params, or for tools/call a calls list of 1 to {MAX_BATCH} \
+                         {{name, arguments, effect}} without params or a top-level effect. \
+                         Nothing was done."
+                    )));
+                }
+            };
             if request.method == "tools/call" {
                 let kind = match request.effect {
                     Some(effect) => effect.approval(),
@@ -364,34 +399,13 @@ async fn run(c: Call<'_>, op: Op) -> ToolResult {
                             .await?
                 }
             }
-            let result = list_or_request(state, &request.id, request.method, request.params).await;
+            let result = list_or_request(state, &request.id, request.method, params).await;
             upstream_error = matches!(&result, Ok((value, _)) if value["isError"] == true);
             match result {
                 Ok((result, true)) => {
                     let mut value = json!({"mcp_id": request.id, "result": result});
                     super::mcp_result::drop_structured_copy(&mut value);
-                    let cut = value.to_string().len() > super::mcp_result::RESULT_BUDGET;
-                    let saved = if cut {
-                        save_whole(state, grant, &request.id, &value).await
-                    } else {
-                        None
-                    };
-                    // Without a saved copy the preview is all the bot gets.
-                    let budget = if saved.is_some() {
-                        super::mcp_result::RESULT_BUDGET
-                    } else {
-                        super::mcp_result::UNSAVED_BUDGET
-                    };
-                    let mut fitted = super::mcp_result::fit(value, budget);
-                    if let Some(path) = saved {
-                        fitted["whole_result"] = json!(path);
-                        fitted["next"] = json!(format!(
-                            "This is a cut preview. The whole upstream result is saved as {path} \
-                             in your project (~/work/{path} in your computer): query it with jq, \
-                             grep or computer_read_file instead of repeating the request."
-                        ));
-                    }
-                    Ok(fitted)
+                    Ok(fitted(state, grant, &request.id, value).await)
                 }
                 Ok((result, false)) => Ok(json!({"mcp_id": request.id, "result": result})),
                 Err(Error::AuthRequired(connection)) => {
@@ -429,6 +443,133 @@ fn failure(error: &Error) -> Refusal {
 
 fn invalid(message: &str) -> Refusal {
     Refusal::envelope("invalid_request", message)
+}
+
+/// `value` cut to the result budget. A cut result is saved whole in the
+/// bot's project and the preview names the file.
+async fn fitted(state: &AppState, grant: &Grant, id: &PackageId, value: Value) -> Value {
+    use super::mcp_result::{RESULT_BUDGET, UNSAVED_BUDGET, fit};
+    let saved = if value.to_string().len() > RESULT_BUDGET {
+        save_whole(state, grant, id, &value).await
+    } else {
+        None
+    };
+    // Without a saved copy the preview is all the bot gets.
+    let budget = if saved.is_some() {
+        RESULT_BUDGET
+    } else {
+        UNSAVED_BUDGET
+    };
+    let mut fitted = fit(value, budget);
+    if let Some(path) = saved {
+        fitted["whole_result"] = json!(path);
+        fitted["next"] = json!(format!(
+            "This is a cut preview. The whole upstream result is saved as {path} \
+             in your project (~/work/{path} in your computer): query it with jq, \
+             grep or computer_read_file instead of repeating the request."
+        ));
+    }
+    fitted
+}
+
+/// Runs a batch of `tools/call`s in one tool call. The most sensitive effect
+/// in the batch asks for one approval of the whole batch before any call
+/// runs. An all-local batch runs concurrently and reports every call. Any
+/// other batch runs in order and stops at the first failure, so a later
+/// call never acts on an earlier one that failed.
+async fn batch(c: Call<'_>, id: &PackageId, calls: Vec<BatchCall>) -> ToolResult {
+    use futures_util::{StreamExt, stream};
+    let Call {
+        state, grant, args, ..
+    } = c;
+    let strongest = calls
+        .iter()
+        .map(|call| call.effect)
+        .max()
+        .unwrap_or(Effect::Local);
+    let note = match strongest.approval() {
+        Some(kind) => super::guest_tools::approval::approve(state, grant, c.tool, args, kind)
+            .await?
+            .map(|note| format!("; {note}")),
+        None => None,
+    }
+    .unwrap_or_default();
+    let one = |call: &BatchCall| {
+        let params = json!({"name": call.name, "arguments": call.arguments});
+        state.mcps.request(id, "tools/call".into(), params)
+    };
+    let mut outcomes: Vec<Result<Value, Error>> = if strongest == Effect::Local {
+        stream::iter(&calls)
+            .map(one)
+            .buffered(BATCH_CONCURRENCY)
+            .collect()
+            .await
+    } else {
+        let mut outcomes = Vec::with_capacity(calls.len());
+        for call in &calls {
+            let outcome = one(call).await;
+            let failed = !matches!(&outcome, Ok(result) if result["isError"] != true);
+            outcomes.push(outcome);
+            if failed {
+                break;
+            }
+        }
+        outcomes
+    };
+    if outcomes
+        .iter()
+        .all(|outcome| matches!(outcome, Err(Error::AuthRequired(_))))
+        && let Some(Err(Error::AuthRequired(connection))) = outcomes.pop()
+    {
+        return Err(auth_required(state, grant, id, None, *connection, "auth_required").await);
+    }
+    let ran = outcomes.len();
+    let mut failed = 0;
+    let mut results: Vec<Value> = calls
+        .iter()
+        .zip(outcomes)
+        .map(|(call, outcome)| match outcome {
+            Ok(result) => {
+                failed += usize::from(result["isError"] == true);
+                let mut entry = json!({"name": call.name, "result": result});
+                super::mcp_result::drop_structured_copy(&mut entry);
+                entry
+            }
+            Err(error) => {
+                failed += 1;
+                json!({"name": call.name, "error": {"code": error.code(), "message": error.to_string()}})
+            }
+        })
+        .collect();
+    let skipped = calls.len() - ran;
+    results.extend(
+        calls[ran..]
+            .iter()
+            .map(|call| json!({"name": call.name, "status": "not_run"})),
+    );
+    let mut value = json!({"mcp_id": id, "results": results});
+    if failed > 0 {
+        value["failed"] = json!(failed);
+    }
+    if skipped > 0 {
+        value["stopped"] = json!(format!(
+            "Call {ran} failed, so the {skipped} calls after it did not run. Check what the \
+             earlier calls did before you retry the rest."
+        ));
+    }
+    let value = fitted(state, grant, id, value).await;
+    let log = match (failed, skipped) {
+        (0, _) => format!("shared MCP batch of {} calls completed{note}", calls.len()),
+        (failed, 0) => format!(
+            "shared MCP batch of {} calls completed, {failed} failed{note}",
+            calls.len()
+        ),
+        (_, skipped) => format!(
+            "shared MCP batch stopped at call {ran} of {}, {skipped} not run{note}",
+            calls.len()
+        ),
+    };
+    Ok(Done::json(value).logged(log))
 }
 
 /// Bytes of a whole result saved for a bot to query; larger ones keep only
