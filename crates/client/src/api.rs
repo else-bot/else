@@ -34,6 +34,7 @@ pub use vault::*;
 mod email;
 mod live;
 mod mcp;
+mod provider_access;
 pub use live::{Live, LiveCommand, LiveCommands, LiveEvent, StreamMessage};
 mod skills;
 pub mod socials;
