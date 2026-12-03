@@ -46,7 +46,7 @@ use std::time::Duration;
 
 use uuid::Uuid;
 
-use super::runtime::valid_image;
+use super::runtime::{ExecOutput, valid_image};
 use super::state::{self, UpgradeEnd};
 use super::upgrade_queue::Ended;
 use super::{
@@ -108,7 +108,14 @@ done"#;
 /// renumbers a directory once it is evicted from cache, so tar fails with
 /// "Directory renamed" and leaves those directories owned by root. The archive
 /// comes from the bot's own computer, and the bot already has root here.
+/// The system half's tar reads the FIFO as its standard input: GNU tar then
+/// reads whole records and drains its input before it exits. Given the FIFO
+/// by name, it stops at the end-of-archive blocks, and when the zero padding
+/// after them arrives in a later frame, `tee` dies of SIGPIPE.
+/// A step can end the script without printing anything, such as a pipeline
+/// member killed by SIGPIPE, so the `ERR` trap names the step.
 const UNPACK: &str = r#"set -euo pipefail
+trap 'echo "stopped at line $LINENO with status $?: $BASH_COMMAND" >&2' ERR
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 cd /
 [ "$(id -u elsebot 2>/dev/null || echo none)" = "$3" ] || { echo "the new image's elsebot user ID is not $3" >&2; exit 4; }
@@ -118,7 +125,7 @@ free=$(df -Pk / | awk 'NR == 2 {print $4}')
 fifo=$(mktemp -d)
 trap 'rm -rf "$fifo"' EXIT
 mkfifo "$fifo/system"
-tar --numeric-owner --absolute-names --skip-old-files -xpf "$fifo/system" --anchored --exclude=home/elsebot --exclude=var/lib/elsebot &
+tar --numeric-owner --absolute-names --skip-old-files -xpf - --anchored --exclude=home/elsebot --exclude=var/lib/elsebot < "$fifo/system" &
 system=$!
 got=$( { tee "$fifo/system" /dev/fd/3 | tar --numeric-owner --absolute-names -xpf - --anchored --exclude=usr/local --exclude=opt >&2; } 3>&1 | sha256sum | cut -d' ' -f1 )
 wait "$system"
@@ -194,6 +201,28 @@ type UpgradeRow = (
 
 fn refused(message: impl Into<String>) -> ComputerError {
     ComputerError::Refused(message.into())
+}
+
+/// A guest script that did not exit 0, with its exit status and the end of
+/// its stderr, or of its stdout when stderr is empty. The replacement
+/// computer is removed after a failure, so this is the evidence that stays.
+fn failed(step: &str, out: &ExecOutput) -> ComputerError {
+    let status = match out.status {
+        Some(code) => format!("exit status {code}"),
+        None => "no exit status".to_owned(),
+    };
+    let output = match out.stderr.trim() {
+        "" => out.stdout.trim(),
+        stderr => stderr,
+    };
+    let mut start = output.len().saturating_sub(500);
+    while !output.is_char_boundary(start) {
+        start += 1;
+    }
+    match &output[start..] {
+        "" => refused(format!("{step} failed ({status})")),
+        tail => refused(format!("{step} failed ({status}): {tail}")),
+    }
 }
 
 fn sha256_file(path: &Path) -> std::io::Result<(u64, String)> {
@@ -463,10 +492,7 @@ impl ComputerManager {
             )
             .await?;
         if out.status != Some(0) {
-            return Err(refused(format!(
-                "closing Chromium before the upgrade failed: {}",
-                super::bounded(out.stderr.trim(), 500)
-            )));
+            return Err(failed("closing Chromium before the upgrade", &out));
         }
         Ok(row)
     }
@@ -653,10 +679,7 @@ impl ComputerManager {
             .exec(&row.runtime_name, "/bin/sh", &["-c", INSPECT], COPY_TIMEOUT)
             .await?;
         if out.status != Some(0) {
-            return Err(refused(format!(
-                "inspecting the old computer failed: {}",
-                super::bounded(out.stderr.trim(), 500)
-            )));
+            return Err(failed("inspecting the old computer", &out));
         }
         let lines: Vec<&str> = out.stdout.lines().map(str::trim).collect();
         let packages = lines.get(1..).unwrap_or_default();
@@ -678,10 +701,7 @@ impl ComputerManager {
             )
             .await?;
         if out.status != Some(0) {
-            return Err(refused(format!(
-                "archiving the old computer's data failed: {}",
-                super::bounded(out.stderr.trim(), 500)
-            )));
+            return Err(failed("archiving the old computer's data", &out));
         }
         self.stop_confirmed(&row.runtime_name).await?;
         let (size, sha256) = sha256_file(&archive).map_err(io)?;
@@ -735,10 +755,7 @@ impl ComputerManager {
             .exec_from_file(to_runtime_name, "/bin/bash", &args, &archive, COPY_TIMEOUT)
             .await?;
         if out.status != Some(0) {
-            return Err(refused(format!(
-                "unpacking into the new computer failed: {}",
-                super::bounded(out.stderr.trim(), 500)
-            )));
+            return Err(failed("unpacking into the new computer", &out));
         }
         let mut unrestored = Vec::new();
         let mut description = out.stdout.as_str();
@@ -826,6 +843,40 @@ impl ComputerManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn out(status: Option<i32>, stdout: &str, stderr: &str) -> ExecOutput {
+        ExecOutput {
+            status,
+            stdout: stdout.into(),
+            stderr: stderr.into(),
+            truncated: false,
+        }
+    }
+
+    #[test]
+    fn a_failed_step_always_gives_a_reason() {
+        let cases = [
+            (
+                out(Some(4), "", "the new image's elsebot user ID is not 1000\n"),
+                "unpacking failed (exit status 4): the new image's elsebot user ID is not 1000",
+            ),
+            (
+                out(Some(141), "first\nlast\n", ""),
+                "unpacking failed (exit status 141): first\nlast",
+            ),
+            (out(Some(141), "", ""), "unpacking failed (exit status 141)"),
+            (out(None, "", " \n"), "unpacking failed (no exit status)"),
+        ];
+        for (output, expected) in cases {
+            assert_eq!(failed("unpacking", &output).to_string(), expected);
+        }
+        let long = format!("{}é{}", "a".repeat(100), "b".repeat(499));
+        assert_eq!(
+            failed("unpacking", &out(Some(1), "", &long)).to_string(),
+            format!("unpacking failed (exit status 1): {}", "b".repeat(499)),
+            "keeps the end, cut on a character boundary"
+        );
+    }
 
     /// A step that fails without printing anything, here `mkfifo` replaced
     /// by a shell function through `BASH_ENV`, still leaves a reason. It
