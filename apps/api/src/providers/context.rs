@@ -238,14 +238,16 @@ mod tests {
         let first = for_session(&turn, None);
         assert!(first.text.unwrap().contains(
             "- github (GitHub): Issues\n  Skill: read before, unchanged.\n  \
-             Tools: issue_read, list_pull_requests\n"
+             Tools (skip the tools/list index unless the one you need is missing): \
+             issue_read, list_pull_requests\n"
         ));
         let held = session(first.applied);
         assert_eq!(for_session(&turn, Some(&held)).text, None);
         turn.mcps = read(SkillRead::Changed, true);
         assert!(for_session(&turn, Some(&held)).text.unwrap().contains(
             "  Skill: changed since you read it.\n  \
-             Tools (the list changed since you read it): issue_read, list_pull_requests\n"
+             Tools (changed since you read them; read the tools/list index again): \
+             issue_read, list_pull_requests\n"
         ));
     }
 

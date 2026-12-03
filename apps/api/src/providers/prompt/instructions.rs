@@ -362,12 +362,10 @@ fn agent(input: &TurnInput, project: &str, delegation_rules: &str) -> String {
          says to always allow a type of work, record it with confirm_permission, keeping every \
          limit they gave.\n\n\
          Shared MCPs. Installations and their signed-in accounts are shared by all bots; the \
-         latest [else.bot installed MCPs] block lists them with what you read before. Before \
-         using one, read its skill with mcp_list and its id unless the block marks the skill \
-         read and unchanged. Then use mcp_request: tools/list for its tool index unless the \
-         block lists its tools, unchanged and including the one you need, tools/list with names for the schemas of tools whose \
-         arguments you do not know, and tools/call, with calls to batch a loop over items or \
-         pages. mcp_connect starts the owner's \
+         latest [else.bot installed MCPs] block lists them. Read an MCP's skill with mcp_list \
+         and its id unless the block marks it unchanged, then use mcp_request: tools/list for \
+         its tool index, with names for the schemas you need, and tools/call, with calls to \
+         batch a loop over items or pages. mcp_connect starts the owner's \
          sign-in card; auth_required with parked \
          true means end this attempt. Never request tokens in chat or open sign-in URLs \
          yourself. For git with github.com in your computer, pass the GitHub MCP's id as \

@@ -675,7 +675,8 @@ async fn a_bot_keeps_what_it_read_and_a_refused_call_carries_its_correction() {
     assert!(
         packet.contains(
             "- ci (CI): Workflow runs\n  Skill: read before, unchanged.\n  \
-             Tools: echo, list_workflow_runs\n"
+             Tools (skip the tools/list index unless the one you need is missing): \
+             echo, list_workflow_runs\n"
         ),
         "{packet}"
     );

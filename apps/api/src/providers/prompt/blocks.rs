@@ -74,9 +74,9 @@ fn mcp_memory(memory: &crate::app::providers::McpMemory) -> String {
         listed.push_str(&format!(", and {} more", tools.names.len() - shown));
     }
     let label = if tools.changed {
-        "Tools (the list changed since you read it)"
+        "Tools (changed since you read them; read the tools/list index again)"
     } else {
-        "Tools"
+        "Tools (skip the tools/list index unless the one you need is missing)"
     };
     text.push_str(&format!("  {label}: {listed}\n"));
     text
