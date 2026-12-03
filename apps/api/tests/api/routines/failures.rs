@@ -513,7 +513,7 @@ async fn a_dismissal_never_clears_a_failure_recorded_after_the_owner_saw_them() 
     let now = wait_routine(&h.app, &main, |r| r["failed_runs"] == 2).await;
     let app = &h.app;
     let dismiss = |seen: &Value| {
-        let body = json!({ "dismiss_failures": true, "failures_seen_at": seen["updated_at"] });
+        let body = json!({ "dismiss_failures": true, "failures_seen": seen["failure_revision"] });
         let path = format!("/v1/bots/{main}/routines/{id}");
         async move { app.owner("PATCH", &path, Some(body)).await }
     };

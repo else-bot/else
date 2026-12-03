@@ -44,9 +44,6 @@ pub(super) fn card(setup: SocialSetup) -> impl IntoElement {
     let request = signal(Request::<Step>::Idle);
     let idle = move || !request.with(Request::busy) && !create.with(Request::busy);
     let id = setup.id;
-    // One per card, so a retry after a lost answer returns the connection
-    // the first try created.
-    let request_id = Uuid::new_v4();
     let provider = setup.provider;
     let token = signal(String::new());
     let existing = resource(
@@ -90,7 +87,21 @@ pub(super) fn card(setup: SocialSetup) -> impl IntoElement {
         session::submit(
             create,
             typed,
-            move |Token(token)| client.connect_social(provider, token, request_id),
+            move |Token(token)| async move {
+                // Derived from the setup and the token, so the same token
+                // sent again, even from a reopened card, returns the
+                // connection an earlier try created.
+                let request_id = Uuid::new_v5(&id, token.as_bytes());
+                match client.connect_social(provider, token, request_id).await {
+                    // The bot is already connected under another request:
+                    // list it so the owner can use it.
+                    Err(err) if err.code() == Some("social_conflict") => {
+                        existing.refetch();
+                        Err(err)
+                    }
+                    result => result,
+                }
+            },
             move |connection: Connection| {
                 create.try_set(Request::Idle);
                 existing.refetch();

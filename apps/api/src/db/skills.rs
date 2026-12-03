@@ -412,13 +412,17 @@ fn approval_digest(
     let key = key.map_or(&[][..], |key| &key.bytes()[..]);
     let mut mac = Hmac::<sha2_010::Sha256>::new_from_slice(key).expect("any key length");
     mac.update(b"skill_approval\0");
-    mac.update(&serde_json::to_vec(&(id, scope, env)).expect("plain data serializes"));
+    let payload = zeroize::Zeroizing::new(
+        serde_json::to_vec(&(id, scope, env)).expect("plain data serializes"),
+    );
+    mac.update(&payload);
     mac.finalize().into_bytes().to_vec()
 }
 
 /// A repeated approval of a settled card: the same approval changes
-/// nothing, a different one is refused. Cards approved before digests were
-/// kept compare the scope and whether keys were stored.
+/// nothing, a different one is refused. A card approved before digests
+/// were kept matches only a keyless repeat with its scope, since its key
+/// values cannot be compared.
 async fn repeat(
     conn: &mut SqliteConnection,
     card: InstallInfo,
@@ -436,7 +440,7 @@ async fn repeat(
             .await?;
     let same = match kept {
         Some(kept) => kept == digest,
-        None => card.scope == Some(scope) && card.key_stored == with_keys,
+        None => card.scope == Some(scope) && !card.key_stored && !with_keys,
     };
     if !same {
         return Err(SettleError::Differs);

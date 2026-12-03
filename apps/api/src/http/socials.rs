@@ -117,17 +117,34 @@ async fn connect(
         )));
     }
     let token = Token::parse(request.token).map_err(error)?;
+    let digest = request
+        .request_id
+        .map(|_| store::request_digest(&m.key, request.provider, &token, &request.instructions));
+    // A repeat returns what the first try created without asking the
+    // provider again, which may be down or have revoked the token since.
+    if let (Some(request_id), Some(digest)) = (request.request_id, &digest)
+        && let Some(c) = store::created(&s.db, request_id, digest)
+            .await
+            .map_err(error)?
+    {
+        return Ok(Json(wire::ConnectionEnvelope {
+            connection: (&c).into(),
+        }));
+    }
     let identity = m.validate(request.provider, &token).await.map_err(error)?;
     let secret = Secret::Token(token);
-    let c = match request.request_id {
-        Some(request_id) => store::create_once(
+    let c = match request.request_id.zip(digest) {
+        Some((request_id, digest)) => store::create_once(
             &s.db,
             &m.key,
             request.provider,
             &identity,
             &secret,
             &request.instructions,
-            request_id,
+            store::Request {
+                id: request_id,
+                digest: &digest,
+            },
         )
         .await
         .map_err(error)?,

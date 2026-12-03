@@ -48,7 +48,7 @@ impl BotPanel {
             panel.set_routine(id, *enabled, window, cx)
         }));
         let retrying = routine.retrying || matches!(pending, Some(RoutineChange::Retry));
-        let seen_at = routine.updated_at;
+        let seen = routine.failure_revision;
         let dismiss = (routine.failed_runs > 0 && !retrying).then(|| {
             Button::new(ElementId::Name(format!("routine-dismiss-{id}").into()))
                 .control(Tier::Ghost, Scale::Compact, busy || !connected, cx)
@@ -56,7 +56,7 @@ impl BotPanel {
                 .loading(matches!(pending, Some(RoutineChange::DismissFailures)))
                 .accessibility_label(format!("Dismiss the failures of {}", routine.name))
                 .on_click(cx.listener(move |panel, _, window, cx| {
-                    panel.dismiss_routine_failures(id, seen_at, window, cx)
+                    panel.dismiss_routine_failures(id, seen, window, cx)
                 }))
         });
         let retry = (retrying || retryable(routine)).then(|| {

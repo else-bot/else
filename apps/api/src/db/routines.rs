@@ -187,6 +187,8 @@ pub struct Routine {
     /// Consecutive failed occurrences since the last success, re-enable, or
     /// dismissal.
     pub failed_runs: i64,
+    /// Moves with every recorded failure and never goes back.
+    pub failure_revision: i64,
     /// Why else.bot switched the routine off, if it did.
     pub paused_reason: Option<String>,
     /// The last run is the owner's retry of the paused routine, not yet
@@ -240,6 +242,7 @@ impl From<&Routine> for else_wire::routines::Routine {
             updated_at: routine.updated_at,
             last_run: routine.last_run.as_ref().map(Into::into),
             failed_runs: routine.failed_runs,
+            failure_revision: routine.failure_revision,
             paused_reason: routine.paused_reason.clone().map(PausedReason::from),
             retrying: routine.retrying,
             quiet: routine.quiet,
@@ -268,6 +271,7 @@ struct Row {
     updated_at: DateTime<Utc>,
     deleted_at: Option<DateTime<Utc>>,
     failed_runs: i64,
+    failure_revision: i64,
     paused_reason: Option<String>,
     retrying: bool,
     quiet: bool,
@@ -346,6 +350,7 @@ impl From<Row> for Routine {
             deleted: row.deleted_at.is_some(),
             last_run,
             failed_runs: row.failed_runs,
+            failure_revision: row.failure_revision,
             paused_reason: row.paused_reason,
             retrying: row.retrying,
             quiet: row.quiet,
@@ -396,7 +401,7 @@ const SELECT: &str =
     "SELECT r.id, r.bot_id, r.name, r.prompt, r.prompt_revision, r.check_command, r.cron, r.run_at, r.timezone,
         r.active_days, r.active_start, r.active_end, r.enabled,
         r.model, r.requested_model, r.next_due_at, r.created_at, r.updated_at, r.deleted_at,
-        r.failed_runs, r.paused_reason, r.quiet,
+        r.failed_runs, r.failure_revision, r.paused_reason, r.quiet,
         EXISTS (SELECT 1 FROM routine_runs x WHERE x.routine_id = r.id
                   AND x.resumes AND NOT x.reviewed) AS retrying,
         lr.due_at AS run_due_at, lr.skip_reason,
@@ -618,11 +623,11 @@ pub enum Dismiss {
     Keep,
     /// Forget whatever failures the routine has now.
     Any,
-    /// Forget the failures the owner saw on the routine as of its
-    /// `updated_at`; a failure recorded since changes `updated_at`, so the
+    /// Forget the failures the owner saw, named by the routine's
+    /// `failure_revision` then; a failure recorded since moves it, so the
     /// dismissal is refused rather than clearing a failure the owner never
     /// saw.
-    Seen(DateTime<Utc>),
+    Seen(i64),
 }
 
 #[derive(sqlx::FromRow)]
@@ -642,7 +647,7 @@ struct RoutineSettings {
     quiet: bool,
     failed_runs: i64,
     paused: bool,
-    updated_at: DateTime<Utc>,
+    failure_revision: i64,
 }
 
 /// Apply `patch`. Setting values a routine already has changes nothing, so
@@ -662,7 +667,7 @@ pub async fn update(
     let current: Option<RoutineSettings> = sqlx::query_as(
         "SELECT name, prompt, check_command, cron, run_at, timezone, active_days, active_start, active_end,
              enabled, next_due_at, model, requested_model, quiet,
-             failed_runs, paused_reason IS NOT NULL AS paused, updated_at
+             failed_runs, paused_reason IS NOT NULL AS paused, failure_revision
          FROM routines WHERE id = ?1 AND bot_id = ?2 AND deleted_at IS NULL",
     )
     .bind(id)
@@ -684,7 +689,7 @@ pub async fn update(
         quiet,
         failed_runs,
         paused,
-        updated_at,
+        failure_revision,
     }) = current
     else {
         return Err(RoutineError::NotFound);
@@ -692,7 +697,7 @@ pub async fn update(
     let dismiss = match patch.dismiss_failures {
         Dismiss::Keep => false,
         Dismiss::Any => true,
-        Dismiss::Seen(seen) if (failed_runs != 0 || paused) && seen != updated_at => {
+        Dismiss::Seen(seen) if (failed_runs != 0 || paused) && seen != failure_revision => {
             return Err(RoutineError::FailuresChanged);
         }
         Dismiss::Seen(_) => true,

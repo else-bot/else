@@ -46,17 +46,17 @@ impl BotPanel {
         self.save_routine(routine, change, request, window, cx);
     }
 
-    /// Dismiss the failures shown on the routine as of `seen_at`, its
-    /// `updated_at`; the server refuses if a failure came in since.
+    /// Dismiss the failures shown, named by the routine's
+    /// `failure_revision`; the server refuses if a failure came in since.
     fn dismiss_routine_failures(
         &mut self,
         routine: Uuid,
-        seen_at: chrono::DateTime<chrono::Utc>,
+        seen: i64,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let (client, bot) = (self.client.clone(), self.bot);
-        let request = move |_| client.dismiss_routine_failures(bot, routine, seen_at);
+        let request = move |_| client.dismiss_routine_failures(bot, routine, seen);
         let change = RoutineChange::DismissFailures;
         self.save_routine(routine, change, request, window, cx);
     }

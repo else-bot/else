@@ -764,14 +764,15 @@ impl Client {
 
     /// Place categories in this order for every client. `seen` is the
     /// order this one was made from: if another client changed it since,
-    /// the server refuses with `order_changed`, and a resend of an order
-    /// already in place succeeds.
+    /// the server refuses with `order_changed`. Resending under the same
+    /// `request_id` returns the current order and changes nothing.
     pub async fn reorder_categories(
         self: Arc<Self>,
+        request_id: Uuid,
         ids: Vec<Uuid>,
         seen: Vec<Uuid>,
     ) -> Result<Vec<Category>, ClientError> {
-        let body = json!({ "category_ids": ids, "seen_ids": seen });
+        let body = json!({ "request_id": request_id, "category_ids": ids, "seen_ids": seen });
         self.call::<CategoryList>(Method::PUT, "/v1/categories/order".into(), Some(body))
             .await
             .map(|v| v.categories)
@@ -954,9 +955,9 @@ impl Client {
         self: Arc<Self>,
         bot: Uuid,
         routine: Uuid,
-        seen_at: chrono::DateTime<chrono::Utc>,
+        seen: i64,
     ) -> Result<Routine, ClientError> {
-        let body = json!({ "dismiss_failures": true, "failures_seen_at": seen_at });
+        let body = json!({ "dismiss_failures": true, "failures_seen": seen });
         self.patch_routine(bot, routine, body).await
     }
 

@@ -12,7 +12,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use else_wire::routines::{Routine as WireRoutine, RoutineEnvelope, Routines};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
@@ -118,10 +118,10 @@ struct OwnerPatch {
     /// Forget the routine's failed runs.
     #[serde(default)]
     dismiss_failures: bool,
-    /// The routine's `updated_at` when the owner saw the failures; a
-    /// failure recorded since refuses the dismissal.
+    /// The routine's `failure_revision` when the owner saw the failures;
+    /// a failure recorded since refuses the dismissal.
     #[serde(default)]
-    failures_seen_at: Option<DateTime<Utc>>,
+    failures_seen: Option<i64>,
     quiet: Option<bool>,
 }
 
@@ -145,7 +145,7 @@ async fn owner_update(
         enabled: body.enabled,
         model,
         quiet: body.quiet,
-        dismiss_failures: match (body.dismiss_failures, body.failures_seen_at) {
+        dismiss_failures: match (body.dismiss_failures, body.failures_seen) {
             (false, _) => Dismiss::Keep,
             (true, None) => Dismiss::Any,
             (true, Some(seen)) => Dismiss::Seen(seen),

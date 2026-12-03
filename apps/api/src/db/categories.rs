@@ -212,36 +212,84 @@ pub async fn rename(pool: &SqlitePool, id: Uuid, name: &str) -> Result<Category,
     Ok(category)
 }
 
+/// Reorder receipts kept for recognizing resends.
+const KEPT_REORDERS: i64 = 256;
+
+/// A reorder as the owner's client sent it.
+pub struct Reorder<'a> {
+    pub ids: &'a [Uuid],
+    /// Identifies a resend: it returns the current list and changes nothing.
+    pub request_id: Option<Uuid>,
+    /// The order the client saw; a reorder made from another one is refused.
+    pub seen: Option<&'a [Uuid]>,
+}
+
 /// Place categories in the given order. Listed IDs that no longer exist
 /// are skipped; categories left out lose their place and follow by name.
-/// Repeating the same order changes nothing. With `seen`, the order the
-/// caller saw, a request that would reorder a list another client changed
-/// since is refused; one whose order is already in place succeeds.
+/// Repeating the same order changes nothing.
 pub async fn reorder(
     pool: &SqlitePool,
-    ids: &[Uuid],
-    seen: Option<&[Uuid]>,
+    request: Reorder<'_>,
 ) -> Result<Vec<Category>, CategoryError> {
+    let mut hasher = Sha256::new();
+    hasher.update(b"reorder_categories\0");
+    for id in request
+        .ids
+        .iter()
+        .chain([&Uuid::nil()])
+        .chain(request.seen.unwrap_or_default())
+    {
+        hasher.update(id.as_bytes());
+    }
+    let hash = hasher.finalize().to_vec();
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    let before: Vec<Category> = sqlx::query_as(LIST).fetch_all(&mut *tx).await?;
+    if let Some(request_id) = request.request_id {
+        let saved: Option<Vec<u8>> =
+            sqlx::query_scalar("SELECT payload_hash FROM category_reorders WHERE request_id = ?1")
+                .bind(request_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        match saved {
+            Some(saved) if saved == hash => {
+                return Ok(sqlx::query_as(LIST).fetch_all(&mut *tx).await?);
+            }
+            Some(_) => return Err(CategoryError::RequestConflict),
+            None => {}
+        }
+    }
+    if let Some(seen) = request.seen {
+        let before: Vec<Uuid> =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT id FROM ({LIST})")))
+                .fetch_all(&mut *tx)
+                .await?;
+        if before != seen {
+            return Err(CategoryError::OrderChanged);
+        }
+    }
     sqlx::query("UPDATE bot_categories SET position = NULL WHERE position IS NOT NULL")
         .execute(&mut *tx)
         .await?;
-    for (position, id) in (0_i64..).zip(ids) {
+    for (position, id) in (0_i64..).zip(request.ids) {
         sqlx::query("UPDATE bot_categories SET position = ?2 WHERE id = ?1 AND NOT deleting")
             .bind(id)
             .bind(position)
             .execute(&mut *tx)
             .await?;
     }
-    let categories: Vec<Category> = sqlx::query_as(LIST).fetch_all(&mut *tx).await?;
-    let order = |list: &[Category]| list.iter().map(|c| c.id).collect::<Vec<_>>();
-    if let Some(seen) = seen
-        && order(&before) != seen
-        && order(&categories) != order(&before)
-    {
-        return Err(CategoryError::OrderChanged);
+    if let Some(request_id) = request.request_id {
+        sqlx::query("INSERT INTO category_reorders (request_id, payload_hash) VALUES (?1, ?2)")
+            .bind(request_id)
+            .bind(&hash)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "DELETE FROM category_reorders WHERE rowid <= (SELECT max(rowid) FROM category_reorders) - ?1",
+        )
+        .bind(KEPT_REORDERS)
+        .execute(&mut *tx)
+        .await?;
     }
+    let categories = sqlx::query_as(LIST).fetch_all(&mut *tx).await?;
     wake(&mut tx).await?;
     tx.commit().await?;
     Ok(categories)

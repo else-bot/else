@@ -74,9 +74,55 @@ pub async fn create(
     )
     .await
 }
-/// Create a connection once per owner request ID. A retry with the same
-/// provider, bot identity, and instructions returns the connection the
-/// first try created; a different payload under the same ID is a conflict.
+/// The digest a connection request is remembered by: keyed, because it
+/// covers the bot token.
+pub fn request_digest(
+    key: &SecretKey,
+    provider: Provider,
+    token: &Token,
+    instructions: &str,
+) -> Vec<u8> {
+    use hmac::{Hmac, Mac};
+    let mut mac = Hmac::<sha2_010::Sha256>::new_from_slice(key.bytes()).expect("any key length");
+    for part in [provider.name(), token.0.as_str(), instructions] {
+        mac.update(&(part.len() as u64).to_le_bytes());
+        mac.update(part.as_bytes());
+    }
+    mac.finalize().into_bytes().to_vec()
+}
+/// The connection an earlier request with this ID created: `None` when
+/// there is none, a conflict when it was made from a different payload.
+pub async fn created(
+    pool: &SqlitePool,
+    request_id: Uuid,
+    digest: &[u8],
+) -> Result<Option<Connection>, Error> {
+    created_in(&mut *pool.acquire().await?, request_id, digest).await
+}
+async fn created_in(
+    conn: &mut SqliteConnection,
+    request_id: Uuid,
+    digest: &[u8],
+) -> Result<Option<Connection>, Error> {
+    let found: Option<(Uuid, Vec<u8>, ConnectionState)> = sqlx::query_as(
+        "SELECT id,request_digest,state FROM social_connections WHERE request_id=?1",
+    )
+    .bind(request_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some((id, saved, state)) = found else {
+        return Ok(None);
+    };
+    if saved != digest {
+        return Err(Error::Conflict);
+    }
+    if state == ConnectionState::Removed {
+        return Err(Error::Inactive);
+    }
+    Ok(Some(stored(conn, id).await?))
+}
+/// Create a connection once per owner request. A repeat returns the
+/// connection the first try created.
 pub async fn create_once(
     pool: &SqlitePool,
     key: &SecretKey,
@@ -84,21 +130,8 @@ pub async fn create_once(
     remote: &Identity,
     secret: &Secret,
     instructions: &str,
-    request_id: Uuid,
+    request: Request<'_>,
 ) -> Result<Connection, Error> {
-    use sha2::{Digest, Sha256};
-    let digest = Sha256::digest(
-        format!(
-            "connect_social\0{}\0{}\0{instructions}",
-            provider.name(),
-            remote.id
-        )
-        .as_bytes(),
-    );
-    let request = Request {
-        id: request_id,
-        digest: &digest,
-    };
     insert(
         pool,
         key,
@@ -111,9 +144,10 @@ pub async fn create_once(
     )
     .await
 }
-struct Request<'a> {
-    id: Uuid,
-    digest: &'a [u8],
+/// An owner request ID, and the [`request_digest`] of its payload.
+pub struct Request<'a> {
+    pub id: Uuid,
+    pub digest: &'a [u8],
 }
 #[expect(
     clippy::too_many_arguments,
@@ -135,22 +169,10 @@ async fn insert(
     let id = Uuid::new_v4();
     let (salt, cipher) = seal(key, id, provider, 1, secret)?;
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    if let Some(request) = &request {
-        let created: Option<(Uuid, Vec<u8>, ConnectionState)> = sqlx::query_as(
-            "SELECT id,request_digest,state FROM social_connections WHERE request_id=?1",
-        )
-        .bind(request.id)
-        .fetch_optional(&mut *tx)
-        .await?;
-        if let Some((created, digest, state)) = created {
-            if digest != request.digest {
-                return Err(Error::Conflict);
-            }
-            if state == ConnectionState::Removed {
-                return Err(Error::Inactive);
-            }
-            return Ok(stored(&mut tx, created).await?);
-        }
+    if let Some(request) = &request
+        && let Some(c) = created_in(&mut tx, request.id, request.digest).await?
+    {
+        return Ok(c);
     }
     let total: i64 =
         sqlx::query_scalar("SELECT count(*) FROM social_connections WHERE state<>'removed'")
