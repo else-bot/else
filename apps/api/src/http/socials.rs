@@ -102,6 +102,9 @@ struct Connect {
     token: String,
     #[serde(default)]
     instructions: String,
+    /// Makes a retry return the connection the first try created.
+    #[serde(default)]
+    request_id: Option<Uuid>,
 }
 async fn connect(
     State(s): State<Arc<AppState>>,
@@ -115,17 +118,31 @@ async fn connect(
     }
     let token = Token::parse(request.token).map_err(error)?;
     let identity = m.validate(request.provider, &token).await.map_err(error)?;
-    let c = store::create(
-        &s.db,
-        &m.key,
-        request.provider,
-        &identity,
-        &Secret::Token(token),
-        None,
-        &request.instructions,
-    )
-    .await
-    .map_err(error)?;
+    let secret = Secret::Token(token);
+    let c = match request.request_id {
+        Some(request_id) => store::create_once(
+            &s.db,
+            &m.key,
+            request.provider,
+            &identity,
+            &secret,
+            &request.instructions,
+            request_id,
+        )
+        .await
+        .map_err(error)?,
+        None => store::create(
+            &s.db,
+            &m.key,
+            request.provider,
+            &identity,
+            &secret,
+            None,
+            &request.instructions,
+        )
+        .await
+        .map_err(error)?,
+    };
     m.changed(c.id).await;
     Ok(Json(wire::ConnectionEnvelope {
         connection: (&c).into(),

@@ -62,12 +62,96 @@ pub async fn create(
     setup: Option<Uuid>,
     instructions: &str,
 ) -> Result<Connection, Error> {
+    insert(
+        pool,
+        key,
+        provider,
+        remote,
+        secret,
+        setup,
+        instructions,
+        None,
+    )
+    .await
+}
+/// Create a connection once per owner request ID. A retry with the same
+/// provider, bot identity, and instructions returns the connection the
+/// first try created; a different payload under the same ID is a conflict.
+pub async fn create_once(
+    pool: &SqlitePool,
+    key: &SecretKey,
+    provider: Provider,
+    remote: &Identity,
+    secret: &Secret,
+    instructions: &str,
+    request_id: Uuid,
+) -> Result<Connection, Error> {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(
+        format!(
+            "connect_social\0{}\0{}\0{instructions}",
+            provider.name(),
+            remote.id
+        )
+        .as_bytes(),
+    );
+    let request = Request {
+        id: request_id,
+        digest: &digest,
+    };
+    insert(
+        pool,
+        key,
+        provider,
+        remote,
+        secret,
+        None,
+        instructions,
+        Some(request),
+    )
+    .await
+}
+struct Request<'a> {
+    id: Uuid,
+    digest: &'a [u8],
+}
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the two public constructors pass their inputs straight through"
+)]
+async fn insert(
+    pool: &SqlitePool,
+    key: &SecretKey,
+    provider: Provider,
+    remote: &Identity,
+    secret: &Secret,
+    setup: Option<Uuid>,
+    instructions: &str,
+    request: Option<Request<'_>>,
+) -> Result<Connection, Error> {
     if instructions.len() > 8000 || instructions.contains('\0') {
         return Err(Error::Invalid("Instructions must be at most 8000 bytes."));
     }
     let id = Uuid::new_v4();
     let (salt, cipher) = seal(key, id, provider, 1, secret)?;
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    if let Some(request) = &request {
+        let created: Option<(Uuid, Vec<u8>, ConnectionState)> = sqlx::query_as(
+            "SELECT id,request_digest,state FROM social_connections WHERE request_id=?1",
+        )
+        .bind(request.id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some((created, digest, state)) = created {
+            if digest != request.digest {
+                return Err(Error::Conflict);
+            }
+            if state == ConnectionState::Removed {
+                return Err(Error::Inactive);
+            }
+            return Ok(stored(&mut tx, created).await?);
+        }
+    }
     let total: i64 =
         sqlx::query_scalar("SELECT count(*) FROM social_connections WHERE state<>'removed'")
             .fetch_one(&mut *tx)
@@ -90,7 +174,7 @@ pub async fn create(
             return Err(Error::Inactive);
         }
     }
-    sqlx::query("INSERT INTO social_connections(id,provider,remote_id,display_name,username,instructions,credential_salt,credential) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)").bind(id).bind(provider).bind(&remote.id).bind(&remote.display_name).bind(&remote.username).bind(instructions).bind(salt).bind(cipher).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO social_connections(id,provider,remote_id,display_name,username,instructions,credential_salt,credential,request_id,request_digest) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)").bind(id).bind(provider).bind(&remote.id).bind(&remote.display_name).bind(&remote.username).bind(instructions).bind(salt).bind(cipher).bind(request.as_ref().map(|r| r.id)).bind(request.as_ref().map(|r| r.digest)).execute(&mut *tx).await?;
     if let Some(store) = secret.store() {
         attach_device(&mut tx, store, id).await?;
     }

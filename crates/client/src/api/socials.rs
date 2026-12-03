@@ -47,15 +47,18 @@ impl Client {
         .map(|r| r.connection)
     }
 
+    /// Connect a bot account from its token. Repeating `request_id` with
+    /// the same token returns the connection the first try created.
     pub async fn connect_social(
         self: Arc<Self>,
         provider: Provider,
         token: String,
+        request_id: Uuid,
     ) -> Result<Connection, ClientError> {
         self.call::<ConnectionEnvelope>(
             Method::POST,
             "/v1/connectors/socials/connections".into(),
-            Some(json!({"provider": provider, "token": token})),
+            Some(json!({"provider": provider, "token": token, "request_id": request_id})),
         )
         .await
         .map(|r| r.connection)
@@ -210,8 +213,9 @@ mod tests {
             let owner = OwnerToken::parse(&"T".repeat(43)).unwrap();
             let client =
                 Arc::new(Client::new(origin, &owner, tokio::runtime::Handle::current()).unwrap());
+            let request_id = Uuid::new_v4();
             let connection = client
-                .connect_social(provider, "private-bot-credential".into())
+                .connect_social(provider, "private-bot-credential".into(), request_id)
                 .await
                 .unwrap();
             assert_eq!(connection.id, id);
@@ -227,7 +231,7 @@ mod tests {
             let body: serde_json::Value = serde_json::from_str(body).unwrap();
             assert_eq!(
                 body,
-                json!({"provider": provider, "token": "private-bot-credential"})
+                json!({"provider": provider, "token": "private-bot-credential", "request_id": request_id})
             );
             assert!(!format!("{connection:?}").contains("private-bot-credential"));
         }
