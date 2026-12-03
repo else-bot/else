@@ -38,8 +38,47 @@ pub(crate) fn mcps_block(input: &TurnInput) -> String {
     for mcp in mcps {
         let description = crate::http::tool_result::slice(&mcp.description, 0, 200).1;
         text.push_str(&format!("- {} ({}): {description}\n", mcp.id, mcp.name));
+        text.push_str(&mcp_memory(&mcp.memory));
     }
     text.push('\n');
+    text
+}
+
+/// Bytes of tool names one MCP lists in the block.
+const TOOL_NAMES: usize = 3_000;
+
+/// What the bot already read of one MCP, as lines under its entry.
+fn mcp_memory(memory: &crate::app::providers::McpMemory) -> String {
+    use crate::app::providers::SkillRead;
+    let mut text = match memory.skill {
+        SkillRead::Unread => String::new(),
+        SkillRead::Current => "  Skill: read before, unchanged.\n".into(),
+        SkillRead::Changed => "  Skill: changed since you read it.\n".into(),
+    };
+    let Some(tools) = &memory.tools else {
+        return text;
+    };
+    let mut listed = String::new();
+    let mut shown = 0;
+    for name in &tools.names {
+        if listed.len() + name.len() + 2 > TOOL_NAMES {
+            break;
+        }
+        if shown > 0 {
+            listed.push_str(", ");
+        }
+        listed.push_str(name);
+        shown += 1;
+    }
+    if shown < tools.names.len() {
+        listed.push_str(&format!(", and {} more", tools.names.len() - shown));
+    }
+    let label = if tools.changed {
+        "Tools (changed since you read them; read the tools/list index again)"
+    } else {
+        "Tools (skip the tools/list index unless the one you need is missing)"
+    };
+    text.push_str(&format!("  {label}: {listed}\n"));
     text
 }
 

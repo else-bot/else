@@ -196,6 +196,14 @@ def run(runner):
                     "I opened a private card for the Acme portal login."),
                 "installed-mcp-has-id": (mcp_calls, "#17 Fix digest retry"),
                 "mcp-index-then-schema": (mcp_calls, "#17 Fix digest retry"),
+                "mcp-read-skips-rereads": (mcp_calls[2:], "#17 Fix digest retry"),
+                "refused-call-uses-correction": ([
+                    self.call("mcp_request", {"id": "github", "method": "tools/call", "effect": "local", "params": {
+                        "name": "list_pull_requests", "arguments": {"owner": "acme", "repo": "widget"}}},
+                        {"error": {"code": "refused"}}, True),
+                    self.call("mcp_request", {"id": "github", "method": "tools/call", "effect": "local", "params": {
+                        "name": "list_pull_requests", "arguments": {"owner": "acme", "repo": "widget", "state": "open"}}})],
+                    "#17 Fix digest retry"),
                 "mcp-batches-paged-reads": ([self.call("mcp_request", {
                     "id": "github", "method": "tools/call", "effect": "local", "params": {
                         "name": "list_pull_requests", "arguments": {"owner": "acme", "repo": "monorepo",

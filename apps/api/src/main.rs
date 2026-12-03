@@ -83,6 +83,8 @@ enum Command {
 
 #[derive(Clone, Copy, ValueEnum)]
 enum ContextKind {
+    /// The owner turn of a bot that read GitHub's skill and tool index before
+    McpRead,
     /// A task delegated to another bot for an owner request
     DelegatedTask,
     /// A task delegated during a routine run
@@ -101,6 +103,7 @@ fn context_turn(kind: Option<ContextKind>) -> http::context::Turn {
     use http::context::Turn;
     match kind {
         None => Turn::Owner,
+        Some(ContextKind::McpRead) => Turn::McpRead,
         Some(ContextKind::DelegatedTask) => Turn::DelegatedTask,
         Some(ContextKind::DelegatedRoutineTask) => Turn::RoutineTask,
         Some(ContextKind::MailEvent) => Turn::MailEvent,

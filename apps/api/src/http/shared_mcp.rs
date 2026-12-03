@@ -93,7 +93,7 @@ pub(super) fn connection_status_schema() -> Value {
 }
 
 pub(super) fn request_schema() -> Value {
-    json!({"description":"Call an installed shared MCP; read its skill with mcp_list first. tools/list gives a tool index; params {\"names\":[...]} returns schemas. tools/call takes params {name,arguments} and effect, or calls to batch many. Destructive and external calls may park. Results over 10 KB are cut, the whole one saved as a file. Never repeat a mutation after a timeout. Use mcp_wait for jobs that keep running.","inputSchema":{"type":"object","properties":{"id":id(),"method":{"type":"string","enum":["tools/list","tools/call","resources/list","resources/templates/list","resources/read","prompts/list","prompts/get",EVENTS_LIST]},"params":{"type":"object"},"calls":{"type":"array","minItems":1,"maxItems":MAX_BATCH,"description":"For tools/call, instead of params and effect: up to 50 {name,arguments,effect} in one request, for loops over items or pages. Others run in order and stop at the first failure unless all are local.","items":{"type":"object","properties":{"name":{"type":"string","minLength":1},"arguments":{"type":"object"},"effect":{"type":"string","enum":["local","destructive","external"]}},"required":["name","effect"],"additionalProperties":false}},"effect":{"type":"string","enum":["local","destructive","external"]},"purpose":{"type":"string","maxLength":300},"context":{"type":"string","maxLength":4000}},"required":["id","method"],"additionalProperties":false},"annotations":{"readOnlyHint":false}})
+    json!({"description":"Call an installed shared MCP. tools/list gives a tool index; params {\"names\":[...]} returns schemas. tools/call takes params {name,arguments} and effect, or calls to batch many. Destructive and external calls may park. Results over 10 KB are cut, the whole one saved as a file. Never repeat a mutation after a timeout. Use mcp_wait for jobs that keep running.","inputSchema":{"type":"object","properties":{"id":id(),"method":{"type":"string","enum":["tools/list","tools/call","resources/list","resources/templates/list","resources/read","prompts/list","prompts/get",EVENTS_LIST]},"params":{"type":"object"},"calls":{"type":"array","minItems":1,"maxItems":MAX_BATCH,"description":"For tools/call, instead of params and effect: up to 50 {name,arguments,effect} in one request, for loops over items or pages. Others run in order and stop at the first failure unless all are local.","items":{"type":"object","properties":{"name":{"type":"string","minLength":1},"arguments":{"type":"object"},"effect":{"type":"string","enum":["local","destructive","external"]}},"required":["name","effect"],"additionalProperties":false}},"effect":{"type":"string","enum":["local","destructive","external"]},"purpose":{"type":"string","maxLength":300},"context":{"type":"string","maxLength":4000}},"required":["id","method"],"additionalProperties":false},"annotations":{"readOnlyHint":false}})
 }
 
 #[derive(Deserialize)]
@@ -198,6 +198,7 @@ const MAX_NAMED_TOOLS: usize = 32;
 /// the budget: named schemas are bounded by whole tools instead.
 async fn list_or_request(
     state: &AppState,
+    reader: Uuid,
     id: &PackageId,
     method: String,
     mut params: Value,
@@ -219,6 +220,9 @@ async fn list_or_request(
     }
     let Some(names) = params.as_object_mut().and_then(|p| p.remove("names")) else {
         let listed = state.mcps.request(id, method, params).await?;
+        if at.offset == 0 && at.upstream.is_none() && listed["nextCursor"].is_null() {
+            remember_tools(state, Some(reader), id, &listed["tools"]).await;
+        }
         return Ok((tool_index(listed, &at), true));
     };
     let names: Vec<String> = match serde_json::from_value(names) {
@@ -239,6 +243,65 @@ async fn list_or_request(
         params["cursor"] = cursor.cloned().unwrap_or_default();
     }
     Ok((named_response(found, &names), false))
+}
+
+/// Records a whole tool list for the bot that read it as its index, or,
+/// without a reader, only flags bots whose names it changed.
+async fn remember_tools(state: &AppState, reader: Option<Uuid>, id: &PackageId, tools: &Value) {
+    let names = tools
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|t| t["name"].as_str())
+        .filter(|name| plain_tool_name(name))
+        .map(str::to_owned)
+        .collect();
+    let id = String::from(id.clone());
+    if let Err(error) = crate::db::mcp_reads::record_tools(&state.db, reader, &id, names).await {
+        tracing::warn!(%error, "recording an MCP tool list failed");
+    }
+}
+
+/// A tool name the installed-MCPs block can show as it is: the MCP
+/// specification's characters only, so a name cannot add lines to the block.
+fn plain_tool_name(name: &str) -> bool {
+    (1..=MAX_TOOL_NAME).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'/'))
+}
+
+/// The server's whole tool list, for correcting a refused call; `None`
+/// when it cannot be read within [`MAX_TOOL_PAGES`].
+async fn whole_tool_list(state: &AppState, id: &PackageId) -> Option<Vec<Value>> {
+    let mut tools = Vec::new();
+    let mut params = json!({});
+    for _ in 0..MAX_TOOL_PAGES {
+        let page = state
+            .mcps
+            .request(id, "tools/list".into(), params.clone())
+            .await
+            .ok()?;
+        tools.extend(page["tools"].as_array().cloned().unwrap_or_default());
+        match page.get("nextCursor").filter(|c| c.is_string()) {
+            Some(cursor) => params["cursor"] = cursor.clone(),
+            None => {
+                remember_tools(state, None, id, &json!(tools)).await;
+                return Some(tools);
+            }
+        }
+    }
+    None
+}
+
+/// Whether a `tools/call` outcome needs a correction: the server refused
+/// it, or its tool error says the tool does not exist.
+fn needs_correction(outcome: Result<&Value, &Error>) -> bool {
+    match outcome {
+        Err(Error::Refused) => true,
+        Ok(result) => result["isError"] == true && super::mcp_result::names_unknown_tool(result),
+        Err(_) => false,
+    }
 }
 
 use crate::mcp::METHODS;
@@ -324,11 +387,24 @@ async fn run(c: Call<'_>, op: Op) -> ToolResult {
             }
         }
         Op::List => match serde_json::from_value::<ListArgs>(args.clone()) {
-            Ok(ListArgs { id: Some(id) }) => state
-                .mcps
-                .read(&id)
-                .await
-                .and_then(|p| serde_json::to_value(p).map_err(|_| Error::Connection)),
+            Ok(ListArgs { id: Some(id) }) => match state.mcps.read(&id).await {
+                Ok(package) => {
+                    let mcp_id = String::from(id.clone());
+                    let digest = package.skill_digest();
+                    if let Err(error) = crate::db::mcp_reads::record_skill(
+                        &state.db,
+                        grant.bot_id,
+                        &mcp_id,
+                        &digest,
+                    )
+                    .await
+                    {
+                        tracing::warn!(%error, "recording an MCP skill read failed");
+                    }
+                    serde_json::to_value(package).map_err(|_| Error::Connection)
+                }
+                Err(error) => Err(error),
+            },
             Ok(ListArgs { id: None }) => state.mcps.list().await.map(|mcps| json!({"mcps":mcps})),
             Err(_) => Err(Error::Invalid("Use an optional MCP id only.")),
         },
@@ -400,13 +476,35 @@ async fn run(c: Call<'_>, op: Op) -> ToolResult {
                             .await?
                 }
             }
-            let result = list_or_request(state, &request.id, request.method, params).await;
+            let called = (request.method == "tools/call")
+                .then(|| params["name"].as_str().map(str::to_owned))
+                .flatten();
+            let result =
+                list_or_request(state, grant.bot_id, &request.id, request.method, params).await;
             upstream_error = matches!(&result, Ok((value, _)) if value["isError"] == true);
+            let correction = match &called {
+                Some(name) if needs_correction(result.as_ref().map(|(value, _)| value)) => {
+                    whole_tool_list(state, &request.id).await.map(|tools| {
+                        let gated = request.effect.is_some_and(|e| e != Effect::Local);
+                        super::mcp_result::correction(
+                            &tools,
+                            name,
+                            gated,
+                            super::mcp_result::CORRECTION_ROOM,
+                        )
+                    })
+                }
+                _ => None,
+            };
             match result {
                 Ok((result, true)) => {
                     let mut value = json!({"mcp_id": request.id, "result": result});
                     super::mcp_result::drop_structured_copy(&mut value);
-                    Ok(fitted(state, grant, &request.id, value).await)
+                    let mut value = fitted(state, grant, &request.id, value).await;
+                    if let Some(correction) = correction {
+                        value["correction"] = correction;
+                    }
+                    Ok(value)
                 }
                 Ok((result, false)) => Ok(json!({"mcp_id": request.id, "result": result})),
                 Err(Error::AuthRequired(connection)) => {
@@ -420,7 +518,17 @@ async fn run(c: Call<'_>, op: Op) -> ToolResult {
                     )
                     .await);
                 }
-                Err(error) => Err(error),
+                Err(error) => {
+                    if let Some(correction) = correction {
+                        let mut value =
+                            json!({"error": {"code": error.code(), "message": error.to_string()}});
+                        value["correction"] = correction;
+                        let note = approval.map(|note| format!("; {note}")).unwrap_or_default();
+                        return Err(Refusal::flagged(value)
+                            .logged(format!("shared MCP request refused{note}")));
+                    }
+                    Err(error)
+                }
             }
         }
     };
@@ -568,7 +676,29 @@ async fn batch(
     {
         return Err(auth_required(state, grant, id, purpose, *connection, "auth_required").await);
     }
-    let (value, ending, log) = summarized(id, &calls, outcomes, halted);
+    let refused: Vec<usize> = outcomes
+        .iter()
+        .enumerate()
+        .filter(|(_, outcome)| needs_correction(outcome.as_ref()))
+        .map(|(i, _)| i)
+        .collect();
+    let (mut value, ending, log) = summarized(id, &calls, outcomes, halted);
+    if !refused.is_empty()
+        && let Some(tools) = whole_tool_list(state, id).await
+    {
+        let mut room = super::mcp_result::CORRECTION_ROOM;
+        for i in refused {
+            let call = &calls[i];
+            let gated = call.effect != Effect::Local;
+            let correction = super::mcp_result::correction(&tools, &call.name, gated, room);
+            let size = correction.to_string().len();
+            if size > room {
+                break;
+            }
+            room -= size;
+            value["results"][i]["correction"] = correction;
+        }
+    }
     let value = fitted_batch(state, grant, id, value).await;
     let log = format!("{log}{note}");
     match ending {
@@ -607,7 +737,9 @@ fn summarized(
         .zip(outcomes)
         .map(|(call, outcome)| match outcome {
             // The request may have reached the MCP before the answer was lost.
-            Err(error @ (Error::Timeout | Error::Connection)) if call.effect != Effect::Local => {
+            Err(error @ (Error::Timeout | Error::Connection | Error::Refused))
+                if call.effect != Effect::Local =>
+            {
                 unknown = true;
                 json!({"name": call.name, "status": "unknown",
                     "error": {"code": error.code(), "message": error.to_string()}})
@@ -1106,6 +1238,19 @@ mod tests {
         assert_eq!(ending, Ending::Unknown);
         assert_eq!(value["results"][0]["status"], "unknown");
         assert_eq!(value["results"][0]["error"]["code"], "connection_failed");
+    }
+
+    #[test]
+    fn a_gated_call_the_server_refused_has_an_unknown_outcome() {
+        let calls = [call("create_ticket", Effect::External)];
+        let (value, ending, _) = summarized(&id(), &calls, vec![Err(Error::Refused)], None);
+        assert_eq!(
+            ending,
+            Ending::Unknown,
+            "a handler may refuse after a partial effect"
+        );
+        assert_eq!(value["results"][0]["status"], "unknown");
+        assert_eq!(value["results"][0]["error"]["code"], "refused");
     }
 
     #[test]

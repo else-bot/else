@@ -407,22 +407,11 @@ impl Scheduler {
         );
         if lists_mcp {
             let (mcps, skills) = tokio::join!(
-                crate::mcp::installed(self.mcp_root.clone()),
+                installed_mcps(self.mcp_root.clone(), &self.pool, input.bot_id),
                 crate::db::skills::visible(&self.pool, input.bot_id),
             );
             match mcps {
-                Ok(summaries) => {
-                    input.mcps = Some(
-                        summaries
-                            .into_iter()
-                            .map(|s| crate::app::providers::InstalledMcp {
-                                id: s.id.into(),
-                                name: s.name,
-                                description: s.description,
-                            })
-                            .collect(),
-                    );
-                }
+                Ok(mcps) => input.mcps = Some(mcps),
                 Err(err) => {
                     tracing::warn!(turn = %turn_id, error = %err, "listing shared MCPs failed");
                 }
@@ -516,6 +505,48 @@ impl From<sqlx::Error> for PrepareError {
     fn from(err: sqlx::Error) -> Self {
         Self::Load(err)
     }
+}
+
+/// The installed shared MCPs with what `bot_id` already read of each. A bot
+/// whose reads cannot be loaded gets the list without them, so it reads again.
+async fn installed_mcps(
+    root: std::path::PathBuf,
+    pool: &sqlx::SqlitePool,
+    bot_id: uuid::Uuid,
+) -> Result<Vec<crate::app::providers::InstalledMcp>, crate::mcp::Error> {
+    use crate::app::providers::{InstalledMcp, McpMemory};
+    let (summaries, reads) = tokio::join!(
+        crate::mcp::installed(root.clone()),
+        crate::db::mcp_reads::for_bot(pool, bot_id),
+    );
+    let summaries = summaries?;
+    let mut reads = reads.unwrap_or_else(|error| {
+        tracing::warn!(%error, "loading MCP reads failed");
+        Default::default()
+    });
+    let read_skills = summaries
+        .iter()
+        .filter(|s| {
+            reads
+                .get(&String::from(s.id.clone()))
+                .is_some_and(|r| r.skill_digest.is_some())
+        })
+        .map(|s| s.id.clone())
+        .collect();
+    let digests = crate::mcp::skill_digests(root, read_skills).await;
+    Ok(summaries
+        .into_iter()
+        .map(|s| {
+            let id = String::from(s.id);
+            let memory = McpMemory::new(reads.remove(&id), digests.get(&id).map(String::as_str));
+            InstalledMcp {
+                id,
+                name: s.name,
+                description: s.description,
+                memory,
+            }
+        })
+        .collect())
 }
 
 /// Run `op` up to [`FINISH_ATTEMPTS`] times, backing off from 100 ms to 5 s

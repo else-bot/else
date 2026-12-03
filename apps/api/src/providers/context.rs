@@ -205,9 +205,50 @@ mod tests {
             id: "github".into(),
             name: "GitHub".into(),
             description: "Issues and pull requests".into(),
+            memory: Default::default(),
         }]);
         let text = for_session(&turn, None).text.unwrap();
         assert!(text.contains("- github (GitHub): Issues and pull requests\n"));
+        assert!(
+            !text.contains("Skill:"),
+            "an unread MCP says nothing it read"
+        );
+    }
+
+    #[test]
+    fn the_mcps_block_says_what_the_bot_read_and_is_resent_when_it_changes() {
+        use crate::app::providers::{InstalledMcp, McpMemory, SkillRead};
+        use crate::db::mcp_reads::ToolsRead;
+        let mut turn = input();
+        let read = |skill, changed| {
+            Some(vec![InstalledMcp {
+                id: "github".into(),
+                name: "GitHub".into(),
+                description: "Issues".into(),
+                memory: McpMemory {
+                    skill,
+                    tools: Some(ToolsRead {
+                        names: vec!["issue_read".into(), "list_pull_requests".into()],
+                        changed,
+                    }),
+                },
+            }])
+        };
+        turn.mcps = read(SkillRead::Current, false);
+        let first = for_session(&turn, None);
+        assert!(first.text.unwrap().contains(
+            "- github (GitHub): Issues\n  Skill: read before, unchanged.\n  \
+             Tools (skip the tools/list index unless the one you need is missing): \
+             issue_read, list_pull_requests\n"
+        ));
+        let held = session(first.applied);
+        assert_eq!(for_session(&turn, Some(&held)).text, None);
+        turn.mcps = read(SkillRead::Changed, true);
+        assert!(for_session(&turn, Some(&held)).text.unwrap().contains(
+            "  Skill: changed since you read it.\n  \
+             Tools (changed since you read them; read the tools/list index again): \
+             issue_read, list_pull_requests\n"
+        ));
     }
 
     #[test]

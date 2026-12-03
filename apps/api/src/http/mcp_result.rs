@@ -217,6 +217,109 @@ pub fn named_tools<'a>(page: &'a Value, names: &[String]) -> impl Iterator<Item 
         })
 }
 
+/// Bytes of corrections one `mcp_request` result carries, so a batch of
+/// refused calls stays within the result budget.
+pub const CORRECTION_ROOM: usize = 6_000;
+const SUGGESTIONS: usize = 5;
+
+/// What a `tools/call` to `name` that the server refused needs to succeed
+/// on its next try, from the server's whole tool list: the tool's input
+/// schema when it exists and fits in `room` bytes, else the closest tool
+/// names. A `gated` call may have taken effect before the server refused
+/// it, so its guidance says to check before calling again.
+pub fn correction(tools: &[Value], name: &str, gated: bool, room: usize) -> Value {
+    if let Some(tool) = tools.iter().find(|t| t["name"] == name) {
+        let schema = advertised_tool(tool.clone())["inputSchema"].take();
+        let next = if gated {
+            format!(
+                "Check whether {name} took effect before you call it again with arguments \
+                 that match its input schema."
+            )
+        } else {
+            format!("Call {name} again with arguments that match its input schema.")
+        };
+        if schema.to_string().len() <= room {
+            return json!({ "input_schema": schema, "next": next });
+        }
+        return json!({ "next": format!(
+            "{next} Read the schema with tools/list and params {{\"names\": [\"{name}\"]}}."
+        ) });
+    }
+    let mut scored: Vec<(usize, usize, &str)> = tools
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .map(|candidate| {
+            let (shared, distance) = likeness(name, candidate);
+            (shared, distance, candidate)
+        })
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(b.2)));
+    let suggestions: Vec<&str> = scored
+        .into_iter()
+        .take(SUGGESTIONS)
+        .map(|(.., n)| n)
+        .collect();
+    json!({
+        "unknown_tool": name,
+        "suggestions": suggestions,
+        "next": "Call the suggested tool that fits, or read the tools/list index.",
+    })
+}
+
+/// How alike two tool names are: the words they share, then their edit
+/// distance. Words split on `_`, `-`, `.` and lower-to-upper case changes.
+fn likeness(a: &str, b: &str) -> (usize, usize) {
+    fn words(name: &str) -> Vec<String> {
+        let mut words = Vec::new();
+        let mut word = String::new();
+        let mut lower = false;
+        for c in name.chars() {
+            let boundary = matches!(c, '_' | '-' | '.' | '/') || (lower && c.is_uppercase());
+            if boundary && !word.is_empty() {
+                words.push(std::mem::take(&mut word));
+            }
+            if !matches!(c, '_' | '-' | '.' | '/') {
+                word.extend(c.to_lowercase());
+            }
+            lower = c.is_lowercase();
+        }
+        if !word.is_empty() {
+            words.push(word);
+        }
+        words
+    }
+    let (wa, wb) = (words(a), words(b));
+    let shared = wa.iter().filter(|w| wb.contains(w)).count();
+    let (a, b): (Vec<char>, Vec<char>) = (
+        a.to_lowercase().chars().collect(),
+        b.to_lowercase().chars().collect(),
+    );
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let above = row[j + 1];
+            row[j + 1] = (above + 1)
+                .min(row[j] + 1)
+                .min(diagonal + usize::from(ca != cb));
+            diagonal = above;
+        }
+    }
+    (shared, row[b.len()])
+}
+
+/// Whether a flagged `tools/call` result says the tool does not exist,
+/// for servers that report it as a tool error instead of a JSON-RPC one.
+pub fn names_unknown_tool(result: &Value) -> bool {
+    result["content"].as_array().into_iter().flatten().any(|c| {
+        let text = c["text"].as_str().unwrap_or_default().to_lowercase();
+        ["unknown tool", "tool not found", "no such tool"]
+            .iter()
+            .any(|phrase| text.contains(phrase))
+    })
+}
+
 /// Cut `value` to `budget` serialized bytes. A tool result's structured
 /// copy goes first when its text content already carries the same JSON;
 /// then the longest string keeps its head, or the largest list its first
@@ -556,5 +659,45 @@ mod tests {
             compact_schema(lone),
             json!({ "type": "string", "description": "Id." })
         );
+    }
+
+    #[test]
+    fn a_refused_call_learns_the_closest_names_or_the_schema() {
+        let tools = vec![
+            json!({ "name": "get_job_logs", "inputSchema": { "type": "object" } }),
+            json!({ "name": "list_workflow_runs", "inputSchema": { "type": "object" } }),
+            json!({ "name": "pull_request_read", "inputSchema": { "$schema": "x", "type": "object",
+                "properties": { "pullNumber": { "type": "number" } } } }),
+        ];
+        let guessed = correction(&tools, "workflow_runs_list", false, CORRECTION_ROOM);
+        assert_eq!(guessed["unknown_tool"], "workflow_runs_list");
+        assert_eq!(guessed["suggestions"][0], "list_workflow_runs");
+        assert_eq!(
+            correction(&tools, "listWorkflowRuns", false, CORRECTION_ROOM)["suggestions"][0],
+            "list_workflow_runs",
+            "camelCase splits into the same words"
+        );
+        assert_eq!(
+            correction(&tools, "pull_request_read", false, CORRECTION_ROOM)["input_schema"],
+            json!({ "type": "object", "properties": { "pullNumber": { "type": "number" } } })
+        );
+        let cramped = correction(&tools, "pull_request_read", true, 10);
+        assert!(cramped.get("input_schema").is_none());
+        assert_eq!(
+            cramped["next"],
+            "Check whether pull_request_read took effect before you call it again with \
+             arguments that match its input schema. Read the schema with tools/list and \
+             params {\"names\": [\"pull_request_read\"]}."
+        );
+    }
+
+    #[test]
+    fn only_an_unknown_tool_error_reads_as_one() {
+        let unknown = json!({ "isError": true,
+            "content": [{ "type": "text", "text": "Unknown tool: actions_list" }] });
+        let failed = json!({ "isError": true,
+            "content": [{ "type": "text", "text": "repository not found" }] });
+        assert!(names_unknown_tool(&unknown));
+        assert!(!names_unknown_tool(&failed));
     }
 }
