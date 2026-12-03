@@ -394,10 +394,61 @@ async fn the_owner_orders_categories_for_every_client_and_restart() {
         .await;
     assert_eq!(twice.status, StatusCode::BAD_REQUEST);
 
+    let listed = listing(&app).await;
+    let id = |name: &str| {
+        listed["categories"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == name)
+            .unwrap()["id"]
+            .clone()
+    };
+    let app_ref = &app;
+    let guarded = |wanted: &[&str], seen: &[&str]| {
+        let ids = |names: &[&str]| names.iter().map(|n| id(n)).collect::<Vec<_>>();
+        let body = json!({ "category_ids": ids(wanted), "seen_ids": ids(seen) });
+        async move {
+            app_ref
+                .owner("PUT", "/v1/categories/order", Some(body))
+                .await
+        }
+    };
+    let moved = guarded(
+        &["Gamma", "Beta", "Aardvark"],
+        &["Beta", "Aardvark", "Gamma"],
+    )
+    .await;
+    assert_eq!(moved.status, StatusCode::OK, "{}", moved.body);
+    assert_eq!(names(&moved.body), ["Gamma", "Beta", "Aardvark"]);
+    let resent = guarded(
+        &["Gamma", "Beta", "Aardvark"],
+        &["Beta", "Aardvark", "Gamma"],
+    )
+    .await;
+    assert_eq!(
+        resent.status,
+        StatusCode::OK,
+        "a resend of an order already in place succeeds: {}",
+        resent.body
+    );
+    let stale = guarded(
+        &["Aardvark", "Beta", "Gamma"],
+        &["Beta", "Aardvark", "Gamma"],
+    )
+    .await;
+    assert_eq!(stale.status, StatusCode::CONFLICT, "{}", stale.body);
+    assert_eq!(stale.body["error"]["code"], "order_changed");
+    assert_eq!(
+        names(&listing(&app).await),
+        ["Gamma", "Beta", "Aardvark"],
+        "a refused order changes nothing"
+    );
+
     let app = app.restart().await;
     assert_eq!(
         names(&app.owner("GET", "/v1/categories", None).await.body),
-        ["Beta", "Aardvark", "Gamma"]
+        ["Gamma", "Beta", "Aardvark"]
     );
 }
 

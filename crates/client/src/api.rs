@@ -737,6 +737,9 @@ impl Client {
             .map(|v| v.bot)
     }
 
+    /// Create a category once per `request_id`. Keep the ID until the
+    /// answer arrives: a retry under a new ID is a new request, and fails
+    /// with `duplicate_category` when the first one went through.
     pub async fn create_category(
         self: Arc<Self>,
         request_id: Uuid,
@@ -759,12 +762,16 @@ impl Client {
             .map(|v| v.category)
     }
 
-    /// Place categories in this order for every client.
+    /// Place categories in this order for every client. `seen` is the
+    /// order this one was made from: if another client changed it since,
+    /// the server refuses with `order_changed`, and a resend of an order
+    /// already in place succeeds.
     pub async fn reorder_categories(
         self: Arc<Self>,
         ids: Vec<Uuid>,
+        seen: Vec<Uuid>,
     ) -> Result<Vec<Category>, ClientError> {
-        let body = json!({ "category_ids": ids });
+        let body = json!({ "category_ids": ids, "seen_ids": seen });
         self.call::<CategoryList>(Method::PUT, "/v1/categories/order".into(), Some(body))
             .await
             .map(|v| v.categories)

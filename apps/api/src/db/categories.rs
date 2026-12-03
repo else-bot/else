@@ -75,6 +75,8 @@ pub enum CategoryError {
     RequestConflict,
     #[error("the category made by this request was deleted since")]
     Gone,
+    #[error("the categories changed since this order was made; reload them and try again")]
+    OrderChanged,
     #[error("no such category")]
     NotFound,
     #[error("no such bot")]
@@ -212,9 +214,16 @@ pub async fn rename(pool: &SqlitePool, id: Uuid, name: &str) -> Result<Category,
 
 /// Place categories in the given order. Listed IDs that no longer exist
 /// are skipped; categories left out lose their place and follow by name.
-/// Repeating the same order changes nothing.
-pub async fn reorder(pool: &SqlitePool, ids: &[Uuid]) -> Result<Vec<Category>, CategoryError> {
+/// Repeating the same order changes nothing. With `seen`, the order the
+/// caller saw, a request that would reorder a list another client changed
+/// since is refused; one whose order is already in place succeeds.
+pub async fn reorder(
+    pool: &SqlitePool,
+    ids: &[Uuid],
+    seen: Option<&[Uuid]>,
+) -> Result<Vec<Category>, CategoryError> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let before: Vec<Category> = sqlx::query_as(LIST).fetch_all(&mut *tx).await?;
     sqlx::query("UPDATE bot_categories SET position = NULL WHERE position IS NOT NULL")
         .execute(&mut *tx)
         .await?;
@@ -225,7 +234,14 @@ pub async fn reorder(pool: &SqlitePool, ids: &[Uuid]) -> Result<Vec<Category>, C
             .execute(&mut *tx)
             .await?;
     }
-    let categories = sqlx::query_as(LIST).fetch_all(&mut *tx).await?;
+    let categories: Vec<Category> = sqlx::query_as(LIST).fetch_all(&mut *tx).await?;
+    let order = |list: &[Category]| list.iter().map(|c| c.id).collect::<Vec<_>>();
+    if let Some(seen) = seen
+        && order(&before) != seen
+        && order(&categories) != order(&before)
+    {
+        return Err(CategoryError::OrderChanged);
+    }
     wake(&mut tx).await?;
     tx.commit().await?;
     Ok(categories)
