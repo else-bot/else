@@ -40,7 +40,8 @@ enum Change {
     Enable(bool),
     Quiet(bool),
     Retry(Uuid),
-    ClearFailures,
+    /// The failures shown as of the routine's `updated_at`.
+    ClearFailures(chrono::DateTime<chrono::Utc>),
     Delete,
 }
 
@@ -104,9 +105,10 @@ fn screen(bot: Uuid, id: Uuid, chat: Signal<Chat>) -> Screen {
                     Change::Retry(request_id) => {
                         client.retry_routine(bot, id, request_id).await.map(drop)
                     }
-                    Change::ClearFailures => {
-                        client.dismiss_routine_failures(bot, id).await.map(drop)
-                    }
+                    Change::ClearFailures(seen_at) => client
+                        .dismiss_routine_failures(bot, id, seen_at)
+                        .await
+                        .map(drop),
                     Change::Delete => client.delete_routine(bot, id).await,
                 }
             },
@@ -181,6 +183,7 @@ fn screen(bot: Uuid, id: Uuid, chat: Signal<Chat>) -> Screen {
         let can_retry = retryable(&current);
         let retrying = current.retrying;
         let failed = current.failed_runs > 0;
+        let seen_at = current.updated_at;
         Some(untracked(|| {
             view()
                 .gap_6()
@@ -251,7 +254,7 @@ fn screen(bot: Uuid, id: Uuid, chat: Signal<Chat>) -> Screen {
                             .into_iter()
                             .chain(failed.then(|| {
                                 list::action_row("Clear Failures", false, idle, move || {
-                                    send(Change::ClearFailures)
+                                    send(Change::ClearFailures(seen_at))
                                 })
                             })),
                     )

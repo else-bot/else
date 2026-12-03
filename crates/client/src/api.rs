@@ -954,9 +954,10 @@ impl Client {
         self: Arc<Self>,
         bot: Uuid,
         routine: Uuid,
+        seen_at: chrono::DateTime<chrono::Utc>,
     ) -> Result<Routine, ClientError> {
-        self.patch_routine(bot, routine, json!({ "dismiss_failures": true }))
-            .await
+        let body = json!({ "dismiss_failures": true, "failures_seen_at": seen_at });
+        self.patch_routine(bot, routine, body).await
     }
 
     /// Run a paused routine now; a success switches it back on. Repeating

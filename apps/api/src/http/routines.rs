@@ -12,7 +12,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use else_wire::routines::{Routine as WireRoutine, RoutineEnvelope, Routines};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
@@ -26,7 +26,7 @@ use crate::app::routines::{
     MAX_PROMPT_BYTES, MAX_REMINDER_DAYS, ModelSetting, RoutineCheck, RoutineModel, RoutineName,
     RoutinePrompt, Schedule, When, match_model,
 };
-use crate::db::routines::{self, By, Caller, NewRoutine, Patch, Routine, RoutineError};
+use crate::db::routines::{self, By, Caller, Dismiss, NewRoutine, Patch, Routine, RoutineError};
 use crate::grants::Grant;
 
 pub fn routes() -> Routes {
@@ -55,6 +55,7 @@ impl From<RoutineError> for ApiError {
             RoutineError::AlreadyRunning => conflict("already_running", err),
             RoutineError::ProviderUnavailable => conflict("provider_unavailable", err),
             RoutineError::QueueFull => conflict("queue_full", err),
+            RoutineError::FailuresChanged => conflict("failures_changed", err),
             other => conflict("conflict", other),
         }
     }
@@ -77,6 +78,7 @@ fn code(err: &RoutineError) -> &'static str {
         RoutineError::QueueFull => "QUEUE_FULL",
         RoutineError::ProviderUnavailable => "PROVIDER_UNAVAILABLE",
         RoutineError::NothingToRetry => "NOTHING_TO_RETRY",
+        RoutineError::FailuresChanged => "FAILURES_CHANGED",
         RoutineError::Invalid(_) => "INVALID_ROUTINE",
         RoutineError::Db(_) => "UNAVAILABLE",
     }
@@ -116,6 +118,10 @@ struct OwnerPatch {
     /// Forget the routine's failed runs.
     #[serde(default)]
     dismiss_failures: bool,
+    /// The routine's `updated_at` when the owner saw the failures; a
+    /// failure recorded since refuses the dismissal.
+    #[serde(default)]
+    failures_seen_at: Option<DateTime<Utc>>,
     quiet: Option<bool>,
 }
 
@@ -139,7 +145,11 @@ async fn owner_update(
         enabled: body.enabled,
         model,
         quiet: body.quiet,
-        dismiss_failures: body.dismiss_failures,
+        dismiss_failures: match (body.dismiss_failures, body.failures_seen_at) {
+            (false, _) => Dismiss::Keep,
+            (true, None) => Dismiss::Any,
+            (true, Some(seen)) => Dismiss::Seen(seen),
+        },
         ..Patch::default()
     };
     let routine = routines::update(
@@ -827,7 +837,7 @@ fn parse_patch(args: &UpdateArgs) -> Result<Patch, RoutineError> {
         enabled: args.enabled,
         model: None,
         quiet: args.quiet,
-        dismiss_failures: false,
+        dismiss_failures: Dismiss::Keep,
     })
 }
 
