@@ -118,15 +118,25 @@ impl Drop for Scope {
 }
 
 /// The tail of a process's stderr, collected in the background, with the
-/// launch's tool grant hidden. Updated at each complete line.
+/// launch's tool grant and gateway key hidden. Updated at each complete
+/// line.
+/// Launch variables whose values never appear in a published stderr tail.
+const SECRET_ENV: &[&str] = &[
+    GRANT_ENV,
+    crate::providers::access::KEY_ENV,
+    "ANTHROPIC_AUTH_TOKEN",
+    "XAI_API_KEY",
+];
+
 pub struct Stderr(watch::Receiver<String>);
 
 impl Stderr {
     pub fn collect(stderr: ChildStderr, env: &[(String, String)]) -> Self {
-        let grant = env
+        let secrets: Vec<Vec<u8>> = env
             .iter()
-            .find(|(key, value)| key == GRANT_ENV && !value.is_empty())
-            .map(|(_, value)| value.clone().into_bytes());
+            .filter(|(key, value)| SECRET_ENV.contains(&key.as_str()) && !value.is_empty())
+            .map(|(_, value)| value.clone().into_bytes())
+            .collect();
         let (published, tail) = watch::channel(String::new());
         tokio::spawn(async move {
             let mut stderr = stderr;
@@ -138,8 +148,8 @@ impl Stderr {
                 }
                 tail.extend_from_slice(&buf[..n]);
                 // Hidden before trimming, so a cut never splits a grant.
-                if let Some(grant) = &grant {
-                    hide(&mut tail, grant);
+                for secret in &secrets {
+                    hide(&mut tail, secret);
                 }
                 if tail.len() > STDERR_TAIL * 2 {
                     tail.drain(..tail.len() - STDERR_TAIL);

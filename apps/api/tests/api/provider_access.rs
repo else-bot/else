@@ -42,7 +42,8 @@ impl Source for Env {
     }
 }
 
-/// A gateway that lists Claude and GPT models for `good-key`, only GPT
+/// A gateway that lists Claude and GPT models for `good-key` (one Claude
+/// model only it knows), only GPT
 /// models for `gpt-only`, and refuses any other key.
 async fn gateway() -> String {
     async fn models(headers: HeaderMap) -> (StatusCode, axum::Json<Value>) {
@@ -51,7 +52,12 @@ async fn gateway() -> String {
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.strip_prefix("Bearer "));
         let ids: &[&str] = match key {
-            Some("good-key") => &["gpt-6-sol", "claude-haiku-5-5", "claude-opus-5-5"],
+            Some("good-key") => &[
+                "gpt-6-sol",
+                "claude-haiku-5-5",
+                "claude-opus-5-5",
+                "claude-gateway-9-9",
+            ],
             Some("gpt-only") => &["gpt-6-sol"],
             _ => return (StatusCode::UNAUTHORIZED, axum::Json(json!({}))),
         };
@@ -378,15 +384,71 @@ async fn a_connection_test_says_what_is_wrong_and_runs_the_cli_through_the_gatew
         "a private directory without the host login: {launched:?}"
     );
     assert!(launched.contains(&format!("ANTHROPIC_BASE_URL={}", f.gateway)));
-    for arg in [
-        "ARG=--strict-mcp-config",
-        "ARG=--setting-sources",
-        "ARG=--tools",
-    ] {
-        assert!(launched.iter().any(|l| l == arg), "{arg}: {launched:?}");
+    assert!(launched.iter().any(|l| l == "ARG=--strict-mcp-config"));
+    for arg in ["ARG=--setting-sources", "ARG=--tools"] {
+        let at = launched.iter().position(|l| l == arg);
+        let value = at.and_then(|at| launched.get(at + 1));
+        assert_eq!(
+            value.map(String::as_str),
+            Some("ARG="),
+            "{arg} is empty: {launched:?}"
+        );
     }
     assert!(
         launched.iter().all(|l| !l.contains("good-key")),
         "{launched:?}"
+    );
+}
+
+/// A gateway that refuses its key leaves the provider unavailable with the
+/// gateway's reason, not a login prompt; a working one supplies the models.
+#[tokio::test]
+async fn a_saved_gateway_decides_readiness_and_lists_the_models() {
+    let f = fixture().await;
+    let refused = f
+        .app
+        .owner(
+            "PUT",
+            "/v1/settings/provider-access/claude",
+            Some(json!({ "expected_revision": 0, "mode": "proxy",
+                         "proxy": proxy(&f.gateway, "refused") })),
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::OK, "{}", refused.body);
+    assert_eq!(refused.body["available"], false, "{}", refused.body);
+    let reason = refused.body["unavailable_reason"].as_str().unwrap();
+    assert!(reason.contains("refused the credential"), "{reason}");
+    assert!(!reason.contains("bad-key"), "{reason}");
+
+    let fixed = f
+        .app
+        .owner(
+            "PUT",
+            "/v1/settings/provider-access/claude",
+            Some(json!({ "expected_revision": 1, "mode": "proxy",
+                         "proxy": proxy(&f.gateway, "proxy") })),
+        )
+        .await;
+    assert_eq!(fixed.body["available"], true, "{}", fixed.body);
+    let shown = common::until(
+        "the gateway's model list",
+        common::poll(|| async {
+            let list = f
+                .app
+                .owner("GET", "/v1/settings/provider-access", None)
+                .await;
+            let shown = card(&list.body, "claude")["shown_models"].clone();
+            shown
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m == "claude-gateway-9-9")
+                .then_some(shown)
+        }),
+    )
+    .await;
+    assert!(
+        !shown.as_array().unwrap().iter().any(|m| m == "gpt-6-sol"),
+        "only Claude's family by default: {shown}"
     );
 }

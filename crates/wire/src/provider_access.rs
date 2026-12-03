@@ -88,6 +88,9 @@ pub struct Save {
 pub struct Test {
     pub base_url: String,
     pub credential: Credential,
+    /// The model to try; the provider's own newest one when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 /// How a connection test ended.

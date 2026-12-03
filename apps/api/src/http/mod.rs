@@ -386,6 +386,15 @@ pub(super) async fn recheck_provider(
 ) -> ProviderInfo {
     let recheck = provider.reprobe();
     let _ = tokio::time::timeout(crate::providers::RECHECK_WAIT, recheck).await;
+    refresh_if_available(state, provider).await
+}
+
+/// Start listing `provider`'s models if it can run, and return it as
+/// capabilities list it.
+pub(super) async fn refresh_if_available(
+    state: &AppState,
+    provider: &Arc<dyn crate::app::providers::Provider>,
+) -> ProviderInfo {
     if provider.availability() == Availability::Available {
         let (provider, cache) = (provider.clone(), state.model_cache.clone());
         tokio::spawn(async move {

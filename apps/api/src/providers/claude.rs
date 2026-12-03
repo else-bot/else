@@ -249,6 +249,57 @@ async fn ready(
     })
 }
 
+/// What Claude Code lists through `ready`'s login, with each model's efforts.
+async fn cli_models(ready: &Ready<Login>) -> Result<Vec<Listed>, String> {
+    let env = ready.login.env();
+    let request = format!("{}\n", protocol::initialize_request(MODELS_REQUEST));
+    let run = Run {
+        env,
+        input: request.into_bytes(),
+        limit: protocol::MODELS_LIMIT,
+        timeout: super::models::ASK_TIMEOUT,
+        ..Run::new(
+            &ready.program.current().await?,
+            &[
+                "-p",
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--setting-sources",
+                "",
+                "--strict-mcp-config",
+                "--tools",
+                "",
+                "--no-session-persistence",
+            ],
+        )
+    };
+    ready
+        .host
+        .ask(&run, |line| protocol::listed_models(line, MODELS_REQUEST))
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|listed| listed)
+        .map_err(|why| format!("Claude Code did not list its models: {why}"))
+}
+
+/// A gateway's models in its order, each described as Claude Code lists
+/// it where it does: the gateway decides what runs, the CLI knows efforts.
+fn gateway_models(served: Vec<String>, described: Vec<Listed>) -> Vec<Listed> {
+    served
+        .into_iter()
+        .map(|id| {
+            described
+                .iter()
+                .find(|listed| listed.id == id)
+                .cloned()
+                .unwrap_or_else(|| Listed::id(id))
+        })
+        .collect()
+}
+
 fn gateway_root(login: &Login) -> Option<String> {
     login.route.gateway().map(|g| g.base.root().to_owned())
 }
@@ -417,38 +468,12 @@ impl Adapter for ClaudeCode {
     }
 
     async fn list_models(&self, ready: &Ready<Login>) -> Result<Vec<Listed>, String> {
-        let env = ready.login.env();
-        let request = format!("{}\n", protocol::initialize_request(MODELS_REQUEST));
-        let run = Run {
-            env,
-            input: request.into_bytes(),
-            limit: protocol::MODELS_LIMIT,
-            timeout: super::models::ASK_TIMEOUT,
-            ..Run::new(
-                &ready.program.current().await?,
-                &[
-                    "-p",
-                    "--input-format",
-                    "stream-json",
-                    "--output-format",
-                    "stream-json",
-                    "--verbose",
-                    "--setting-sources",
-                    "",
-                    "--strict-mcp-config",
-                    "--tools",
-                    "",
-                    "--no-session-persistence",
-                ],
-            )
+        let Some(gateway) = ready.login.route.gateway() else {
+            return cli_models(ready).await;
         };
-        ready
-            .host
-            .ask(&run, |line| protocol::listed_models(line, MODELS_REQUEST))
-            .await
-            .map_err(|e| e.to_string())
-            .and_then(|listed| listed)
-            .map_err(|why| format!("Claude Code did not list its models: {why}"))
+        let (served, described) = tokio::join!(gateway.models(), cli_models(ready));
+        let served = served.map_err(|e| e.message().to_owned())?;
+        Ok(gateway_models(served, described.unwrap_or_default()))
     }
 
     async fn try_gateway(&self, ready: &Ready<Login>, model: &str) -> Result<(), String> {

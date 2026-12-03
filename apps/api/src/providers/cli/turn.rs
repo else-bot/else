@@ -293,6 +293,9 @@ struct Readiness<L> {
     /// Probes started. A caller shares only a probe that started after it
     /// arrived, since an earlier one may have read a login from before.
     started: AtomicU64,
+    /// Route changes. A probe that a change overtook never publishes: it
+    /// may have read the route from before.
+    reroutes: AtomicU64,
 }
 
 impl<L: Send + Sync + 'static> Readiness<L> {
@@ -304,12 +307,43 @@ impl<L: Send + Sync + 'static> Readiness<L> {
             return;
         }
         self.started.fetch_add(1, Ordering::Release);
+        let reroutes = self.reroutes.load(Ordering::Acquire);
         let ready = match access::route(self.access.as_ref(), self.provider).await {
-            Ok(route) => probe(route).await,
+            Ok(route) => match served(&route).await {
+                Ok(()) => probe(route).await,
+                Err(why) => Err(why),
+            },
             Err(why) => Err(why),
         };
-        self.ready
-            .send_modify(|current| *current = ready.map(Arc::new));
+        self.ready.send_if_modified(|current| {
+            let current_route = self.reroutes.load(Ordering::Acquire) == reroutes;
+            if current_route {
+                *current = ready.map(Arc::new);
+            }
+            current_route
+        });
+    }
+
+    /// Stop starting turns on the old route at once, then probe the new
+    /// one. Call after the new route is stored.
+    async fn reroute(self: Arc<Self>, label: &str) {
+        self.reroutes.fetch_add(1, Ordering::AcqRel);
+        let changed = format!("{label}'s provider settings changed; checking them now.");
+        self.ready.send_modify(|current| *current = Err(changed));
+        self.reprobe().await;
+    }
+}
+
+/// Whether the gateway `route` names answers with the key it holds; a
+/// direct route has nothing to check here.
+async fn served(route: &Route) -> Result<(), String> {
+    match route.gateway() {
+        Some(gateway) => gateway
+            .models()
+            .await
+            .map(drop)
+            .map_err(|e| format!("{} Check it in Settings → Providers.", e.message())),
+        None => Ok(()),
     }
 }
 
@@ -333,6 +367,7 @@ impl<A: Adapter> Cli<A> {
                 provider: A::DEFINITION.id,
                 probing: tokio::sync::Mutex::new(()),
                 started: AtomicU64::new(0),
+                reroutes: AtomicU64::new(0),
             }),
             tool_url: None,
         }
@@ -622,6 +657,15 @@ impl<A: Transport> Provider for Cli<A> {
 
     async fn reprobe(&self) -> Availability {
         let probe = tokio::spawn(self.readiness.clone().reprobe());
+        if let Err(err) = probe.await {
+            tracing::warn!(provider = A::DEFINITION.id, %err, "the readiness probe failed");
+        }
+        self.availability()
+    }
+
+    async fn reroute(&self) -> Availability {
+        let readiness = self.readiness.clone();
+        let probe = tokio::spawn(async move { readiness.reroute(A::DEFINITION.label).await });
         if let Err(err) = probe.await {
             tracing::warn!(provider = A::DEFINITION.id, %err, "the readiness probe failed");
         }

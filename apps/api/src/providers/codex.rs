@@ -318,13 +318,18 @@ impl Adapter for CodexServer {
         };
         // Behind a gateway, list through a private home configured for it,
         // whose catalog Codex refreshes from the gateway.
-        if let Some(gateway) = ready.login.gateway() {
-            let home = ready.host.gateway_dir(ID).map_err(|e| e.to_string())?;
-            let config = codex_home::config_toml(None, false, Some(gateway));
-            super::cli::files::replace_private(&home, "config.toml", config.as_bytes())
-                .map_err(|e| e.to_string())?;
-            run.env = codex_home::env(&home, &ready.login);
-        }
+        // Held until the listing ends; dropping it removes the run's home.
+        let _home = match ready.login.gateway() {
+            Some(gateway) => {
+                let home = ready.host.gateway_run(ID).map_err(|e| e.to_string())?;
+                let config = codex_home::config_toml(None, false, Some(gateway));
+                super::cli::files::replace_private(home.path(), "config.toml", config.as_bytes())
+                    .map_err(|e| e.to_string())?;
+                run.env = codex_home::env(home.path(), &ready.login);
+                Some(home)
+            }
+            None => None,
+        };
         let exported = ready
             .host
             .run(&run)
@@ -338,12 +343,12 @@ impl Adapter for CodexServer {
             .login
             .gateway()
             .ok_or("Codex was not probed for a gateway")?;
-        let home = ready.host.gateway_dir(ID).map_err(|e| e.to_string())?;
+        let home = ready.host.gateway_run(ID).map_err(|e| e.to_string())?;
         let config = codex_home::config_toml(None, false, Some(gateway));
-        super::cli::files::replace_private(&home, "config.toml", config.as_bytes())
+        super::cli::files::replace_private(home.path(), "config.toml", config.as_bytes())
             .map_err(|e| e.to_string())?;
         let run = Run {
-            env: codex_home::env(&home, &ready.login),
+            env: codex_home::env(home.path(), &ready.login),
             timeout: super::access::TRY_TIMEOUT,
             ..Run::new(
                 &ready.program.current().await?,

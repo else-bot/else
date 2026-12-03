@@ -99,8 +99,8 @@ type Row = (
     String,
 );
 
-const SELECT: &str = "SELECT provider, mode, revision, base_url, credential_entry, \
-                      credential_variable, added_models, removed_models FROM provider_access";
+const COLUMNS: &str = "provider, mode, revision, base_url, credential_entry, \
+                       credential_variable, added_models, removed_models";
 
 fn decode(row: Row) -> Result<(String, Stored), sqlx::Error> {
     let (provider, mode, revision, base_url, entry, variable, added, removed) = row;
@@ -131,25 +131,31 @@ fn decode(row: Row) -> Result<(String, Stored), sqlx::Error> {
 
 /// Every stored provider; providers missing here are direct at revision 0.
 pub async fn all(pool: &SqlitePool) -> Result<Vec<(String, Stored)>, sqlx::Error> {
-    let rows: Vec<Row> = sqlx::query_as(SELECT).fetch_all(pool).await?;
+    let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {COLUMNS} FROM provider_access"
+    )))
+    .fetch_all(pool)
+    .await?;
     rows.into_iter().map(decode).collect()
 }
 
 pub async fn get(pool: &SqlitePool, provider: &str) -> Result<Stored, sqlx::Error> {
-    let row: Option<Row> =
-        sqlx::query_as(sqlx::AssertSqlSafe(format!("{SELECT} WHERE provider = ?1")))
-            .bind(provider)
-            .fetch_optional(pool)
-            .await?;
+    let row: Option<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {COLUMNS} FROM provider_access WHERE provider = ?1"
+    )))
+    .bind(provider)
+    .fetch_optional(pool)
+    .await?;
     Ok(match row {
         Some(row) => decode(row)?.1,
         None => Stored::UNSAVED,
     })
 }
 
-/// Replace `provider`'s access at `expected` with `access`, and return what
-/// is stored afterwards. A repeat of a save that already landed returns the
-/// stored result; any other stale revision is a conflict.
+/// Replace `provider`'s access at `expected` with `access`, and return the
+/// row this save wrote. A repeat of a save that already landed returns the
+/// stored result while nothing has replaced it; any other stale revision
+/// is a conflict.
 pub async fn save(
     pool: &SqlitePool,
     provider: &str,
@@ -162,32 +168,34 @@ pub async fn save(
     };
     let added = json(gateway.map(|g| &g.added));
     let removed = json(gateway.map(|g| &g.removed));
-    let written = if expected == 0 {
-        sqlx::query(
-            "INSERT INTO provider_access (provider, mode, revision, base_url, credential_entry, \
-             credential_variable, added_models, removed_models) \
-             VALUES (?1, ?2, 1, ?3, ?4, ?5, ?6, ?7) ON CONFLICT (provider) DO NOTHING",
+    let statement = if expected == 0 {
+        format!(
+            "INSERT INTO provider_access ({COLUMNS}) VALUES (?1, ?2, 1, ?3, ?4, ?5, ?6, ?7) \
+             ON CONFLICT (provider) DO NOTHING RETURNING {COLUMNS}"
         )
     } else {
-        sqlx::query(
+        format!(
             "UPDATE provider_access SET mode = ?2, revision = revision + 1, base_url = ?3, \
              credential_entry = ?4, credential_variable = ?5, added_models = ?6, \
-             removed_models = ?7 WHERE provider = ?1 AND revision = ?8",
+             removed_models = ?7 WHERE provider = ?1 AND revision = ?8 RETURNING {COLUMNS}"
         )
+    };
+    let written: Option<Row> = sqlx::query_as(sqlx::AssertSqlSafe(statement))
+        .bind(provider)
+        .bind(access.mode().as_str())
+        .bind(gateway.map(|g| &g.base_url))
+        .bind(gateway.map(|g| &g.entry))
+        .bind(gateway.map(|g| &g.variable))
+        .bind(added)
+        .bind(removed)
+        .bind(expected)
+        .fetch_optional(pool)
+        .await?;
+    if let Some(row) = written {
+        return Ok(decode(row)?.1);
     }
-    .bind(provider)
-    .bind(access.mode().as_str())
-    .bind(gateway.map(|g| &g.base_url))
-    .bind(gateway.map(|g| &g.entry))
-    .bind(gateway.map(|g| &g.variable))
-    .bind(added)
-    .bind(removed)
-    .bind(expected)
-    .execute(pool)
-    .await?
-    .rows_affected();
     let stored = get(pool, provider).await?;
-    if written == 1 || (stored.revision == expected + 1 && stored.access == *access) {
+    if stored.revision == expected + 1 && stored.access == *access {
         Ok(stored)
     } else {
         Err(SaveError::Conflict { expected })

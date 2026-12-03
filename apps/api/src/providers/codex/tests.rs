@@ -1285,7 +1285,10 @@ async fn debug_models_lists_shown_models_in_priority_order() {
         Some(&["default".to_owned(), "priority".to_owned()][..])
     );
     let codex = Codex::detect(None, None, None).await;
-    codex.models.listed(listed, chrono::Utc::now()).unwrap();
+    codex
+        .models
+        .listed(listed, chrono::Utc::now(), crate::providers::models::DIRECT)
+        .unwrap();
     let sol = codex.catalog().model("gpt-6.1-sol").cloned().unwrap();
     assert_eq!(sol.efforts, ["low"], "ultra is not offered");
     assert_eq!(sol.upgrade.as_deref(), Some("gpt-6.2-sol"));

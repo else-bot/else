@@ -55,11 +55,20 @@ pub enum Shown {
     Only(super::access::ModelList),
 }
 
+/// The route a catalog came from: `direct`, or a gateway's account. A
+/// listing from one route is never shown on another.
+pub const DIRECT: &str = "direct";
+
 /// What the CLI listed last, before [`Shown`] narrows it.
 struct Source {
     listed: Vec<Listed>,
     listed_at: Option<DateTime<Utc>>,
     shown: Shown,
+    /// The route `listed` came from.
+    route: String,
+    /// The access revision `shown` and `route` were set from; an older
+    /// save that lands late never replaces them.
+    revision: i64,
 }
 
 /// One provider's current catalog, written by model refreshes.
@@ -72,11 +81,7 @@ pub struct Models {
 impl Models {
     /// The bundled list, until the CLI lists its own.
     pub fn new(definition: &'static Definition) -> Self {
-        let bundled: Vec<Listed> = definition
-            .fallback
-            .iter()
-            .map(|id| Listed::id(*id))
-            .collect();
+        let bundled = bundled(definition);
         Self {
             definition,
             catalog: watch::Sender::new(Arc::new(Catalog {
@@ -88,6 +93,8 @@ impl Models {
                 listed: bundled,
                 listed_at: None,
                 shown: Shown::All,
+                route: DIRECT.to_owned(),
+                revision: 0,
             }),
         }
     }
@@ -113,18 +120,44 @@ impl Models {
             .collect()
     }
 
-    /// Narrow the catalog to `shown` from now on, starting with the last
-    /// listing. A list that leaves nothing runnable shows nothing: a
-    /// hidden model is never offered or run.
-    pub fn set_shown(&self, shown: Shown) {
+    /// The route the shown listing must come from.
+    pub fn route(&self) -> String {
+        let source = self
+            .source
+            .lock()
+            .expect("the model source is never poisoned");
+        source.route.clone()
+    }
+
+    /// Show `shown` of listings from `route` from now on, as access
+    /// `revision` stores them; an older revision changes nothing. A new
+    /// route starts again from the bundled list until it lists. A list
+    /// that leaves nothing runnable shows nothing: a hidden model is
+    /// never offered or run.
+    pub fn reroute(&self, revision: i64, route: &str, shown: Shown) {
         let mut source = self
             .source
             .lock()
             .expect("the model source is never poisoned");
+        if revision < source.revision {
+            return;
+        }
+        source.revision = revision;
         source.shown = shown;
+        let moved = source.route != route;
+        if moved {
+            source.route = route.to_owned();
+            source.listed = bundled(self.definition);
+            source.listed_at = None;
+        }
         let models = narrowed(self.definition, &source);
         self.catalog.send_modify(|catalog| {
-            Arc::make_mut(catalog).models = models;
+            let catalog = Arc::make_mut(catalog);
+            catalog.models = models;
+            if moved {
+                catalog.listed_at = None;
+                catalog.refresh_error = None;
+            }
         });
     }
 
@@ -132,23 +165,33 @@ impl Models {
         self.catalog.borrow().clone()
     }
 
-    /// Adopt what the CLI listed at `at`, unless a later list is shown. A
-    /// list with no model this adapter can apply counts as a failed ask.
-    pub fn listed(&self, listed: Vec<Listed>, at: DateTime<Utc>) -> Result<(), String> {
+    /// Adopt what the CLI listed at `at` through `route`, unless a later
+    /// list is shown or the provider has moved to another route since. A
+    /// list with no model this adapter can apply counts as a failed ask;
+    /// a model list that hides every listed model shows nothing.
+    pub fn listed(
+        &self,
+        listed: Vec<Listed>,
+        at: DateTime<Utc>,
+        route: &str,
+    ) -> Result<(), String> {
         let mut source = self
             .source
             .lock()
             .expect("the model source is never poisoned");
-        if source.listed_at.is_some_and(|shown| shown > at) {
+        if source.route != route || source.listed_at.is_some_and(|shown| shown > at) {
             return Ok(());
         }
         let candidate = Source {
             listed,
             listed_at: Some(at),
             shown: source.shown.clone(),
+            route: source.route.clone(),
+            revision: source.revision,
         };
         let models = narrowed(self.definition, &candidate);
-        if models.is_empty() {
+        let hidden = matches!(candidate.shown, Shown::Only(_)) && !candidate.listed.is_empty();
+        if models.is_empty() && !hidden {
             drop(source);
             let error = format!("{} listed no model else.bot can run", self.definition.label);
             self.failed(error.clone());
@@ -218,6 +261,14 @@ impl Models {
         }
         Ok(())
     }
+}
+
+fn bundled(definition: &Definition) -> Vec<Listed> {
+    definition
+        .fallback
+        .iter()
+        .map(|id| Listed::id(*id))
+        .collect()
 }
 
 fn narrowed(definition: &Definition, source: &Source) -> Vec<ModelInfo> {
@@ -397,6 +448,13 @@ struct Saved {
 struct Cached {
     listed_at: DateTime<Utc>,
     models: Vec<Listed>,
+    /// Lists cached before gateways existed came from the direct login.
+    #[serde(default = "direct")]
+    route: String,
+}
+
+fn direct() -> String {
+    DIRECT.to_owned()
 }
 
 fn read_cache(path: &Path) -> Saved {
@@ -458,7 +516,7 @@ pub fn restore(registry: &Registry, cache: &Path) {
         else {
             continue;
         };
-        if let Err(error) = models.listed(entry.models.clone(), entry.listed_at) {
+        if let Err(error) = models.listed(entry.models.clone(), entry.listed_at, &entry.route) {
             tracing::warn!(provider = provider.id(), %error, "ignored the cached model list");
         }
     }
@@ -474,6 +532,7 @@ pub async fn refresh(providers: &[Arc<dyn Provider>], cache: &Cache) {
             let shown_error = provider
                 .models()
                 .and_then(|m| m.current().refresh_error.clone());
+            let route = provider.models().map(Models::route).unwrap_or_default();
             let listed = tokio::time::timeout(ASK_TIMEOUT, provider.list_models())
                 .await
                 .unwrap_or_else(|_| {
@@ -483,16 +542,16 @@ pub async fn refresh(providers: &[Arc<dyn Provider>], cache: &Cache) {
                         ASK_TIMEOUT.as_secs()
                     ))
                 });
-            (provider, shown_error, listed, Utc::now())
+            (provider, shown_error, route, listed, Utc::now())
         });
     let answers = futures_util::future::join_all(asks).await;
     let mut saved = Vec::new();
-    for (provider, shown_error, listed, now) in answers {
+    for (provider, shown_error, route, listed, now) in answers {
         let Some(models) = provider.models() else {
             continue;
         };
         let adopted = listed.and_then(|listed| {
-            models.listed(listed.clone(), now)?;
+            models.listed(listed.clone(), now, &route)?;
             Ok(listed)
         });
         match adopted {
@@ -501,6 +560,7 @@ pub async fn refresh(providers: &[Arc<dyn Provider>], cache: &Cache) {
                 Cached {
                     listed_at: now,
                     models: listed,
+                    route,
                 },
             )),
             Err(error) => {
@@ -543,23 +603,46 @@ mod tests {
     }
 
     #[test]
-    fn a_proxied_catalog_offers_and_runs_only_its_model_list() {
+    fn a_proxied_catalog_offers_and_runs_only_its_model_list_from_its_gateway() {
+        use super::super::access::{ModelList, openai};
+        const GATEWAY: &str = "proxy:http://gateway.test";
         let models = Models::new(&crate::providers::codex::DEFINITION);
-        let listed = ["gpt-6.2-sol", "claude-opus-5-5", "gpt-6-luna", "grok-4.7"]
-            .into_iter()
-            .map(Listed::id)
-            .collect();
-        models.listed(listed, Utc::now()).unwrap();
+        let listing = || -> Vec<Listed> {
+            ["gpt-6.2-sol", "claude-opus-5-5", "gpt-6-luna", "grok-4.7"]
+                .into_iter()
+                .map(Listed::id)
+                .collect()
+        };
+        models.listed(listing(), Utc::now(), DIRECT).unwrap();
         assert_eq!(
             models.current().models.len(),
             4,
             "a direct login shows its listing"
         );
-        models.set_shown(Shown::Only(super::super::access::ModelList {
-            family: super::super::access::openai,
-            added: Vec::new(),
-            removed: vec!["gpt-6-luna".into()],
-        }));
+
+        models.reroute(
+            1,
+            GATEWAY,
+            Shown::Only(ModelList {
+                family: openai,
+                added: Vec::new(),
+                removed: vec!["gpt-6-luna".into()],
+            }),
+        );
+        let catalog = models.current();
+        assert_eq!(catalog.listed_at, None, "the gateway has not listed yet");
+        assert!(
+            !catalog.ids().contains(&"claude-opus-5-5"),
+            "{:?}",
+            catalog.ids()
+        );
+        models.listed(listing(), Utc::now(), DIRECT).unwrap();
+        assert_eq!(
+            models.current().listed_at,
+            None,
+            "a listing from the login it left is dropped"
+        );
+        models.listed(listing(), Utc::now(), GATEWAY).unwrap();
         assert_eq!(ids(&models.current().models), ["gpt-6.2-sol"]);
         let profile = |model: &str| Profile {
             model: model.into(),
@@ -574,18 +657,43 @@ mod tests {
         );
         assert!(models.validate(&profile("gpt-6-luna")).is_err());
 
-        models.set_shown(Shown::Only(super::super::access::ModelList {
-            family: super::super::access::openai,
-            added: vec!["claude-opus-5-5".into()],
-            removed: Vec::new(),
-        }));
+        models.reroute(
+            3,
+            GATEWAY,
+            Shown::Only(ModelList {
+                family: openai,
+                added: vec!["claude-opus-5-5".into()],
+                removed: Vec::new(),
+            }),
+        );
         assert_eq!(
             ids(&models.current().models),
             ["gpt-6.2-sol", "claude-opus-5-5", "gpt-6-luna"]
         );
         assert_eq!(models.validate(&profile("claude-opus-5-5")), Ok(()));
-        models.set_shown(Shown::All);
-        assert_eq!(models.current().models.len(), 4);
+        models.reroute(2, DIRECT, Shown::All);
+        assert_eq!(
+            ids(&models.current().models),
+            ["gpt-6.2-sol", "claude-opus-5-5", "gpt-6-luna"],
+            "an older save that lands late changes nothing"
+        );
+
+        models.reroute(
+            4,
+            GATEWAY,
+            Shown::Only(ModelList {
+                family: openai,
+                added: Vec::new(),
+                removed: vec!["gpt-6.2-sol".into(), "gpt-6-luna".into()],
+            }),
+        );
+        assert!(
+            models.current().models.is_empty(),
+            "every listed model is hidden"
+        );
+        models.listed(listing(), Utc::now(), GATEWAY).unwrap();
+        assert!(models.current().models.is_empty());
+        assert_eq!(models.current().refresh_error, None);
     }
 
     #[test]
@@ -731,6 +839,7 @@ mod tests {
                     effort("claude-sonnet-5-5", &["low", "xhigh", "max"]),
                 ],
                 Utc::now(),
+                DIRECT,
             )
             .unwrap();
         let json = serde_json::to_value(models.current().as_ref()).unwrap();
@@ -760,6 +869,7 @@ mod tests {
                     tiers: None,
                 }],
                 at,
+                DIRECT,
             )
             .unwrap();
         assert!(
@@ -779,7 +889,7 @@ mod tests {
         assert_eq!(catalog.listed_at, Some(at));
         assert_eq!(catalog.refresh_error.as_deref(), Some("offline"));
         assert_eq!(models.validate(&low), Ok(()));
-        assert!(models.listed(vec![Listed::id("opus")], at).is_err());
+        assert!(models.listed(vec![Listed::id("opus")], at, DIRECT).is_err());
         assert_eq!(models.current().ids(), ["claude-fable-5-9"]);
     }
 

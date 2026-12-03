@@ -137,6 +137,70 @@ impl Gateway {
     pub fn env(&self) -> (String, String) {
         (KEY_ENV.to_owned(), self.key.as_str().to_owned())
     }
+
+    /// The gateway's model IDs, or why it cannot serve: nothing answered,
+    /// it refused the key, or it does not speak the OpenAI model list.
+    pub async fn models(&self) -> Result<Vec<String>, Unserved> {
+        let root = self.base.root();
+        let no_list = || {
+            Unserved::Unsupported(format!(
+                "{root} did not answer /v1/models with a model list."
+            ))
+        };
+        let client = reqwest::Client::builder()
+            .timeout(LIST_TIMEOUT)
+            .build()
+            .map_err(|e| Unserved::Unsupported(e.to_string()))?;
+        let response = client
+            .get(format!("{}/models", self.base.v1()))
+            .bearer_auth(self.key.as_str())
+            .send()
+            .await
+            .map_err(|e| {
+                Unserved::Unreachable(format!("Nothing answered at {root}: {}", e.without_url()))
+            })?;
+        let status = response.status().as_u16();
+        if matches!(status, 401 | 403) {
+            return Err(Unserved::Rejected(format!(
+                "The gateway at {root} refused the credential (HTTP {status})."
+            )));
+        }
+        if !response.status().is_success() {
+            return Err(Unserved::Unsupported(format!(
+                "{root} answered HTTP {status} for /v1/models; it does not look like a \
+                 CLIProxyAPI gateway."
+            )));
+        }
+        let body: serde_json::Value = response.json().await.map_err(|_| no_list())?;
+        body["data"]
+            .as_array()
+            .map(|models| {
+                models
+                    .iter()
+                    .filter_map(|m| m["id"].as_str().map(str::to_owned))
+                    .collect()
+            })
+            .ok_or_else(no_list)
+    }
+}
+
+/// How long a gateway may take to list its models.
+const LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Why a gateway cannot serve a provider.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unserved {
+    Unreachable(String),
+    Rejected(String),
+    Unsupported(String),
+}
+
+impl Unserved {
+    pub fn message(&self) -> &str {
+        match self {
+            Self::Unreachable(m) | Self::Rejected(m) | Self::Unsupported(m) => m,
+        }
+    }
 }
 
 impl std::fmt::Debug for Gateway {
@@ -251,20 +315,33 @@ impl Source {
             }
         };
         for (provider, stored) in stored {
-            narrow(registry, &provider, &stored.access);
+            narrow(registry, &provider, &stored);
         }
     }
 }
 
-/// Narrow `provider`'s catalog to `access`.
-pub fn narrow(registry: &super::Registry, provider: &str, access: &Access) {
+/// The route tag of `access`, as [`Gateway::account`] names a gateway.
+pub fn route_tag(access: &Access) -> String {
+    match access {
+        Access::Direct { .. } => super::models::DIRECT.to_owned(),
+        Access::Proxy(gateway) => format!("proxy:{}", gateway.base_url),
+    }
+}
+
+/// Narrow `provider`'s catalog to `stored`, unless a later revision is
+/// already shown.
+pub fn narrow(registry: &super::Registry, provider: &str, stored: &provider_access::Stored) {
     let (Some(definition), Some(models)) = (
         super::definitions::find(provider),
         registry.get(provider).and_then(|p| p.models()),
     ) else {
         return;
     };
-    models.set_shown(shown(definition, access));
+    models.reroute(
+        stored.revision,
+        &route_tag(&stored.access),
+        shown(definition, &stored.access),
+    );
 }
 
 #[cfg(test)]

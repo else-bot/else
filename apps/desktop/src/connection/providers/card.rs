@@ -102,6 +102,7 @@ impl Form {
         Some(Test {
             base_url,
             credential: self.credential.read(cx).selected_value()?.clone(),
+            model: None,
         })
     }
 
@@ -128,6 +129,7 @@ impl Form {
                 let Test {
                     base_url,
                     credential,
+                    ..
                 } = self.test_request(cx)?;
                 Some(Proxy {
                     base_url,

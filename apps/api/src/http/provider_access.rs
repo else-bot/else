@@ -19,14 +19,12 @@ use super::{AppState, Routes};
 use crate::app::providers::{Availability, Provider};
 use crate::db::provider_access::{self, Access, Gateway, SaveError, Stored};
 use crate::db::task_secrets;
-use crate::providers::access::{self, BaseUrl, ModelList, Source};
+use crate::providers::access::{self, BaseUrl, ModelList, Source, Unserved};
 use crate::providers::definitions::{self, Definition};
 
 /// The most models one list may add or remove.
 const MAX_MODELS: usize = 200;
 const MAX_MODEL_CHARS: usize = 200;
-/// How long the gateway may take to list its models.
-const LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 pub fn routes() -> Routes {
     Routes {
@@ -225,8 +223,9 @@ async fn save(
                 "These provider settings changed elsewhere. Reload them and try again.",
             ),
         })?;
-    access::narrow(&state.registry, &provider_id, &saved.access);
-    super::recheck_provider(&state, &provider).await;
+    access::narrow(&state.registry, &provider_id, &saved);
+    let _ = tokio::time::timeout(crate::providers::RECHECK_WAIT, provider.reroute()).await;
+    super::refresh_if_available(&state, &provider).await;
     tracing::info!(provider = %provider_id, revision = saved.revision, "provider access saved");
     Ok(Json(view(definition, provider.as_ref(), &saved)))
 }
@@ -249,16 +248,39 @@ async fn test(
         .key(&body.credential.entry, &body.credential.variable)
         .await
         .map_err(invalid)?;
-    let tested = match listed(&base, &key).await {
-        Err(tested) => tested,
+    let gateway = access::Gateway {
+        base: base.clone(),
+        key: key.clone(),
+    };
+    let tested = match gateway.models().await {
+        Err(unserved) => Tested {
+            outcome: match unserved {
+                Unserved::Unreachable(_) => Outcome::Unreachable,
+                Unserved::Rejected(_) => Outcome::Rejected,
+                Unserved::Unsupported(_) => Outcome::Unsupported,
+            },
+            message: unserved.message().to_owned(),
+        },
         Ok(ids) => {
+            let saved = provider_access::get(&state.db, &provider_id).await?;
+            let added = saved
+                .access
+                .gateway()
+                .map(|g| g.added.clone())
+                .unwrap_or_default();
             let family: Vec<&String> = ids.iter().filter(|id| (support.family)(id)).collect();
-            let model = definition
-                .fallback
-                .iter()
-                .find(|preferred| family.iter().any(|id| id == *preferred))
-                .map(|id| (*id).to_owned())
-                .or_else(|| family.first().map(|id| (*id).clone()));
+            // The operator's model first, which may be another family's;
+            // else the provider's own, newest bundled one first.
+            let model = match &body.model {
+                Some(model) => Some(model.trim().to_owned()).filter(|m| !m.is_empty()),
+                None => definition
+                    .fallback
+                    .iter()
+                    .find(|preferred| family.iter().any(|id| id == *preferred))
+                    .map(|id| (*id).to_owned())
+                    .or_else(|| family.first().map(|id| (*id).clone()))
+                    .or_else(|| added.into_iter().find(|id| ids.contains(id))),
+            };
             match model {
                 None => Tested {
                     outcome: Outcome::Unsupported,
@@ -267,83 +289,17 @@ async fn test(
                         definition.label, support.family_hint
                     ),
                 },
-                Some(model) => {
-                    let gateway = access::Gateway {
-                        base: base.clone(),
-                        key: key.clone(),
-                    };
-                    tried(
-                        definition,
-                        &base,
-                        &model,
-                        &key,
-                        provider.try_gateway(gateway, &model).await,
-                    )
-                }
+                Some(model) => tried(
+                    definition,
+                    &base,
+                    &model,
+                    &key,
+                    provider.try_gateway(gateway, &model).await,
+                ),
             }
         }
     };
     Ok(Json(tested))
-}
-
-/// The gateway's model IDs, or why it cannot be one: nothing answered, it
-/// refused the key, or it does not speak the OpenAI model list.
-async fn listed(base: &BaseUrl, key: &str) -> Result<Vec<String>, Tested> {
-    let unsupported = |message: String| Tested {
-        outcome: Outcome::Unsupported,
-        message,
-    };
-    let client = reqwest::Client::builder()
-        .timeout(LIST_TIMEOUT)
-        .build()
-        .map_err(|e| unsupported(e.to_string()))?;
-    let response = client
-        .get(format!("{}/models", base.v1()))
-        .bearer_auth(key)
-        .send()
-        .await
-        .map_err(|e| Tested {
-            outcome: Outcome::Unreachable,
-            message: format!("Nothing answered at {}: {}", base.root(), e.without_url()),
-        })?;
-    let status = response.status();
-    if matches!(status.as_u16(), 401 | 403) {
-        return Err(Tested {
-            outcome: Outcome::Rejected,
-            message: format!(
-                "The gateway at {} refused the credential (HTTP {}).",
-                base.root(),
-                status.as_u16()
-            ),
-        });
-    }
-    if !status.is_success() {
-        return Err(unsupported(format!(
-            "{} answered HTTP {} for /v1/models; it does not look like a CLIProxyAPI gateway.",
-            base.root(),
-            status.as_u16()
-        )));
-    }
-    let body: serde_json::Value = response.json().await.map_err(|_| {
-        unsupported(format!(
-            "{} did not answer /v1/models with a model list.",
-            base.root()
-        ))
-    })?;
-    body["data"]
-        .as_array()
-        .map(|models| {
-            models
-                .iter()
-                .filter_map(|m| m["id"].as_str().map(str::to_owned))
-                .collect()
-        })
-        .ok_or_else(|| {
-            unsupported(format!(
-                "{} did not answer /v1/models with a model list.",
-                base.root()
-            ))
-        })
 }
 
 /// How the CLI's request through the gateway ended. Its error text is the

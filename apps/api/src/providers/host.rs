@@ -438,6 +438,17 @@ impl Host {
         Ok(dir)
     }
 
+    /// A private home for one gateway run (a model listing or a connection
+    /// test), removed when dropped. Each run gets its own, so a run never
+    /// reads another's gateway configuration with its own key.
+    pub fn gateway_run(&self, provider: &str) -> Result<tempfile::TempDir, HostError> {
+        let parent = self.gateway_dir(&format!("{provider}-runs"))?;
+        tempfile::Builder::new()
+            .prefix("run-")
+            .tempdir_in(&parent)
+            .map_err(|e| HostError::Io(parent.display().to_string(), e))
+    }
+
     /// Removes the marker files of a swept turn, or of every turn: no
     /// process of theirs is left to hold them.
     fn forget_markers(&self, turn_id: Option<Uuid>) {

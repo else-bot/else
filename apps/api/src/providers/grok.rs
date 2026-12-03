@@ -210,12 +210,12 @@ impl Adapter for GrokCli {
             .login
             .gateway()
             .ok_or("Grok CLI was not probed for a gateway")?;
-        let home = ready.host.gateway_dir(ID).map_err(|e| e.to_string())?;
+        let home = ready.host.gateway_run(ID).map_err(|e| e.to_string())?;
         let config = grok_home::trial_config(gateway, model).map_err(|e| e.to_string())?;
-        super::cli::files::replace_private(&home, "config.toml", config.as_bytes())
+        super::cli::files::replace_private(home.path(), "config.toml", config.as_bytes())
             .map_err(|e| e.to_string())?;
         let run = Run {
-            env: ready.login.env(&home),
+            env: ready.login.env(home.path()),
             timeout: super::access::TRY_TIMEOUT,
             ..Run::new(
                 &ready.program.current().await?,
@@ -245,13 +245,18 @@ impl Adapter for GrokCli {
             timeout: super::models::ASK_TIMEOUT,
             ..Run::new(&ready.program.current().await?, &["models"])
         };
-        if let Some(gateway) = ready.login.gateway() {
-            let home = ready.host.gateway_dir(ID).map_err(|e| e.to_string())?;
-            let config = grok_home::listing_config(gateway).map_err(|e| e.to_string())?;
-            super::cli::files::replace_private(&home, "config.toml", config.as_bytes())
-                .map_err(|e| e.to_string())?;
-            run.env = grok_home::listing_env(&home, gateway);
-        }
+        // Held until the listing ends; dropping it removes the run's home.
+        let _home = match ready.login.gateway() {
+            Some(gateway) => {
+                let home = ready.host.gateway_run(ID).map_err(|e| e.to_string())?;
+                let config = grok_home::listing_config(gateway).map_err(|e| e.to_string())?;
+                super::cli::files::replace_private(home.path(), "config.toml", config.as_bytes())
+                    .map_err(|e| e.to_string())?;
+                run.env = grok_home::listing_env(home.path(), gateway);
+                Some(home)
+            }
+            None => None,
+        };
         let printed = ready
             .host
             .run(&run)

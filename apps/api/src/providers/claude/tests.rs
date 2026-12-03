@@ -1259,7 +1259,9 @@ fn initialize_lists_models_by_their_exact_ids() {
         "no effort, so not runnable"
     );
     let models = Models::new(&DEFINITION);
-    models.listed(listed, chrono::Utc::now()).unwrap();
+    models
+        .listed(listed, chrono::Utc::now(), crate::providers::models::DIRECT)
+        .unwrap();
     assert_eq!(
         models.current().ids(),
         ["claude-opus-5-5", "claude-fable-5-2"]
@@ -1321,6 +1323,73 @@ async fn rechecks_during_a_probe_share_the_next_one() {
         probes.load(Ordering::SeqCst),
         3,
         "two rechecks that arrived mid-probe, one new probe"
+    );
+}
+
+/// A route change stops new turns at once, even while a probe that read
+/// the old route still runs, and ends on a probe of the new route.
+#[tokio::test(flavor = "current_thread")]
+async fn a_reroute_blocks_turns_until_the_new_route_is_probed() {
+    use std::sync::atomic::Ordering;
+    let probes = std::sync::Arc::default();
+    let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(1));
+    let entered = std::sync::Arc::default();
+    let probe = gated_probe(&probes, &gate, &entered);
+    let claude = std::sync::Arc::new(Claude::probed(ClaudeCode, probe).await);
+    entered.notified().await;
+
+    let held = gate.clone().acquire_owned().await.unwrap();
+    let old = {
+        let claude = claude.clone();
+        tokio::spawn(async move { claude.reprobe().await })
+    };
+    entered.notified().await;
+    let rerouted = {
+        let claude = claude.clone();
+        tokio::spawn(async move { claude.reroute().await })
+    };
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        claude.availability(),
+        Availability::Unavailable("Claude's provider settings changed; checking them now.".into())
+    );
+    drop(held);
+    assert_eq!(
+        rerouted.await.unwrap(),
+        Availability::Unavailable("signed out (3)".into())
+    );
+    old.await.unwrap();
+    assert_eq!(probes.load(Ordering::SeqCst), 3, "the new route was probed");
+}
+
+/// The gateway decides which models run; Claude Code's listing adds the
+/// efforts of those it knows.
+#[test]
+fn a_gateway_lists_the_models_and_the_cli_describes_them() {
+    let described = vec![
+        Listed {
+            id: "claude-opus-5-5".into(),
+            efforts: Some(vec!["low".into(), "max".into()]),
+            tiers: None,
+        },
+        Listed::id("claude-sonnet-5-5"),
+    ];
+    let listed = super::gateway_models(
+        vec!["claude-opus-5-5".into(), "claude-gateway-9-9".into()],
+        described,
+    );
+    assert_eq!(
+        listed,
+        [
+            Listed {
+                id: "claude-opus-5-5".into(),
+                efforts: Some(vec!["low".into(), "max".into()]),
+                tiers: None,
+            },
+            Listed::id("claude-gateway-9-9"),
+        ]
     );
 }
 

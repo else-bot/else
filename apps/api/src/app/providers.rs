@@ -744,6 +744,11 @@ pub trait Provider: Send + Sync {
     async fn reprobe(&self) -> Availability {
         self.availability()
     }
+    /// Check readiness again after the provider's stored route changed. No
+    /// turn starts on the old route once this is called.
+    async fn reroute(&self) -> Availability {
+        self.reprobe().await
+    }
     /// Whether accepted turns snapshot a saved profile for this provider.
     fn uses_profile(&self) -> bool;
     /// Reject a profile the adapter cannot apply exactly. No substitution.
