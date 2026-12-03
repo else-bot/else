@@ -346,6 +346,7 @@ async fn capabilities(State(state): State<Arc<AppState>>) -> Json<Capabilities> 
         api_version: Some("v1".into()),
         bot_avatar_on_create: true,
         answers_notice: true,
+        retry_safe_owner_actions: true,
         server_instance_id: Some(state.server_instance_id),
         server: Some(ServerInfo {
             name: server_name.ok().flatten(),

@@ -91,7 +91,8 @@ pub fn request_digest(
     mac.finalize().into_bytes().to_vec()
 }
 /// The connection an earlier request with this ID created: `None` when
-/// there is none, a conflict when it was made from a different payload.
+/// there is none or it was removed since, a conflict when it was made from
+/// a different payload.
 pub async fn created(
     pool: &SqlitePool,
     request_id: Uuid,
@@ -104,20 +105,16 @@ async fn created_in(
     request_id: Uuid,
     digest: &[u8],
 ) -> Result<Option<Connection>, Error> {
-    let found: Option<(Uuid, Vec<u8>, ConnectionState)> = sqlx::query_as(
-        "SELECT id,request_digest,state FROM social_connections WHERE request_id=?1",
-    )
-    .bind(request_id)
-    .fetch_optional(&mut *conn)
-    .await?;
-    let Some((id, saved, state)) = found else {
+    let found: Option<(Uuid, Vec<u8>)> =
+        sqlx::query_as("SELECT id,request_digest FROM social_connections WHERE request_id=?1")
+            .bind(request_id)
+            .fetch_optional(&mut *conn)
+            .await?;
+    let Some((id, saved)) = found else {
         return Ok(None);
     };
     if saved != digest {
         return Err(Error::Conflict);
-    }
-    if state == ConnectionState::Removed {
-        return Err(Error::Inactive);
     }
     Ok(Some(stored(conn, id).await?))
 }
@@ -245,7 +242,7 @@ pub async fn set_state(
         return Ok(StateChange::Unchanged(stored(&mut tx, id).await?));
     };
     let removed = to == ConnectionState::Removed;
-    let updated=sqlx::query("UPDATE social_connections SET state=?3,generation=generation+1,health=?4,credential=CASE WHEN ?5 THEN NULL ELSE credential END,credential_salt=CASE WHEN ?5 THEN NULL ELSE credential_salt END WHERE id=?1 AND state=?2").bind(id).bind(from).bind(to).bind(to.health()).bind(removed).execute(&mut *tx).await?;
+    let updated=sqlx::query("UPDATE social_connections SET state=?3,generation=generation+1,health=?4,credential=CASE WHEN ?5 THEN NULL ELSE credential END,credential_salt=CASE WHEN ?5 THEN NULL ELSE credential_salt END,request_id=CASE WHEN ?5 THEN NULL ELSE request_id END,request_digest=CASE WHEN ?5 THEN NULL ELSE request_digest END WHERE id=?1 AND state=?2").bind(id).bind(from).bind(to).bind(to.health()).bind(removed).execute(&mut *tx).await?;
     if updated.rows_affected() == 0 {
         return Err(Error::Conflict);
     }

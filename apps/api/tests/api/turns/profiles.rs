@@ -107,6 +107,7 @@ async fn capabilities_list_providers_and_limits() {
     let caps = app.owner("GET", "/v1/capabilities", None).await;
     assert_eq!(caps.body["api_version"], "v1");
     assert_eq!(caps.body["answers_notice"], true);
+    assert_eq!(caps.body["retry_safe_owner_actions"], true);
     assert_eq!(caps.body["bot_avatar_on_create"], true);
     assert!(
         caps.body["server_instance_id"]

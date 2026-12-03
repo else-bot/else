@@ -410,13 +410,22 @@ fn approval_digest(
 ) -> Vec<u8> {
     use hmac::{Hmac, Mac};
     let key = key.map_or(&[][..], |key| &key.bytes()[..]);
-    let mut mac = Hmac::<sha2_010::Sha256>::new_from_slice(key).expect("any key length");
-    mac.update(b"skill_approval\0");
-    let payload = zeroize::Zeroizing::new(
-        serde_json::to_vec(&(id, scope, env)).expect("plain data serializes"),
-    );
-    mac.update(&payload);
-    mac.finalize().into_bytes().to_vec()
+    /// Feeds serialized bytes straight into the MAC, so no buffer holds
+    /// the key values.
+    struct Feed(Hmac<sha2_010::Sha256>);
+    impl std::io::Write for Feed {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.update(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut feed = Feed(Hmac::new_from_slice(key).expect("any key length"));
+    feed.0.update(b"skill_approval\0");
+    serde_json::to_writer(&mut feed, &(id, scope, env)).expect("plain data serializes");
+    feed.0.finalize().into_bytes().to_vec()
 }
 
 /// A repeated approval of a settled card: the same approval changes

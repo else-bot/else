@@ -666,4 +666,22 @@ async fn a_repeated_connection_request_returns_the_connection_it_created() {
     .await;
     assert_eq!(status, axum::http::StatusCode::OK);
     assert_eq!(listed["connections"].as_array().unwrap().len(), 1);
+
+    let id = first["connection"]["id"].as_str().unwrap();
+    let (status, removed) = http(
+        &router,
+        "DELETE",
+        &format!("/v1/connectors/socials/connections/{id}"),
+        common::TOKEN,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{removed}");
+    let (status, reconnected) = connect("private-owner-bot-token", "Team support only").await;
+    assert_eq!(
+        status,
+        axum::http::StatusCode::OK,
+        "removing a connection forgets its request: {reconnected}"
+    );
+    assert_ne!(reconnected["connection"]["id"], first["connection"]["id"]);
 }

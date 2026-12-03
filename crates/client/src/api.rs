@@ -364,6 +364,12 @@ impl Client {
         serde_json::from_slice(body).map_err(|err| ClientError::Protocol(err.to_string()))
     }
 
+    /// Whether the server takes the fields that make owner actions safe to
+    /// resend; an older one refuses them as unknown.
+    pub(crate) async fn retry_safe(self: &Arc<Self>) -> Result<bool, ClientError> {
+        Ok(self.clone().capabilities().await?.retry_safe_owner_actions)
+    }
+
     pub async fn capabilities(self: Arc<Self>) -> Result<Capabilities, ClientError> {
         let this = self.clone();
         self.run(async move {
@@ -772,7 +778,11 @@ impl Client {
         ids: Vec<Uuid>,
         seen: Vec<Uuid>,
     ) -> Result<Vec<Category>, ClientError> {
-        let body = json!({ "request_id": request_id, "category_ids": ids, "seen_ids": seen });
+        let body = if self.retry_safe().await? {
+            json!({ "request_id": request_id, "category_ids": ids, "seen_ids": seen })
+        } else {
+            json!({ "category_ids": ids })
+        };
         self.call::<CategoryList>(Method::PUT, "/v1/categories/order".into(), Some(body))
             .await
             .map(|v| v.categories)
@@ -957,7 +967,11 @@ impl Client {
         routine: Uuid,
         seen: i64,
     ) -> Result<Routine, ClientError> {
-        let body = json!({ "dismiss_failures": true, "failures_seen": seen });
+        let body = if self.retry_safe().await? {
+            json!({ "dismiss_failures": true, "failures_seen": seen })
+        } else {
+            json!({ "dismiss_failures": true })
+        };
         self.patch_routine(bot, routine, body).await
     }
 

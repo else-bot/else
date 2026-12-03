@@ -135,6 +135,11 @@ impl Manager {
                 Refused::ShutDown => Error::Inactive,
             })
     }
+    /// Start the connection's worker unless it runs, without reloading a
+    /// running one.
+    pub async fn ensure(self: &Arc<Self>, id: Uuid) {
+        let _ = self.worker(id).await;
+    }
     pub async fn changed(self: &Arc<Self>, id: Uuid) {
         if let Ok(w) = self.worker(id).await {
             w.changed();

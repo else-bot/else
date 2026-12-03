@@ -212,9 +212,6 @@ pub async fn rename(pool: &SqlitePool, id: Uuid, name: &str) -> Result<Category,
     Ok(category)
 }
 
-/// Reorder receipts kept for recognizing resends.
-const KEPT_REORDERS: i64 = 256;
-
 /// A reorder as the owner's client sent it.
 pub struct Reorder<'a> {
     pub ids: &'a [Uuid],
@@ -233,13 +230,17 @@ pub async fn reorder(
 ) -> Result<Vec<Category>, CategoryError> {
     let mut hasher = Sha256::new();
     hasher.update(b"reorder_categories\0");
-    for id in request
-        .ids
-        .iter()
-        .chain([&Uuid::nil()])
-        .chain(request.seen.unwrap_or_default())
-    {
-        hasher.update(id.as_bytes());
+    for list in [Some(request.ids), request.seen] {
+        match list {
+            None => hasher.update([0]),
+            Some(ids) => {
+                hasher.update([1]);
+                hasher.update((ids.len() as u64).to_le_bytes());
+                for id in ids {
+                    hasher.update(id.as_bytes());
+                }
+            }
+        }
     }
     let hash = hasher.finalize().to_vec();
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
@@ -282,12 +283,6 @@ pub async fn reorder(
             .bind(&hash)
             .execute(&mut *tx)
             .await?;
-        sqlx::query(
-            "DELETE FROM category_reorders WHERE rowid <= (SELECT max(rowid) FROM category_reorders) - ?1",
-        )
-        .bind(KEPT_REORDERS)
-        .execute(&mut *tx)
-        .await?;
     }
     let categories = sqlx::query_as(LIST).fetch_all(&mut *tx).await?;
     wake(&mut tx).await?;

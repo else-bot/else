@@ -122,11 +122,13 @@ async fn connect(
         .map(|_| store::request_digest(&m.key, request.provider, &token, &request.instructions));
     // A repeat returns what the first try created without asking the
     // provider again, which may be down or have revoked the token since.
+    // The first try may have stopped before starting the worker.
     if let (Some(request_id), Some(digest)) = (request.request_id, &digest)
         && let Some(c) = store::created(&s.db, request_id, digest)
             .await
             .map_err(error)?
     {
+        m.ensure(c.id).await;
         return Ok(Json(wire::ConnectionEnvelope {
             connection: (&c).into(),
         }));
