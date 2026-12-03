@@ -275,10 +275,15 @@ async fn each_provider_switches_between_its_login_and_a_gateway_on_its_own() {
         .owner(
             "PUT",
             "/v1/settings/provider-access/claude",
-            Some(json!({ "expected_revision": 1, "mode": "direct", "proxy": proxy(&f.gateway, "proxy") })),
+            Some(json!({ "expected_revision": 1, "mode": "direct", "proxy": proxy(&f.gateway, "missing") })),
         )
         .await;
-    assert_eq!(back.status, StatusCode::OK, "{}", back.body);
+    assert_eq!(
+        back.status,
+        StatusCode::OK,
+        "leaving a gateway needs no Vault entry for it: {}",
+        back.body
+    );
     assert_eq!(back.body["mode"], "direct");
     assert_eq!(back.body["revision"], 2);
     assert_eq!(
@@ -430,23 +435,15 @@ async fn a_saved_gateway_decides_readiness_and_lists_the_models() {
         )
         .await;
     assert_eq!(fixed.body["available"], true, "{}", fixed.body);
-    let shown = common::until(
-        "the gateway's model list",
-        common::poll(|| async {
-            let list = f
-                .app
-                .owner("GET", "/v1/settings/provider-access", None)
-                .await;
-            let shown = card(&list.body, "claude")["shown_models"].clone();
-            shown
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|m| m == "claude-gateway-9-9")
-                .then_some(shown)
-        }),
-    )
-    .await;
+    let shown = &fixed.body["shown_models"];
+    assert!(
+        shown
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m == "claude-gateway-9-9"),
+        "the save answers with the gateway's models: {shown}"
+    );
     assert!(
         !shown.as_array().unwrap().iter().any(|m| m == "gpt-6-sol"),
         "only Claude's family by default: {shown}"

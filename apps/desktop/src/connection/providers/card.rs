@@ -32,7 +32,9 @@ struct Form {
     credential: Entity<SelectState<Picker<Credential>>>,
     models: Overrides,
     add_model: Entity<SelectState<Picker<String>>>,
-    _subscriptions: [Subscription; 3],
+    /// A model ID typed by hand, for models the CLI does not list.
+    model_id: Entity<InputState>,
+    _subscriptions: [Subscription; 4],
 }
 
 impl Form {
@@ -70,6 +72,12 @@ impl Form {
         let add_model = cx.new(|cx| {
             SelectState::new(model_choices(&models, saved), None, window, cx).searchable(true)
         });
+        let model_id = cx.new(|cx| InputState::new(window, cx).placeholder("Model ID"));
+        let typed = cx.subscribe_in(&model_id, window, |card, _, event, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                card.add_typed_model(window, cx);
+            }
+        });
         let url_changes = cx.subscribe(&url, |card, _, event, cx| {
             if matches!(event, InputEvent::Change) {
                 card.edited(true, cx);
@@ -90,7 +98,8 @@ impl Form {
             credential,
             models,
             add_model,
-            _subscriptions: [url_changes, credential_changes, model_changes],
+            model_id,
+            _subscriptions: [url_changes, credential_changes, model_changes, typed],
         }
     }
 
@@ -265,6 +274,17 @@ impl Card {
             select.set_items(model_choices(&form.models, &self.saved), window, cx);
         });
         self.edited(false, cx);
+    }
+
+    fn add_typed_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = &self.form else { return };
+        let model = form.model_id.read(cx).value().trim().to_owned();
+        if model.is_empty() || self.locked() {
+            return;
+        }
+        let input = form.model_id.clone();
+        self.edit_model(&model, true, window, cx);
+        input.update(cx, |input, cx| input.set_value("", window, cx));
     }
 
     fn test_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {

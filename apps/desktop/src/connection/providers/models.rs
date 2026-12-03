@@ -38,6 +38,8 @@ impl Overrides {
     }
 
     pub fn shown<'a>(&'a self, saved: &'a ProviderAccess) -> impl Iterator<Item = &'a str> {
+        let known =
+            |id: &&String| saved.listed_models.contains(id) || saved.shown_models.contains(id);
         saved
             .listed_models
             .iter()
@@ -47,6 +49,7 @@ impl Overrides {
                     .iter()
                     .filter(|id| !saved.listed_models.contains(id)),
             )
+            .chain(self.added.iter().filter(move |id| !known(id)))
             .map(String::as_str)
             .filter(|model| self.shows(model, saved))
     }
@@ -59,8 +62,17 @@ impl Overrides {
             .filter(|model| !self.shows(model, saved))
     }
 
+    /// Show `model`, listed or typed: a gateway may serve models the CLI
+    /// does not list, such as another family's behind Claude Code.
     pub fn add(&mut self, model: &str, saved: &ProviderAccess) {
-        if self.hidden(saved).any(|id| id == model) && !self.removed.remove(model) {
+        let model = model.trim();
+        if model.is_empty()
+            || model.contains(char::is_whitespace)
+            || self.shown(saved).any(|id| id == model)
+        {
+            return;
+        }
+        if !self.removed.remove(model) {
             self.added.insert(model.to_owned());
         }
     }
@@ -169,13 +181,22 @@ mod tests {
     }
 
     #[test]
-    fn only_listed_hidden_models_can_be_added_and_undo_clears_the_draft() {
+    fn a_typed_model_is_added_and_undo_clears_the_draft() {
         let saved = provider();
         let mut edits = Overrides::new(&saved);
 
         edits.add("gpt-5", &saved);
-        edits.add("unlisted", &saved);
+        edits.add(" ", &saved);
+        edits.add("two words", &saved);
         edits.remove("grok-4", &saved);
+        assert!(!edits.dirty(&saved));
+        edits.add(" claude-opus-5-5 ", &saved);
+        assert_eq!(
+            edits.shown(&saved).collect::<Vec<_>>(),
+            ["gpt-5", "claude-sonnet", "claude-opus-5-5"]
+        );
+        assert!(edits.dirty(&saved));
+        edits.remove("claude-opus-5-5", &saved);
         assert!(!edits.dirty(&saved));
         edits.remove("claude-sonnet", &saved);
         assert!(edits.dirty(&saved));

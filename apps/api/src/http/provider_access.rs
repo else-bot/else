@@ -178,9 +178,14 @@ fn model_ids(ids: &[String], what: &str) -> Result<Vec<String>, ApiError> {
     Ok(kept)
 }
 
-async fn gateway(state: &AppState, proxy: &Proxy) -> Result<Gateway, ApiError> {
+/// The gateway `proxy` describes. Its credential must be in the Vault only
+/// when it will be used: a provider moving back to its login keeps a
+/// gateway whose entry is gone.
+async fn gateway(state: &AppState, proxy: &Proxy, used: bool) -> Result<Gateway, ApiError> {
     let base = BaseUrl::parse(&proxy.base_url).map_err(invalid)?;
-    check_credential(state, &proxy.credential).await?;
+    if used {
+        check_credential(state, &proxy.credential).await?;
+    }
     Ok(Gateway {
         base_url: base.root().to_owned(),
         entry: proxy.credential.entry.clone(),
@@ -197,7 +202,9 @@ async fn save(
 ) -> Result<Json<ProviderAccess>, ApiError> {
     let (definition, provider) = found(&state, &provider_id)?;
     let gateway = match &body.proxy {
-        Some(proxy) if definition.proxy.is_some() => Some(gateway(&state, proxy).await?),
+        Some(proxy) if definition.proxy.is_some() => {
+            Some(gateway(&state, proxy, body.mode == Mode::Proxy).await?)
+        }
         Some(_) | None => None,
     };
     let access = match (body.mode, gateway) {
@@ -224,8 +231,13 @@ async fn save(
             ),
         })?;
     access::narrow(&state.registry, &provider_id, &saved);
-    let _ = tokio::time::timeout(crate::providers::RECHECK_WAIT, provider.reroute()).await;
-    super::refresh_if_available(&state, &provider).await;
+    // The card shows the new route's models when they list in time; the
+    // listing goes on otherwise and the next load shows it.
+    let deadline = tokio::time::Instant::now() + crate::providers::RECHECK_WAIT;
+    let _ = tokio::time::timeout_at(deadline, provider.reroute()).await;
+    if let Some(listing) = super::refresh_if_available(&state, &provider) {
+        let _ = tokio::time::timeout_at(deadline, listing).await;
+    }
     tracing::info!(provider = %provider_id, revision = saved.revision, "provider access saved");
     Ok(Json(view(definition, provider.as_ref(), &saved)))
 }

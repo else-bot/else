@@ -234,7 +234,27 @@ impl Card {
                 editor.child(note("No models are shown.", theme.muted_foreground))
             })
             .child(rows)
-            .child(picker(&form.add_model, "Add model", "Add model", locked || no_choices, cx))
+            .child(picker(&form.add_model, "Add model", "Add a listed model", locked || no_choices, cx))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div().flex_1().child(
+                            text_field(Input::new(&form.model_id), cx)
+                                .aria_label("Model ID to add")
+                                .disabled(locked),
+                        ),
+                    )
+                    .child(
+                        Button::new("add-typed-model")
+                            .control(Tier::Secondary, Scale::Standard, locked, cx)
+                            .label("Add")
+                            .accessibility_label("Add the typed model ID")
+                            .on_click(cx.listener(|card, _, window, cx| {
+                                card.add_typed_model(window, cx)
+                            })),
+                    ),
+            )
             .child(note("Cross-family models depend on the proxy's protocol translation and may reject this provider's reasoning levels or service tiers.", theme.muted_foreground))
     }
 }
