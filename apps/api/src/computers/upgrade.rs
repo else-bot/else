@@ -878,14 +878,14 @@ mod tests {
         );
     }
 
-    /// A step that fails without printing anything, here `mkfifo` replaced
-    /// by a shell function through `BASH_ENV`, still leaves a reason. It
-    /// fails before either tar runs, so nothing is extracted.
+    /// A step that fails without printing anything, here `df` replaced by a
+    /// shell function through `BASH_ENV`, still leaves a reason. It fails
+    /// before either tar runs, so nothing is extracted.
     #[test]
     fn unpack_names_a_step_that_fails_without_a_message() {
         let dir = tempfile::tempdir().unwrap();
         let env = dir.path().join("env");
-        std::fs::write(&env, "mkfifo() { return 1; }\n").unwrap();
+        std::fs::write(&env, "df() { return 1; }\n").unwrap();
         let uid = std::process::Command::new("/bin/sh")
             .args(["-c", "id -u elsebot 2>/dev/null || echo none"])
             .output()
@@ -900,8 +900,8 @@ mod tests {
         assert_eq!(out.status.code(), Some(1));
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
-            stderr.starts_with("stopped at line 11 with status 1: "),
-            "names the mkfifo line: {stderr:?}"
+            stderr.contains("with status 1: free=$(df -Pk / |"),
+            "names the df step: {stderr:?}"
         );
     }
 }
