@@ -79,9 +79,17 @@ async fn upgrading_moves_each_active_description_into_memory_once() {
     assert!(body.ends_with(GITHUB), "the description is kept exactly");
     assert_eq!(entries(&db, main).await.len(), 1);
 
-    let found = memory::search(&db.pool, github, "stale branches", false, None, 0)
-        .await
-        .unwrap();
+    let found = memory::search(
+        &db.pool,
+        github,
+        "stale branches",
+        false,
+        None,
+        0,
+        memory::SEARCH_BUDGET,
+    )
+    .await
+    .unwrap();
     assert_eq!(found.hits.len(), 1);
     assert_eq!(
         found.hits[0].authority,

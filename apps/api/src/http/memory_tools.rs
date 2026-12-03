@@ -252,13 +252,21 @@ pub(super) async fn search(state: &AppState, grant: &Grant, args: &Value) -> Too
         },
     };
     let include = args["include_superseded"].as_bool().unwrap_or(false);
-    let page = match memory::search(&state.db, bot_id, query, include, watermark, offset).await {
-        Ok(page) => page,
-        Err(err) => {
-            tracing::warn!(error = %err, "memory search failed");
-            return Err(Refusal::text("Memory is unavailable right now."));
-        }
-    };
+    let budget = memory::SEARCH_BUDGET;
+    let page =
+        match memory::search(&state.db, bot_id, query, include, watermark, offset, budget).await {
+            Ok(page) => page,
+            Err(memory::SearchError::TimedOut) => {
+                tracing::warn!(%bot_id, "memory search timed out");
+                return Err(Refusal::text(
+                    "The search took too long; use rarer or more specific words.",
+                ));
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "memory search failed");
+                return Err(Refusal::text("Memory is unavailable right now."));
+            }
+        };
     let mut result = json!({ "bot_id": bot_id, "hits": [], "next_cursor": null });
     let shown = fill(&mut result, "hits", page.hits.len(), HIT_BODY, |i, max| {
         entry_json(bot_id, &page.hits[i], 0, max.min(HIT_BODY))

@@ -255,15 +255,31 @@ async fn only_explicit_owner_corrections_supersede_owner_entries() {
         Err(AppendError::InvalidCorrection)
     ));
 
-    let page = memory::search(&app.db.pool, bot_id, "dentist", false, None, 0)
-        .await
-        .unwrap();
+    let page = memory::search(
+        &app.db.pool,
+        bot_id,
+        "dentist",
+        false,
+        None,
+        0,
+        memory::SEARCH_BUDGET,
+    )
+    .await
+    .unwrap();
     let mut found: Vec<i64> = page.hits.iter().map(|h| h.seq).collect();
     found.sort();
     assert_eq!(found, vec![1, 2]);
-    let page = memory::search(&app.db.pool, bot_id, "dentist", true, None, 0)
-        .await
-        .unwrap();
+    let page = memory::search(
+        &app.db.pool,
+        bot_id,
+        "dentist",
+        true,
+        None,
+        0,
+        memory::SEARCH_BUDGET,
+    )
+    .await
+    .unwrap();
     let mut found: Vec<i64> = page.hits.iter().map(|h| h.seq).collect();
     found.sort();
     assert_eq!(found, vec![0, 1, 2]);
@@ -391,9 +407,17 @@ async fn search_pages_ignore_corrections_made_after_the_first_page() {
         .await
         .unwrap();
     }
-    let first = memory::search(&app.db.pool, bot, "topic", false, None, 0)
-        .await
-        .unwrap();
+    let first = memory::search(
+        &app.db.pool,
+        bot,
+        "topic",
+        false,
+        None,
+        0,
+        memory::SEARCH_BUDGET,
+    )
+    .await
+    .unwrap();
     assert_eq!(first.hits.len(), 20);
     let seen: Vec<i64> = first.hits.iter().map(|h| h.seq).collect();
     let missing: Vec<i64> = (0..21).filter(|s| !seen.contains(s)).collect();
@@ -412,6 +436,7 @@ async fn search_pages_ignore_corrections_made_after_the_first_page() {
         false,
         Some(first.watermark),
         first.next_offset.unwrap(),
+        memory::SEARCH_BUDGET,
     )
     .await
     .unwrap();
