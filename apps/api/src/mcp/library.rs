@@ -379,12 +379,17 @@ impl Library {
         &self,
         id: &PackageId,
         rejected: bool,
+        guard: Guard,
     ) -> Result<super::events::Endpoint, Error> {
         self.on_installed(id, Admit::Turn, move |live, config| {
             Box::pin(async move {
-                let (transport, secrets) = live.filled(config).await?;
+                let package = live.package().await?;
+                guard.current(&package)?;
+                let (transport, secrets) =
+                    TaskSecrets::fill(config.task_secrets.as_ref(), &package.config).await?;
                 let session = live.session(config).await?;
                 let signed_in = session.authorized(&transport, rejected).await?;
+                guard.live().await?;
                 super::events::Endpoint::new(&signed_in, secrets, session.revoked())
             })
         })
@@ -417,11 +422,18 @@ impl Library {
         .await
     }
 
-    pub async fn git_token(&self, id: &PackageId) -> Result<zeroize::Zeroizing<String>, Error> {
+    pub async fn git_token(
+        &self,
+        id: &PackageId,
+        guard: Guard,
+    ) -> Result<zeroize::Zeroizing<String>, Error> {
         self.on_installed(id, Admit::Turn, |live, config| {
             Box::pin(async move {
                 let (transport, _) = live.filled(config).await?;
-                live.session(config).await?.git_token(&transport).await
+                live.session(config)
+                    .await?
+                    .git_token(&transport, &guard)
+                    .await
             })
         })
         .await

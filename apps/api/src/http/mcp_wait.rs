@@ -301,10 +301,12 @@ enum Unqualified {
 /// server currently declares repeating it safe may be called. Checked when
 /// the wait starts and before every repeat, since a package can be replaced
 /// or its server upgraded while a wait is pending. Returns `guard` bound to
-/// the connection the tool qualified on, for the status call.
+/// the connection the tool qualified on, for the status call: `approved`
+/// when the owner approved the call on one, else the current one.
 async fn qualify(
     library: &Library,
     guard: Guard,
+    approved: Option<String>,
     mcp_id: &str,
     tool: &str,
 ) -> Result<Guard, Unqualified> {
@@ -312,7 +314,7 @@ async fn qualify(
     let id = PackageId::try_from(mcp_id.to_owned()).map_err(|m| refuse(m.into(), true))?;
     let listed = match library.read(&id).await {
         Ok(package) => {
-            let guard = guard.on_revision(package.revision());
+            let guard = guard.on_revision(approved.unwrap_or_else(|| package.revision()));
             listed_tool(library, &guard, &id, tool)
                 .await
                 .map(|found| (found, guard))
@@ -361,9 +363,22 @@ async fn park(state: &AppState, grant: &Grant, args: &Value) -> ToolResult {
         Ok(caller) => caller,
         Err(error) => return refused(error, &log),
     };
+    let mut approved = None;
     let note = match approval {
         None => String::new(),
         Some(kind) => {
+            // The approval holds only for this connection, so a replaced
+            // MCP asks again.
+            let revision = match PackageId::try_from(spec.mcp_id.clone()) {
+                Ok(id) => match library.read(&id).await {
+                    Ok(package) => package.revision(),
+                    Err(error) => return Err(Refusal::text(error.to_string()).logged(log)),
+                },
+                Err(message) => return Err(Refusal::text(message).logged(log)),
+            };
+            let mut bound = args.clone();
+            bound["connection_revision"] = json!(revision);
+            approved = Some(revision);
             let title = format!("Check {} on {} until it finishes", spec.tool, spec.mcp_id);
             let context = format!(
                 "{}\n\nMCP: {} / {} ({}). else.bot calls it now and then every {} seconds \
@@ -380,7 +395,7 @@ async fn park(state: &AppState, grant: &Grant, args: &Value) -> ToolResult {
                 state,
                 grant,
                 ToolId::McpWait.def(),
-                args,
+                &bound,
                 kind,
                 title,
                 context,
@@ -391,7 +406,7 @@ async fn park(state: &AppState, grant: &Grant, args: &Value) -> ToolResult {
         }
     };
     let live = crate::http::shared_mcp::while_live(state, grant);
-    let guard = match qualify(library, live, &spec.mcp_id, &spec.tool).await {
+    let guard = match qualify(library, live, approved, &spec.mcp_id, &spec.tool).await {
         Ok(guard) => guard,
         Err(Unqualified::Paused) => {
             return Err(Refusal::text(Error::Paused.to_string()).logged(log));
@@ -405,7 +420,7 @@ async fn park(state: &AppState, grant: &Grant, args: &Value) -> ToolResult {
     // when the server returns a cursor, an event between the two is replayed.
     let watch = match &spec.event {
         None => None,
-        Some(event) => Some(events::start(library, &spec.mcp_id, event).await),
+        Some(event) => Some(events::start(library, &guard, &spec.mcp_id, event).await),
     };
     let first = check(
         library,
@@ -522,7 +537,7 @@ fn refused(error: CreateError, log: &str) -> ToolResult {
 
 async fn check_and_record(state: Arc<AppState>, wait: Due) {
     let library = &state.mcps;
-    let result = match qualify(library, Guard::unbound(), &wait.mcp_id, &wait.tool).await {
+    let result = match qualify(library, Guard::unbound(), None, &wait.mcp_id, &wait.tool).await {
         Ok(guard) => {
             let checked = check(
                 library,

@@ -138,7 +138,12 @@ const EVENTS_LIST: &str = "events/list";
 
 /// One `events/list` page from the server's Events extension. A server
 /// without it answers with no events and says so.
-async fn events_list(state: &AppState, id: &PackageId, params: &Value) -> Result<Value, Error> {
+async fn events_list(
+    state: &AppState,
+    guard: &Guard,
+    id: &PackageId,
+    params: &Value,
+) -> Result<Value, Error> {
     use crate::mcp::events::Failure;
     let cursor = match params.get("cursor") {
         None | Some(Value::Null) => None,
@@ -153,7 +158,11 @@ async fn events_list(state: &AppState, id: &PackageId, params: &Value) -> Result
     }
     let mut rejected = false;
     let listed = loop {
-        let endpoint = match state.mcps.events_endpoint(id, rejected).await {
+        let endpoint = match state
+            .mcps
+            .events_endpoint(id, rejected, guard.clone())
+            .await
+        {
             Err(Error::Invalid(reason)) => {
                 return Ok(json!({ "events": [], "unsupported": reason }));
             }
@@ -206,7 +215,7 @@ async fn list_or_request(
 ) -> Result<(Value, bool), Error> {
     use super::mcp_result::{IndexCursor, named_response, named_tools, tool_index};
     if method == EVENTS_LIST {
-        return Ok((events_list(state, id, &params).await?, true));
+        return Ok((events_list(state, &guard, id, &params).await?, true));
     }
     if method != "tools/list" {
         let result = state

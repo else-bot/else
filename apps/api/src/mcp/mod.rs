@@ -60,10 +60,10 @@ pub enum Error {
     /// tool, or invalid params. Its text may echo credentials, so it stays out.
     #[error("The MCP server rejected the request: an unknown tool or invalid arguments.")]
     Refused,
-    #[error("The request was stopped before this call was sent. Nothing was sent.")]
+    #[error("This turn was stopped, so else.bot did not send this request.")]
     Stopped,
     #[error(
-        "The MCP's connection changed after this request was approved. Nothing was sent; ask again."
+        "The MCP's connection changed after this request was approved or checked, so else.bot did not send it. Ask again."
     )]
     Replaced,
 }

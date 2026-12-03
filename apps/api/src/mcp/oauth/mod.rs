@@ -228,14 +228,10 @@ impl Session {
     pub(super) async fn git_token(
         &mut self,
         config: &Transport,
+        guard: &super::Guard,
     ) -> Result<Zeroizing<String>, Error> {
-        self.request(
-            config,
-            "tools/list".into(),
-            serde_json::json!({}),
-            &super::Guard::unbound(),
-        )
-        .await?;
+        self.request(config, "tools/list".into(), serde_json::json!({}), guard)
+            .await?;
         self.github_token()
     }
 

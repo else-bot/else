@@ -268,3 +268,46 @@ async fn an_external_first_call_waits_for_the_owner_and_a_tool_that_stops_qualif
         "a tool that no longer qualifies is not called again"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approved_wait_asks_again_after_its_mcp_is_replaced() {
+    let h = harness(TestApp::builder()).await;
+    let app = &h.app;
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("job");
+    std::fs::write(&state, "working").unwrap();
+    let main = app.main_bot().await;
+    let (turn, token) = h.running(&main, GATE_EVERY_ATTEMPT).await;
+    tool(app, &token, "mcp_install", install(&state)).await.ok();
+    let mut external = wait_args();
+    external["effect"] = json!("external");
+    let asked = tool(app, &token, "mcp_wait", external.clone()).await.result;
+    let question: Uuid = asked["question_id"].as_str().unwrap().parse().unwrap();
+    h.release(turn).await;
+    app.wait_turn(turn, &["waiting"]).await;
+    let approved = app
+        .owner(
+            "POST",
+            &format!("/v1/bots/{main}/questions/{question}/answer"),
+            Some(json!({"choice":"approve"})),
+        )
+        .await;
+    assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+    let removed = app.owner("DELETE", "/v1/settings/mcp/t3-code", None).await;
+    assert_eq!(removed.status, StatusCode::NO_CONTENT);
+    let other = app.create_bot("Installer").await;
+    let (installing, installer) = h.running(&other, GATE).await;
+    let mut replacement = install(&state);
+    replacement["config"]["env"]["ACCOUNT"] = json!("other");
+    tool(app, &installer, "mcp_install", replacement).await.ok();
+    h.release(installing).await;
+
+    let token = h.continued(turn, &token).await;
+    let again = tool(app, &token, "mcp_wait", external).await.result;
+    assert_eq!(
+        again["parked"], true,
+        "the approval was for the replaced connection: {again}"
+    );
+    assert_eq!(calls(&state), 0, "nothing ran on the replacement");
+    h.release(turn).await;
+}

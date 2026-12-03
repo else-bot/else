@@ -14,7 +14,7 @@ use crate::mcp::events::{
     Delivery, Descriptor, Endpoint, Failure, Occurrence, Polled, Pushed, SUGGESTED_HEARTBEAT,
     Subscription, matches,
 };
-use crate::mcp::{Library, PackageId};
+use crate::mcp::{Guard, Library, PackageId};
 use futures_util::future::BoxFuture;
 use sqlx::SqlitePool;
 
@@ -51,10 +51,17 @@ fn unreplayable(name: &str) -> Failure {
     ))
 }
 
-async fn endpoint(library: &Library, mcp_id: &str, rejected: bool) -> Result<Endpoint, Failure> {
+async fn endpoint(
+    library: &Library,
+    guard: &Guard,
+    mcp_id: &str,
+    rejected: bool,
+) -> Result<Endpoint, Failure> {
     let id = PackageId::try_from(mcp_id.to_owned())
         .map_err(|message| Failure::Rejected(message.into()))?;
-    Ok(library.events_endpoint(&id, rejected).await?)
+    Ok(library
+        .events_endpoint(&id, rejected, guard.clone())
+        .await?)
 }
 
 /// The server's descriptor of `event`, once it confirms it offers events
@@ -83,12 +90,13 @@ async fn descriptor(endpoint: &Endpoint, mcp_id: &str, name: &str) -> Result<Des
 /// only.
 pub(super) async fn start(
     library: &Library,
+    guard: &Guard,
     mcp_id: &str,
     event: &EventSpec,
 ) -> Result<Option<String>, Failure> {
     let starting = async {
-        match head(library, mcp_id, event, false).await {
-            Err(Failure::Unauthorized) => head(library, mcp_id, event, true).await,
+        match head(library, guard, mcp_id, event, false).await {
+            Err(Failure::Unauthorized) => head(library, guard, mcp_id, event, true).await,
             started => started,
         }
     };
@@ -101,11 +109,12 @@ pub(super) async fn start(
 /// push stream's confirmation when polling is not offered or fails.
 async fn head(
     library: &Library,
+    guard: &Guard,
     mcp_id: &str,
     event: &EventSpec,
     rejected: bool,
 ) -> Result<Option<String>, Failure> {
-    let endpoint = endpoint(library, mcp_id, rejected).await?;
+    let endpoint = endpoint(library, guard, mcp_id, rejected).await?;
     let descriptor = descriptor(&endpoint, mcp_id, &event.name).await?;
     head_on(&endpoint, &descriptor, event).await
 }
@@ -356,7 +365,14 @@ impl Watch {
 
     async fn subscribe(&mut self) -> Ended {
         let rejected = std::mem::take(&mut self.rejected);
-        let endpoint = match endpoint(&self.state.mcps, &self.wait.mcp_id, rejected).await {
+        let endpoint = match endpoint(
+            &self.state.mcps,
+            &Guard::unbound(),
+            &self.wait.mcp_id,
+            rejected,
+        )
+        .await
+        {
             Ok(endpoint) => endpoint,
             Err(failure) => return self.unavailable(failure),
         };

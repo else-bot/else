@@ -304,6 +304,8 @@ async fn maintenance_blocks_mutation_and_execution_but_not_discovery() {
 }
 
 /// A stdio MCP whose tools/list description counts calls since it started.
+/// With `INIT_GATE` set to a directory, it writes `started` there on
+/// `initialize` and answers only once `release` exists.
 fn counter() -> Transport {
     Transport::Stdio {
         command: "python3".into(),
@@ -315,7 +317,11 @@ for line in sys.stdin:
     if 'id' not in message:
         continue
     if message['method'] == 'initialize':
-        time.sleep(float(os.environ.get('INIT_DELAY', '0')))
+        gate = os.environ.get('INIT_GATE')
+        if gate:
+            open(os.path.join(gate, 'started'), 'w').close()
+            while not os.path.exists(os.path.join(gate, 'release')):
+                time.sleep(0.02)
         result = {'protocolVersion': message['params']['protocolVersion'], 'capabilities': {'tools': {}}, 'serverInfo': {'name': 'counter', 'version': '1'}}
     elif message['method'] == 'tools/list':
         calls += 1
@@ -438,7 +444,7 @@ async fn a_turn_stopped_during_the_handshake_never_sends_its_request() {
     package.config = Transport::Stdio {
         command,
         args,
-        env: BTreeMap::from([("INIT_DELAY".into(), "1".into())]),
+        env: BTreeMap::from([("INIT_GATE".into(), dir.path().to_str().unwrap().to_owned())]),
     };
     let id = package.id.clone();
     library.install(package, "installer".into()).await.unwrap();
@@ -458,8 +464,16 @@ async fn a_turn_stopped_during_the_handshake_never_sends_its_request() {
                 .await
         }
     });
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !dir.path().join("started").exists() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the handshake began"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
     running.store(false, Ordering::SeqCst);
+    std::fs::write(dir.path().join("release"), "").unwrap();
     assert!(matches!(pending.await.unwrap(), Err(Error::Stopped)));
     let response = library
         .request(
