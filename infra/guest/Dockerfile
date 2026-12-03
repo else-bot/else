@@ -25,7 +25,8 @@ RUN mkdir -p /etc/elsebot && dpkg-query -W -f='${Package}\t${Version}\n' \
       --argjson manual "$(apt-mark showmanual | jq -R -s 'split("\n") | map(select(length > 0))')" \
       '{image: $tag, packages: (split("\n") | map(select(length > 0) | split("\t") | {(.[0]): .[1]}) | add), manual: $manual}' \
       > /etc/elsebot/image.json \
- && else-capabilities | jq -r '.tools.other[]' | while read -r tool; do \
+ && tools="$(else-capabilities | jq -er '.tools.other | if length > 0 then .[] else error("no tools listed") end')" \
+ && for tool in $tools; do \
       command -v "$tool" >/dev/null || { echo "else-capabilities lists $tool, which is not on PATH" >&2; exit 1; }; \
     done
 
