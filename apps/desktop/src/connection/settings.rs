@@ -21,6 +21,7 @@ pub(super) enum SettingsSection {
     Mcp,
     Skills,
     Vault,
+    Providers,
     Usage,
     Computers,
     Backups,
@@ -163,6 +164,7 @@ impl Shell {
                 SettingsSection::Mcp => 3,
                 SettingsSection::Skills => 4,
                 SettingsSection::Vault => 9,
+                SettingsSection::Providers => 10,
                 SettingsSection::Usage => 5,
                 SettingsSection::Backups => 6,
                 SettingsSection::Updates => 7,
@@ -284,6 +286,13 @@ impl Shell {
                     .truncate(),
             )
             .child(nav_item(
+                "settings-providers",
+                "Providers",
+                IconName::Cpu,
+                SettingsSection::Providers,
+                &settings.navigation_focus[10],
+            ))
+            .child(nav_item(
                 "settings-email",
                 "Email",
                 IconName::Mail,
@@ -351,6 +360,7 @@ impl Shell {
             | SettingsSection::Mcp
             | SettingsSection::Skills
             | SettingsSection::Vault
+            | SettingsSection::Providers
             | SettingsSection::Usage
             | SettingsSection::Computers => settings.pane().element(),
             SettingsSection::Backups => match settings.backups() {
@@ -458,6 +468,7 @@ impl Shell {
                                 SettingsSection::Mcp => "settings-mcp-content",
                                 SettingsSection::Skills => "settings-skills-content",
                                 SettingsSection::Vault => "settings-vault-content",
+                                SettingsSection::Providers => "settings-providers-content",
                                 SettingsSection::Usage => "settings-usage-content",
                                 SettingsSection::Computers => "settings-computers-content",
                                 SettingsSection::Backups => "settings-backups-content",
