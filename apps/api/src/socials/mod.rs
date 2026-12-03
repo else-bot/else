@@ -110,6 +110,17 @@ fn retry_delay(failures: u32) -> Duration {
         .min(LONGEST)
 }
 
+/// The failure count after a listen that stopped after `uptime`. Only a
+/// listen that outlasted the wait it followed counts as recovered, so one
+/// that hangs until a timeout on every try still backs off.
+fn next_failures(failures: u32, uptime: Duration) -> u32 {
+    if uptime > retry_delay(failures) {
+        1
+    } else {
+        failures + 1
+    }
+}
+
 pub struct Manager {
     pub db: SqlitePool,
     pub key: Arc<SecretKey>,
@@ -578,14 +589,12 @@ impl Manager {
             if stop.is_cancelled() {
                 return;
             }
-            let mut connected = false;
-            let result = self
-                .inbox_once(&c, &session, &mut connected, stop.clone())
-                .await;
+            let started = tokio::time::Instant::now();
+            let result = self.inbox_once(&c, &session, stop.clone()).await;
             if stop.is_cancelled() {
                 return;
             }
-            failures = if connected { 1 } else { failures + 1 };
+            failures = next_failures(failures, started.elapsed());
             let health = Health::after(&result);
             let delay = retry_delay(failures);
             if let Err(error) = &result {
@@ -602,7 +611,6 @@ impl Manager {
         &self,
         c: &Connection,
         session: &providers::Session,
-        connected: &mut bool,
         stop: CancellationToken,
     ) -> Result<(), Error> {
         let offset: i64 =
@@ -620,18 +628,19 @@ impl Manager {
         // message is connected.
         let settled = tokio::time::sleep(LISTEN_SETTLE);
         tokio::pin!(settled);
+        let mut connected = false;
         let result = loop {
             let event = tokio::select! {
                 biased;
                 _ = stop.cancelled() => break Ok(()),
                 r = &mut listen => return r,
-                () = &mut settled, if !*connected => None,
+                () = &mut settled, if !connected => None,
                 event = rx.recv() => match event {
                     Some(event) => Some(event),
                     None => break Ok(()),
                 },
             };
-            if let Err(error) = self.received(c, connected, event).await {
+            if let Err(error) = self.received(c, &mut connected, event).await {
                 break Err(error);
             }
         };
@@ -687,5 +696,15 @@ mod tests {
             .map(|n| retry_delay(n).as_secs())
             .into();
         assert_eq!(delays, [10, 20, 40, 80, 160, 320, 640, 900, 900]);
+    }
+
+    #[test]
+    fn only_a_listen_that_outlasts_its_wait_resets_the_backoff() {
+        let secs = Duration::from_secs;
+        assert_eq!(next_failures(0, secs(0)), 1);
+        assert_eq!(next_failures(3, secs(1)), 4);
+        assert_eq!(next_failures(3, secs(40)), 4, "a 40 s poll timeout");
+        assert_eq!(next_failures(4, secs(40)), 5);
+        assert_eq!(next_failures(6, secs(3600)), 1, "an hour connected");
     }
 }

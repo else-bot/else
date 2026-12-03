@@ -343,3 +343,18 @@ async fn a_bot_whose_token_the_platform_refuses_shows_it_and_stops_listening() {
     assert_eq!(health, Health::Refused);
     assert_eq!(listens, 1, "a refused token is not retried");
 }
+
+#[tokio::test]
+async fn a_refusal_from_the_replaced_token_leaves_the_new_one_connecting() {
+    let db = TestDb::migrated().await;
+    let old = account(&db, "listener").await;
+    store::replace(&db.pool, &key(), &old, &Secret::Token(token()))
+        .await
+        .unwrap();
+    store::set_health(&db.pool, &old, Health::Refused)
+        .await
+        .unwrap();
+    let current = store::connection(&db.pool, old.id).await.unwrap();
+    assert_eq!(current.generation, old.generation + 1);
+    assert_eq!(current.health, Health::Connecting);
+}
