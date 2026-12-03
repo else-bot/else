@@ -38,6 +38,7 @@ fn poll_error(error: RequestError) -> Error {
         RequestError::Api(ApiError::Unknown(text)) if text.contains("webhook is active") => {
             Error::ReceiverConflict
         }
+        RequestError::Api(ApiError::InvalidToken) => Error::Refused,
         _ => Error::Platform,
     }
 }
@@ -342,9 +343,21 @@ mod tests {
             );
         }
         assert!(matches!(
-            poll_error(RequestError::Api(ApiError::InvalidToken)),
+            poll_error(RequestError::Api(ApiError::BotBlocked)),
             Error::Platform
         ));
+    }
+
+    #[test]
+    fn telegram_rejecting_the_token_refuses_the_connection() {
+        for text in ["Unauthorized", "Not Found"] {
+            let rejected: Response =
+                serde_json::from_value(serde_json::json!({ "data": text })).unwrap();
+            assert!(
+                matches!(poll_error(RequestError::Api(rejected.data)), Error::Refused),
+                "{text}"
+            );
+        }
     }
 }
 

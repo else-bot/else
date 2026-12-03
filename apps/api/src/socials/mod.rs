@@ -100,6 +100,16 @@ const LISTEN_SETTLE: Duration = Duration::from_secs(3);
 /// How long a cancelled listener may take to shut its client down.
 const LISTEN_SHUTDOWN: Duration = Duration::from_secs(10);
 
+/// How long an inbox waits before listening again after its `failures`th
+/// stop in a row: doubling from 10 s up to 15 minutes.
+fn retry_delay(failures: u32) -> Duration {
+    const FIRST: Duration = Duration::from_secs(10);
+    const LONGEST: Duration = Duration::from_secs(15 * 60);
+    FIRST
+        .saturating_mul(1 << failures.saturating_sub(1).min(16))
+        .min(LONGEST)
+}
+
 pub struct Manager {
     pub db: SqlitePool,
     pub key: Arc<SecretKey>,
@@ -563,29 +573,36 @@ impl Manager {
         session: Arc<providers::Session>,
         stop: CancellationToken,
     ) {
+        let mut failures = 0;
         loop {
             if stop.is_cancelled() {
                 return;
             }
-            let result = self.inbox_once(&c, &session, stop.clone()).await;
+            let mut connected = false;
+            let result = self
+                .inbox_once(&c, &session, &mut connected, stop.clone())
+                .await;
             if stop.is_cancelled() {
                 return;
             }
+            failures = if connected { 1 } else { failures + 1 };
             let health = Health::after(&result);
+            let delay = retry_delay(failures);
             if let Err(error) = &result {
-                tracing::warn!(connection = %c.id, provider = c.provider.name(), %error, "social inbox stopped");
+                tracing::warn!(connection = %c.id, provider = c.provider.name(), %error, failures, retry_in = ?delay, "social inbox stopped");
             }
             let _ = store::set_health(&self.db, &c, health).await;
             if !health.retries() {
                 return;
             }
-            tokio::select! {_=stop.cancelled()=>return,_=tokio::time::sleep(Duration::from_secs(10))=>{}}
+            tokio::select! {_=stop.cancelled()=>return,_=tokio::time::sleep(delay)=>{}}
         }
     }
     async fn inbox_once(
         &self,
         c: &Connection,
         session: &providers::Session,
+        connected: &mut bool,
         stop: CancellationToken,
     ) -> Result<(), Error> {
         let offset: i64 =
@@ -603,19 +620,18 @@ impl Manager {
         // message is connected.
         let settled = tokio::time::sleep(LISTEN_SETTLE);
         tokio::pin!(settled);
-        let mut connected = false;
         let result = loop {
             let event = tokio::select! {
                 biased;
                 _ = stop.cancelled() => break Ok(()),
                 r = &mut listen => return r,
-                () = &mut settled, if !connected => None,
+                () = &mut settled, if !*connected => None,
                 event = rx.recv() => match event {
                     Some(event) => Some(event),
                     None => break Ok(()),
                 },
             };
-            if let Err(error) = self.received(c, &mut connected, event).await {
+            if let Err(error) = self.received(c, connected, event).await {
                 break Err(error);
             }
         };
@@ -658,5 +674,18 @@ impl Manager {
             .call(|pairings| pairings.values().for_each(|live| live.stop.cancel()))
             .await;
         self.workers.shutdown().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_inbox_that_keeps_failing_backs_off_to_fifteen_minutes() {
+        let delays: Vec<u64> = [1, 2, 3, 4, 5, 6, 7, 8, 1000]
+            .map(|n| retry_delay(n).as_secs())
+            .into();
+        assert_eq!(delays, [10, 20, 40, 80, 160, 320, 640, 900, 900]);
     }
 }

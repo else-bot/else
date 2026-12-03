@@ -377,6 +377,9 @@ pub async fn refresh(providers: &[Arc<dyn Provider>], cache: &Cache) {
         .iter()
         .filter(|p| p.models().is_some() && p.availability() == super::Availability::Available)
         .map(|provider| async move {
+            let shown_error = provider
+                .models()
+                .and_then(|m| m.current().refresh_error.clone());
             let listed = tokio::time::timeout(ASK_TIMEOUT, provider.list_models())
                 .await
                 .unwrap_or_else(|_| {
@@ -386,11 +389,11 @@ pub async fn refresh(providers: &[Arc<dyn Provider>], cache: &Cache) {
                         ASK_TIMEOUT.as_secs()
                     ))
                 });
-            (provider, listed, Utc::now())
+            (provider, shown_error, listed, Utc::now())
         });
     let answers = futures_util::future::join_all(asks).await;
     let mut saved = Vec::new();
-    for (provider, listed, now) in answers {
+    for (provider, shown_error, listed, now) in answers {
         let Some(models) = provider.models() else {
             continue;
         };
@@ -407,7 +410,10 @@ pub async fn refresh(providers: &[Arc<dyn Provider>], cache: &Cache) {
                 },
             )),
             Err(error) => {
-                tracing::warn!(provider = provider.id(), %error, "could not refresh models");
+                // A signed-out CLI fails every refresh the same way.
+                if shown_error.as_ref() != Some(&error) {
+                    tracing::warn!(provider = provider.id(), %error, "could not refresh models");
+                }
                 models.failed(error);
             }
         }
@@ -635,5 +641,92 @@ mod tests {
         assert_eq!(models.validate(&low), Ok(()));
         assert!(models.listed(vec![Listed::id("opus")], at).is_err());
         assert_eq!(models.current().ids(), ["claude-fable-5-9"]);
+    }
+
+    /// A Cursor that answers each refresh with the next scripted result.
+    struct Scripted {
+        models: Models,
+        answers: std::sync::Mutex<std::collections::VecDeque<Result<Vec<Listed>, String>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Provider for Scripted {
+        fn id(&self) -> &'static str {
+            "cursor"
+        }
+        fn label(&self) -> &'static str {
+            "Cursor"
+        }
+        fn availability(&self) -> crate::app::providers::Availability {
+            crate::app::providers::Availability::Available
+        }
+        fn uses_profile(&self) -> bool {
+            true
+        }
+        fn validate_profile(&self, _: &Profile) -> Result<(), String> {
+            Ok(())
+        }
+        fn models(&self) -> Option<&Models> {
+            Some(&self.models)
+        }
+        async fn list_models(&self) -> Result<Vec<Listed>, String> {
+            self.answers.lock().unwrap().pop_front().unwrap()
+        }
+        async fn run(
+            &self,
+            _: crate::app::providers::TurnInput,
+            _: &dyn crate::app::providers::TurnSink,
+            _: crate::app::providers::Stop,
+        ) -> crate::app::providers::TurnOutcome {
+            unreachable!("refreshes run no turns")
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct Capture(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Capture {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refresh_that_keeps_failing_the_same_way_warns_once() {
+        let signed_out = || Err("Cursor CLI isn't signed in on this server".to_owned());
+        let provider: Arc<dyn Provider> = Arc::new(Scripted {
+            models: Models::new(&super::super::cursor::DEFINITION),
+            answers: std::sync::Mutex::new(
+                [
+                    signed_out(),
+                    signed_out(),
+                    Ok(vec![Listed::id("composer-2.5")]),
+                    signed_out(),
+                ]
+                .into(),
+            ),
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::new(dir.path().join(CACHE_FILE));
+        let capture = Capture::default();
+        let writer = capture.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        let _logging = tracing::subscriber::set_default(subscriber);
+        for _ in 0..4 {
+            refresh(std::slice::from_ref(&provider), &cache).await;
+        }
+        let logged = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
+        assert_eq!(
+            logged.matches("could not refresh models").count(),
+            2,
+            "one warning when it fails, none while it fails the same way, one after it recovered:\n{logged}"
+        );
     }
 }

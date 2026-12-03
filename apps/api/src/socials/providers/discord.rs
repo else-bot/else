@@ -293,7 +293,9 @@ pub async fn listen(
             },
     );
     loop {
-        let event = tokio::select! {biased;_=stop.cancelled()=>return Ok(()),r=shard.next_event(EventTypeFlags::MESSAGE_CREATE)=>r.ok_or(Error::Platform)?.map_err(|_|Error::Platform)?};
+        // The shard reconnects by itself and ends its stream only on a close
+        // code it can't recover from: a rejected token or disallowed intents.
+        let event = tokio::select! {biased;_=stop.cancelled()=>return Ok(()),r=shard.next_event(EventTypeFlags::MESSAGE_CREATE)=>r.ok_or(Error::Refused)?.map_err(|_|Error::Platform)?};
         if let Event::MessageCreate(m) = event {
             let incoming = Incoming {
                 event_id: m.id.to_string(),
