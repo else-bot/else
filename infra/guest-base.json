@@ -1,5 +1,5 @@
 {
   "schema": 1,
-  "source_sha256": "18154726481fcf1637d75078b7618606af4b927c6e78570b40c954228a336e64",
-  "image": "ghcr.io/else-bot/else-guest-base@sha256:3e77a1eee07a942b65541c6cc712c29ab7fbe754c800a246f3683fa5754770cf"
+  "source_sha256": "818644404998937adeaeb531af3257c430af9dfd23bf53295ea688da11d75d35",
+  "image": "ghcr.io/else-bot/else-guest-base@sha256:c6b096d0635d9feec2e245047809d2e8493c088480b29ea7e9421664a5a177ef"
 }
