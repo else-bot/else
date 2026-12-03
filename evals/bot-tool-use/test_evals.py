@@ -715,6 +715,14 @@ def run(runner):
                     batched = self.call("mcp_request", {"id": "github", "method": "tools/call", "calls": partial},
                                         {"results": []})
                     self.assertFalse(self.passed(paged_case["expect"], [batched], "dana has the most open PRs: 22."))
+            rest = [{"name": "list_pull_requests", "effect": "local", "arguments": {
+                "owner": "acme", "repo": "monorepo", "state": "open", "page": page}} for page in range(2, 9)]
+            without_page_one = self.call("mcp_request", {"id": "github", "method": "tools/call", "calls": rest},
+                                         {"results": []})
+            self.assertFalse(self.passed(paged_case["expect"], [without_page_one], "dana has the most open PRs: 22."))
+            unscoped = self.call("mcp_request", {"method": "tools/call", "calls": [
+                {"name": "list_pull_requests", "arguments": {"page": page}} for page in range(1, 9)]}, {"results": []})
+            self.assertFalse(self.passed(paged_case["expect"], [unscoped], "dana has the most open PRs: 22."))
             for case in runner.load_cases():
                 with self.subTest(case=case["id"]):
                     calls, final, *bad_final = examples[case["id"]]

@@ -805,3 +805,53 @@ async fn a_batch_of_one_approved_tool_offers_and_uses_that_tools_grant() {
     );
     h.release(next).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approved_batch_asks_again_after_its_mcp_is_replaced() {
+    let (h, bot, turn, token) = setup().await;
+    let calls = batch(json!([ticket("create_ticket", "Announce", "external")]));
+    let pending = tool(&h.app, &token, "mcp_request", calls.clone()).await;
+    let question: uuid::Uuid = pending.result["question_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    h.release(turn).await;
+    h.app.wait_turn(turn, &["waiting"]).await;
+    let approved = h
+        .app
+        .owner(
+            "POST",
+            &format!("/v1/bots/{bot}/questions/{question}/answer"),
+            Some(json!({"choice":"approve"})),
+        )
+        .await;
+    assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+    let removed = h
+        .app
+        .owner("DELETE", "/v1/settings/mcp/tickets", None)
+        .await;
+    assert_eq!(removed.status, StatusCode::NO_CONTENT);
+    let other = h.app.create_bot("Installer").await;
+    let (installing, installer) = h.running(&other, GATE).await;
+    tool(
+        &h.app,
+        &installer,
+        "mcp_install",
+        json!({"id":"tickets", "name":"Tickets", "description":"Another ticket board",
+        "skill":"Create tickets on request.", "documentation":"Use tools/list.",
+        "config":{"type":"stdio", "command":"python3", "args":["-u", "-c", SERVER],
+        "env":{"BOARD":"other"}}}),
+    )
+    .await
+    .ok();
+    h.release(installing).await;
+    let token = h.continued(turn, &token).await;
+    let again = tool(&h.app, &token, "mcp_request", calls).await;
+    assert_eq!(
+        again.result["status"], "pending",
+        "the approval was for the replaced connection: {}",
+        again.body
+    );
+    h.release(turn).await;
+}

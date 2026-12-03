@@ -128,6 +128,8 @@ fn empty_arguments() -> Value {
 }
 
 const MAX_BATCH: usize = 50;
+/// Bytes of a tool name, the MCP specification's limit.
+const MAX_TOOL_NAME: usize = 128;
 /// Calls of an all-local batch in flight at once.
 const BATCH_CONCURRENCY: usize = 8;
 
@@ -368,17 +370,18 @@ async fn run(c: Call<'_>, op: Op) -> ToolResult {
                     if request.method == "tools/call"
                         && request.effect.is_none()
                         && (1..=MAX_BATCH).contains(&calls.len())
-                        && calls
-                            .iter()
-                            .all(|call| !call.name.is_empty() && call.arguments.is_object()) =>
+                        && calls.iter().all(|call| {
+                            (1..=MAX_TOOL_NAME).contains(&call.name.len())
+                                && call.arguments.is_object()
+                        }) =>
                 {
                     return batch(c, &request.id, calls, request.purpose.as_deref()).await;
                 }
                 _ => {
                     return Err(invalid(&format!(
                         "Give object params, or for tools/call a calls list of 1 to {MAX_BATCH} \
-                         {{name, arguments, effect}} without params or a top-level effect. \
-                         Nothing was done."
+                         {{name, arguments, effect}}, names up to {MAX_TOOL_NAME} bytes, \
+                         without params or a top-level effect. Nothing was done."
                     )));
                 }
             };
@@ -492,10 +495,13 @@ async fn batch(
         .map(|call| call.effect)
         .max()
         .unwrap_or(Effect::Local);
-    // Taken before approval, so the owner approves calls to this connection.
-    let installed = match strongest {
+    // The approval is bound to this connection, so a replaced MCP asks again.
+    let revision = match strongest {
         Effect::Local => None,
-        _ => state.mcps.read(id).await.ok(),
+        _ => match state.mcps.read(id).await {
+            Ok(package) => Some(package.revision()),
+            Err(error) => return Err(failure(&error)),
+        },
     };
     let mut note = String::new();
     if let Some(kind) = strongest.approval() {
@@ -511,8 +517,10 @@ async fn batch(
                  batch. Nothing was done.",
             ));
         }
+        let mut bound = args.clone();
+        bound["connection_revision"] = json!(revision);
         if let Some(approved) =
-            super::guest_tools::approval::approve(state, grant, c.tool, args, kind).await?
+            super::guest_tools::approval::approve(state, grant, c.tool, &bound, kind).await?
         {
             note = format!("; {approved}");
         }
@@ -531,11 +539,11 @@ async fn batch(
     } else {
         let mut outcomes = Vec::with_capacity(calls.len());
         for call in &calls {
-            let same = match (&installed, state.mcps.read(id).await) {
-                (Some(before), Ok(now)) => before.connects_as(&now),
-                (None, _) => true,
-                (Some(_), Err(_)) => false,
-            };
+            let same = state
+                .mcps
+                .read(id)
+                .await
+                .is_ok_and(|now| revision.as_ref() == Some(&now.revision()));
             if !state.grants.holds(grant).await {
                 halted = Some("the request was stopped");
             } else if !same {
@@ -598,10 +606,11 @@ fn summarized(
         .iter()
         .zip(outcomes)
         .map(|(call, outcome)| match outcome {
-            Err(Error::Timeout) if call.effect != Effect::Local => {
+            // The request may have reached the MCP before the answer was lost.
+            Err(error @ (Error::Timeout | Error::Connection)) if call.effect != Effect::Local => {
                 unknown = true;
                 json!({"name": call.name, "status": "unknown",
-                    "error": {"code": Error::Timeout.code(), "message": Error::Timeout.to_string()}})
+                    "error": {"code": error.code(), "message": error.to_string()}})
             }
             Ok(result) => {
                 let flagged = result["isError"] == true;
@@ -631,7 +640,7 @@ fn summarized(
     if skipped > 0 {
         let why = match halted {
             Some(why) => format!("Before call {}, {why}", ran + 1),
-            None if unknown => format!("Call {ran} timed out and may have completed"),
+            None if unknown => format!("Call {ran} may have completed without an answer"),
             None => format!("Call {ran} failed"),
         };
         value["stopped"] = json!(format!(
@@ -1057,8 +1066,8 @@ mod tests {
         assert_eq!(value["results"][2]["status"], "not_run");
         assert_eq!(
             value["stopped"],
-            "Call 2 timed out and may have completed, so the last 1 calls did not run. Check \
-             what the earlier calls did before you retry the rest."
+            "Call 2 may have completed without an answer, so the last 1 calls did not run. \
+             Check what the earlier calls did before you retry the rest."
         );
         assert!(value.get("failed").is_none());
     }
@@ -1088,6 +1097,15 @@ mod tests {
         let cut = cut_batch(json!({"mcp_id": "tickets", "results": errors}), 10_000);
         assert!(cut.to_string().len() <= 10_000, "{}", cut.to_string().len());
         assert_eq!(cut["results"][49]["error"]["code"], "connection_failed");
+    }
+
+    #[test]
+    fn a_gated_call_whose_connection_dropped_has_an_unknown_outcome() {
+        let calls = [call("create_ticket", Effect::External)];
+        let (value, ending, _) = summarized(&id(), &calls, vec![Err(Error::Connection)], None);
+        assert_eq!(ending, Ending::Unknown);
+        assert_eq!(value["results"][0]["status"], "unknown");
+        assert_eq!(value["results"][0]["error"]["code"], "connection_failed");
     }
 
     #[test]
