@@ -19,12 +19,15 @@ RUN chmod 0755 /usr/local/bin/else-browser /usr/local/bin/else-init /usr/local/b
 
 ARG IMAGE_TAG=else-guest:3
 RUN mkdir -p /etc/elsebot && dpkg-query -W -f='${Package}\t${Version}\n' \
-      cargo chromium fonts-noto-cjk fonts-noto-core g++ gcc git jq make nodejs npm pkg-config python3 python3-pip \
-      python3-venv rustc x11vnc \
+      cargo chromium fd-find fonts-noto-cjk fonts-noto-core g++ gcc git jq make nodejs npm pkg-config python3 python3-pip \
+      python3-venv ripgrep rustc sqlite3 x11vnc \
     | jq -R -s --arg tag "$IMAGE_TAG" \
       --argjson manual "$(apt-mark showmanual | jq -R -s 'split("\n") | map(select(length > 0))')" \
       '{image: $tag, packages: (split("\n") | map(select(length > 0) | split("\t") | {(.[0]): .[1]}) | add), manual: $manual}' \
-      > /etc/elsebot/image.json
+      > /etc/elsebot/image.json \
+ && else-capabilities | jq -r '.tools.other[]' | while read -r tool; do \
+      command -v "$tool" >/dev/null || { echo "else-capabilities lists $tool, which is not on PATH" >&2; exit 1; }; \
+    done
 
 ENV DISPLAY=:99
 ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
