@@ -1,0 +1,392 @@
+use crate::common;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use axum::http::{HeaderMap, StatusCode};
+use axum::routing::get;
+use else_api::config::{Config, Source};
+use else_api::credentials::SecretKey;
+use serde_json::{Value, json};
+
+/// Logged out of its host login. A print-mode request records how it was
+/// launched and succeeds only with the gateway's good key; with any other
+/// key it reports the gateway's refusal as Claude Code's retry does.
+const FAKE_CLAUDE: &str = r#"#!/bin/sh
+here=$(dirname "$0")
+case "$1" in
+--version) echo "2.1.999 (Claude Code)" ;;
+auth) echo '{"loggedIn":false}'; exit 1 ;;
+-p)
+    {
+        echo "CLAUDE_CONFIG_DIR=$CLAUDE_CONFIG_DIR"
+        echo "ANTHROPIC_BASE_URL=$ANTHROPIC_BASE_URL"
+        for arg in "$@"; do echo "ARG=$arg"; done
+    } > "$here/launched"
+    if [ "$ANTHROPIC_AUTH_TOKEN" = "good-key" ]; then
+        echo '{"type":"result","subtype":"success","is_error":false,"result":"OK"}'
+    else
+        echo '{"type":"system","subtype":"api_retry","attempt":1,"error_status":401}'
+        sleep 30
+    fi
+    ;;
+*) exit 1 ;;
+esac
+"#;
+
+struct Env(BTreeMap<String, String>);
+impl Source for Env {
+    fn get(&self, name: &str) -> Option<String> {
+        self.0.get(name).cloned()
+    }
+}
+
+/// A gateway that lists Claude and GPT models for `good-key`, only GPT
+/// models for `gpt-only`, and refuses any other key.
+async fn gateway() -> String {
+    async fn models(headers: HeaderMap) -> (StatusCode, axum::Json<Value>) {
+        let key = headers
+            .get("authorization")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "));
+        let ids: &[&str] = match key {
+            Some("good-key") => &["gpt-6-sol", "claude-haiku-5-5", "claude-opus-5-5"],
+            Some("gpt-only") => &["gpt-6-sol"],
+            _ => return (StatusCode::UNAUTHORIZED, axum::Json(json!({}))),
+        };
+        let data: Vec<Value> = ids.iter().map(|id| json!({ "id": id })).collect();
+        (StatusCode::OK, axum::Json(json!({ "data": data })))
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let app = axum::Router::new().route("/v1/models", get(models));
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    url
+}
+
+struct Fixture {
+    app: common::TestApp,
+    data: PathBuf,
+    fake: PathBuf,
+    gateway: String,
+    _dir: tempfile::TempDir,
+}
+
+async fn fixture() -> Fixture {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let fake = root.join("fake");
+    std::fs::create_dir(&fake).unwrap();
+    let program = fake.join("claude");
+    std::fs::write(&program, FAKE_CLAUDE).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let db = common::TestDb::migrated().await;
+    else_api::db::installation::setup(&db.pool).await.unwrap();
+    let path = |name: &str| root.join(name).display().to_string();
+    let config = Config::load(&Env(BTreeMap::from([
+        ("HOME".into(), path("home")),
+        ("ELSE_DATA_DIR".into(), path("data")),
+        ("ELSE_BOTS_DIR".into(), path("bots")),
+        ("DATABASE_URL".into(), db.url.expose().to_owned()),
+        ("ELSE_CLAUDE_BIN".into(), program.display().to_string()),
+        ("ELSE_CODEX_BIN".into(), path("missing/codex")),
+        ("ELSE_GROK_BIN".into(), path("missing/grok")),
+        ("ELSE_CURSOR_BIN".into(), path("missing/cursor-agent")),
+    ])))
+    .unwrap();
+    let key = Arc::new(SecretKey::parse(common::SECRET_KEY).unwrap());
+    let access = else_api::providers::access::Source::new(db.pool.clone(), key);
+    let (registry, _) = else_api::providers::build(&config, Some(access)).await;
+    let app = common::TestApp::builder()
+        .db(Arc::new(db))
+        .config(config)
+        .providers(registry.all().to_vec())
+        .start()
+        .await;
+    for (entry, value) in [
+        ("proxy", "good-key"),
+        ("refused", "bad-key"),
+        ("gpt", "gpt-only"),
+    ] {
+        let stored = app
+            .owner(
+                "PUT",
+                &format!("/v1/task-secrets/{entry}"),
+                Some(json!({ "env": { "PROXY_KEY": value } })),
+            )
+            .await;
+        assert!(stored.status.is_success(), "{}", stored.body);
+    }
+    Fixture {
+        app,
+        data: root.join("data"),
+        fake,
+        gateway: gateway().await,
+        _dir: dir,
+    }
+}
+
+fn card<'a>(list: &'a Value, provider: &str) -> &'a Value {
+    list["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["provider"] == provider)
+        .unwrap()
+}
+
+fn proxy(gateway: &str, entry: &str) -> Value {
+    json!({
+        "base_url": format!("{gateway}/v1/"),
+        "credential": { "entry": entry, "variable": "PROXY_KEY" },
+        "added_models": [],
+        "removed_models": [],
+    })
+}
+
+/// One provider moves to the gateway and back, revision by revision; the
+/// others keep their own settings, and no response carries the key.
+#[tokio::test]
+async fn each_provider_switches_between_its_login_and_a_gateway_on_its_own() {
+    let f = fixture().await;
+    let list = f
+        .app
+        .owner("GET", "/v1/settings/provider-access", None)
+        .await;
+    assert_eq!(list.status, StatusCode::OK, "{}", list.body);
+    let ids: Vec<&str> = list.body["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["provider"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["codex", "claude", "grok", "cursor"]);
+    for id in ids {
+        assert_eq!(card(&list.body, id)["mode"], "direct", "{id}");
+        assert_eq!(card(&list.body, id)["revision"], 0, "{id}");
+    }
+    assert_eq!(card(&list.body, "cursor")["proxy_supported"], false);
+    let claude = card(&list.body, "claude");
+    assert_eq!(claude["available"], false, "the host login is signed out");
+
+    let save =
+        json!({ "expected_revision": 0, "mode": "proxy", "proxy": proxy(&f.gateway, "proxy") });
+    let saved = f
+        .app
+        .owner(
+            "PUT",
+            "/v1/settings/provider-access/claude",
+            Some(save.clone()),
+        )
+        .await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+    assert_eq!(saved.body["mode"], "proxy");
+    assert_eq!(saved.body["revision"], 1);
+    assert_eq!(
+        saved.body["proxy"]["base_url"], f.gateway,
+        "stored as its root"
+    );
+    assert_eq!(
+        saved.body["available"], true,
+        "a gateway needs no host login: {}",
+        saved.body
+    );
+    assert!(!saved.body.to_string().contains("good-key"));
+
+    let retried = f
+        .app
+        .owner("PUT", "/v1/settings/provider-access/claude", Some(save))
+        .await;
+    assert_eq!(
+        retried.status,
+        StatusCode::OK,
+        "a repeated save returns its result"
+    );
+    assert_eq!(retried.body["revision"], 1);
+    let stale = f
+        .app
+        .owner(
+            "PUT",
+            "/v1/settings/provider-access/claude",
+            Some(json!({ "expected_revision": 0, "mode": "direct" })),
+        )
+        .await;
+    assert_eq!(stale.status, StatusCode::CONFLICT, "{}", stale.body);
+    assert_eq!(stale.body["error"]["code"], "revision_conflict");
+
+    let list = f
+        .app
+        .owner("GET", "/v1/settings/provider-access", None)
+        .await;
+    assert_eq!(card(&list.body, "codex")["mode"], "direct");
+    assert_eq!(card(&list.body, "codex")["revision"], 0);
+    assert_eq!(card(&list.body, "claude")["mode"], "proxy");
+
+    for (provider, body, why) in [
+        (
+            "cursor",
+            json!({ "expected_revision": 0, "mode": "proxy", "proxy": proxy(&f.gateway, "proxy") }),
+            "Cursor has no gateway option",
+        ),
+        (
+            "grok",
+            json!({ "expected_revision": 0, "mode": "proxy", "proxy": proxy(&f.gateway, "missing") }),
+            "the Vault entry must exist",
+        ),
+        (
+            "grok",
+            json!({ "expected_revision": 0, "mode": "proxy" }),
+            "a gateway needs its settings",
+        ),
+        (
+            "grok",
+            json!({ "expected_revision": 0, "mode": "proxy",
+                    "proxy": proxy("https://user:secret@proxy.example", "proxy") }),
+            "a URL may not carry credentials",
+        ),
+    ] {
+        let refused = f
+            .app
+            .owner(
+                "PUT",
+                &format!("/v1/settings/provider-access/{provider}"),
+                Some(body),
+            )
+            .await;
+        assert_eq!(
+            refused.status,
+            StatusCode::BAD_REQUEST,
+            "{why}: {}",
+            refused.body
+        );
+        assert!(!refused.body.to_string().contains("secret"), "{why}");
+    }
+
+    let back = f
+        .app
+        .owner(
+            "PUT",
+            "/v1/settings/provider-access/claude",
+            Some(json!({ "expected_revision": 1, "mode": "direct", "proxy": proxy(&f.gateway, "proxy") })),
+        )
+        .await;
+    assert_eq!(back.status, StatusCode::OK, "{}", back.body);
+    assert_eq!(back.body["mode"], "direct");
+    assert_eq!(back.body["revision"], 2);
+    assert_eq!(
+        back.body["proxy"]["base_url"], f.gateway,
+        "kept for next time"
+    );
+    assert_eq!(
+        back.body["available"], false,
+        "back on the signed-out host login"
+    );
+}
+
+/// A model the gateway's list hides cannot be chosen, and its card shows
+/// what the list keeps.
+#[tokio::test]
+async fn a_hidden_model_is_not_available() {
+    let f = fixture().await;
+    let mut proxied = proxy(&f.gateway, "proxy");
+    proxied["removed_models"] = json!(["claude-haiku-5-5"]);
+    let saved = f
+        .app
+        .owner(
+            "PUT",
+            "/v1/settings/provider-access/claude",
+            Some(json!({ "expected_revision": 0, "mode": "proxy", "proxy": proxied })),
+        )
+        .await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+    let shown: Vec<&str> = saved.body["shown_models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m.as_str().unwrap())
+        .collect();
+    assert!(!shown.contains(&"claude-haiku-5-5"), "{shown:?}");
+    assert!(shown.contains(&"claude-opus-5-5"), "{shown:?}");
+    let chosen = f
+        .app
+        .owner(
+            "PUT",
+            "/v1/settings/defaults",
+            Some(json!({
+                "provider_id": "claude",
+                "model": "claude-haiku-5-5",
+                "reasoning_effort": "low",
+                "service_tier": "default",
+            })),
+        )
+        .await;
+    assert!(chosen.status.is_client_error(), "{}", chosen.body);
+    assert!(
+        chosen.body.to_string().contains("Model not available"),
+        "{}",
+        chosen.body
+    );
+}
+
+fn launched(fake: &Path) -> Vec<String> {
+    std::fs::read_to_string(fake.join("launched"))
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+async fn tested(f: &Fixture, base_url: &str, entry: &str) -> Value {
+    let reply = f
+        .app
+        .owner(
+            "POST",
+            "/v1/settings/provider-access/claude/test",
+            Some(json!({
+                "base_url": base_url,
+                "credential": { "entry": entry, "variable": "PROXY_KEY" },
+            })),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert!(!reply.body.to_string().contains("good-key"));
+    reply.body
+}
+
+/// The test tells an unreachable gateway, a refused key, and a gateway
+/// without the provider's models apart, then runs the real CLI through a
+/// working one with only the gateway's settings.
+#[tokio::test]
+async fn a_connection_test_says_what_is_wrong_and_runs_the_cli_through_the_gateway() {
+    let f = fixture().await;
+    let unreachable = tested(&f, "http://127.0.0.1:1", "proxy").await;
+    assert_eq!(unreachable["outcome"], "unreachable", "{unreachable}");
+    let refused = tested(&f, &f.gateway, "refused").await;
+    assert_eq!(refused["outcome"], "rejected", "{refused}");
+    let foreign = tested(&f, &f.gateway, "gpt").await;
+    assert_eq!(foreign["outcome"], "unsupported", "{foreign}");
+    assert!(!f.fake.join("launched").exists(), "no CLI ran yet");
+
+    let connected = tested(&f, &f.gateway, "proxy").await;
+    assert_eq!(connected["outcome"], "connected", "{connected}");
+    let launched = launched(&f.fake);
+    let config = f.data.join("provider-access").join("claude");
+    assert!(
+        launched.contains(&format!("CLAUDE_CONFIG_DIR={}", config.display())),
+        "a private directory without the host login: {launched:?}"
+    );
+    assert!(launched.contains(&format!("ANTHROPIC_BASE_URL={}", f.gateway)));
+    for arg in [
+        "ARG=--strict-mcp-config",
+        "ARG=--setting-sources",
+        "ARG=--tools",
+    ] {
+        assert!(launched.iter().any(|l| l == arg), "{arg}: {launched:?}");
+    }
+    assert!(
+        launched.iter().all(|l| !l.contains("good-key")),
+        "{launched:?}"
+    );
+}
