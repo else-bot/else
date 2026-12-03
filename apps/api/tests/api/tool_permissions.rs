@@ -807,9 +807,17 @@ async fn a_batch_of_one_approved_tool_offers_and_uses_that_tools_grant() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_approved_batch_asks_again_after_its_mcp_is_replaced() {
+async fn an_approved_call_or_batch_asks_again_after_its_mcp_is_replaced() {
+    let single = json!({"id":"tickets", "method":"tools/call", "effect":"external",
+        "params":{"name":"create_ticket", "arguments":{"title":"Announce"}}});
+    let batched = batch(json!([ticket("create_ticket", "Announce", "external")]));
+    for calls in [single, batched] {
+        asks_again_after_its_mcp_is_replaced(calls).await;
+    }
+}
+
+async fn asks_again_after_its_mcp_is_replaced(calls: Value) {
     let (h, bot, turn, token) = setup().await;
-    let calls = batch(json!([ticket("create_ticket", "Announce", "external")]));
     let pending = tool(&h.app, &token, "mcp_request", calls.clone()).await;
     let question: uuid::Uuid = pending.result["question_id"]
         .as_str()

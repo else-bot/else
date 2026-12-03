@@ -77,7 +77,12 @@ async fn packages_survive_restart_and_are_private_shared_and_removable() {
     ));
     assert!(matches!(
         reopened
-            .request(&input.id, "tools/list".into(), serde_json::json!({}))
+            .request(
+                &input.id,
+                "tools/list".into(),
+                serde_json::json!({}),
+                Guard::unbound()
+            )
             .await,
         Err(Error::NotFound)
     ));
@@ -179,7 +184,12 @@ async fn a_removed_package_refuses_requests() {
         .await
         .unwrap();
     library.remove(&id).await.unwrap();
-    let request = library.request(&id, "tools/list".into(), serde_json::json!({}));
+    let request = library.request(
+        &id,
+        "tools/list".into(),
+        serde_json::json!({}),
+        Guard::unbound(),
+    );
     assert!(matches!(request.await, Err(Error::NotFound)));
 }
 
@@ -274,7 +284,14 @@ async fn maintenance_blocks_mutation_and_execution_but_not_discovery() {
         Err(Error::Paused)
     ));
     let shared = input("shared").id;
-    let list = || library.request(&shared, "tools/list".into(), serde_json::json!({}));
+    let list = || {
+        library.request(
+            &shared,
+            "tools/list".into(),
+            serde_json::json!({}),
+            Guard::unbound(),
+        )
+    };
     assert!(
         !matches!(list().await, Err(Error::Paused)),
         "running turns keep their MCP tools while the backup drains them"
@@ -291,13 +308,14 @@ fn counter() -> Transport {
     Transport::Stdio {
         command: "python3".into(),
         args: vec!["-u".into(), "-c".into(), r#"
-import json, sys
+import json, os, sys, time
 calls = 0
 for line in sys.stdin:
     message = json.loads(line)
     if 'id' not in message:
         continue
     if message['method'] == 'initialize':
+        time.sleep(float(os.environ.get('INIT_DELAY', '0')))
         result = {'protocolVersion': message['params']['protocolVersion'], 'capabilities': {'tools': {}}, 'serverInfo': {'name': 'counter', 'version': '1'}}
     elif message['method'] == 'tools/list':
         calls += 1
@@ -319,7 +337,12 @@ async fn new_connection_values_close_the_old_connection_even_when_the_call_fails
     let id = package.id.clone();
     library.install(package, "installer".into()).await.unwrap();
     library
-        .request(&id, "tools/list".into(), serde_json::json!({}))
+        .request(
+            &id,
+            "tools/list".into(),
+            serde_json::json!({}),
+            Guard::unbound(),
+        )
         .await
         .unwrap();
     let Transport::Stdio { command, args, .. } = counter() else {
@@ -335,7 +358,12 @@ async fn new_connection_values_close_the_old_connection_even_when_the_call_fails
             Box::pin(async move {
                 live.installed_session(config)
                     .await?
-                    .request(&rotated, "unsupported".into(), serde_json::json!({}))
+                    .request(
+                        &rotated,
+                        "unsupported".into(),
+                        serde_json::json!({}),
+                        &Guard::unbound(),
+                    )
                     .await
             })
         })
@@ -362,7 +390,12 @@ async fn disconnect_closes_the_shared_stdio_session() {
     library.install(package, "installer".into()).await.unwrap();
     for expected in ["1", "2"] {
         let response = library
-            .request(&id, "tools/list".into(), serde_json::json!({}))
+            .request(
+                &id,
+                "tools/list".into(),
+                serde_json::json!({}),
+                Guard::unbound(),
+            )
             .await
             .unwrap();
         assert_eq!(response["tools"][0]["description"], expected);
@@ -378,7 +411,12 @@ async fn disconnect_closes_the_shared_stdio_session() {
         "disconnected"
     );
     let response = library
-        .request(&id, "tools/list".into(), serde_json::json!({}))
+        .request(
+            &id,
+            "tools/list".into(),
+            serde_json::json!({}),
+            Guard::unbound(),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -386,6 +424,102 @@ async fn disconnect_closes_the_shared_stdio_session() {
         "the process was restarted"
     );
     library.remove(&id).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_turn_stopped_during_the_handshake_never_sends_its_request() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let library = new_library(dir.path().join("mcp"), Arc::default());
+    let mut package = input("stdio-slow-start");
+    let Transport::Stdio { command, args, .. } = counter() else {
+        unreachable!()
+    };
+    package.config = Transport::Stdio {
+        command,
+        args,
+        env: BTreeMap::from([("INIT_DELAY".into(), "1".into())]),
+    };
+    let id = package.id.clone();
+    library.install(package, "installer".into()).await.unwrap();
+    let running = Arc::new(AtomicBool::new(true));
+    let guard = Guard::new({
+        let running = running.clone();
+        move || {
+            let running = running.clone();
+            Box::pin(async move { running.load(Ordering::SeqCst) })
+        }
+    });
+    let pending = tokio::spawn({
+        let (library, id) = (library.clone(), id.clone());
+        async move {
+            library
+                .request(&id, "tools/list".into(), serde_json::json!({}), guard)
+                .await
+        }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    running.store(false, Ordering::SeqCst);
+    assert!(matches!(pending.await.unwrap(), Err(Error::Stopped)));
+    let response = library
+        .request(
+            &id,
+            "tools/list".into(),
+            serde_json::json!({}),
+            Guard::unbound(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        response["tools"][0]["description"], "1",
+        "the stopped request was never sent"
+    );
+}
+
+#[tokio::test]
+async fn a_request_bound_to_a_replaced_connection_is_not_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = new_library(dir.path().join("mcp"), Arc::default());
+    let mut package = input("stdio-replaced");
+    package.config = counter();
+    let id = package.id.clone();
+    library
+        .install(package.clone(), "installer".into())
+        .await
+        .unwrap();
+    let approved = library.read(&id).await.unwrap().revision();
+    let Transport::Stdio { command, args, .. } = counter() else {
+        unreachable!()
+    };
+    package.config = Transport::Stdio {
+        command,
+        args,
+        env: BTreeMap::from([("ACCOUNT".into(), "other".into())]),
+    };
+    library.replace(package, "installer".into()).await.unwrap();
+    let stale = library
+        .request(
+            &id,
+            "tools/list".into(),
+            serde_json::json!({}),
+            Guard::unbound().on_revision(approved),
+        )
+        .await;
+    assert!(matches!(stale, Err(Error::Replaced)));
+    let current = library.read(&id).await.unwrap().revision();
+    let response = library
+        .request(
+            &id,
+            "tools/list".into(),
+            serde_json::json!({}),
+            Guard::unbound().on_revision(current),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        response["tools"][0]["description"], "1",
+        "the refused request was never sent"
+    );
 }
 
 #[tokio::test]

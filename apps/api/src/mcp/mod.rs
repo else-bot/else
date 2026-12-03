@@ -60,6 +60,12 @@ pub enum Error {
     /// tool, or invalid params. Its text may echo credentials, so it stays out.
     #[error("The MCP server rejected the request: an unknown tool or invalid arguments.")]
     Refused,
+    #[error("The request was stopped before this call was sent. Nothing was sent.")]
+    Stopped,
+    #[error(
+        "The MCP's connection changed after this request was approved. Nothing was sent; ask again."
+    )]
+    Replaced,
 }
 
 impl Error {
@@ -78,6 +84,59 @@ impl Error {
             Self::Paused => "paused",
             Self::Secret(_) => "secret_unavailable",
             Self::Refused => "refused",
+            Self::Stopped => "stopped",
+            Self::Replaced => "replaced",
+        }
+    }
+}
+
+/// What must still hold when a package's actor sends a request: the
+/// connection the caller saw, checked when the actor takes the request, and
+/// the caller's turn, checked again right before each send, after any
+/// sign-in refresh or connection handshake.
+#[derive(Clone)]
+pub struct Guard {
+    live: Arc<dyn Fn() -> futures_util::future::BoxFuture<'static, bool> + Send + Sync>,
+    revision: Option<String>,
+}
+
+impl Guard {
+    /// `live` resolves false once the caller's turn was stopped.
+    pub fn new(
+        live: impl Fn() -> futures_util::future::BoxFuture<'static, bool> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            live: Arc::new(live),
+            revision: None,
+        }
+    }
+
+    /// For a request no turn owns, such as a wait's repeated status check.
+    pub fn unbound() -> Self {
+        Self::new(|| Box::pin(async { true }))
+    }
+
+    /// Also requires the package to still connect as [`Package::revision`]
+    /// `revision`, such as the connection an approval was given on.
+    pub fn on_revision(self, revision: String) -> Self {
+        Self {
+            revision: Some(revision),
+            ..self
+        }
+    }
+
+    fn current(&self, package: &Package) -> Result<(), Error> {
+        match &self.revision {
+            Some(revision) if *revision != package.revision() => Err(Error::Replaced),
+            _ => Ok(()),
+        }
+    }
+
+    async fn live(&self) -> Result<(), Error> {
+        if (self.live)().await {
+            Ok(())
+        } else {
+            Err(Error::Stopped)
         }
     }
 }

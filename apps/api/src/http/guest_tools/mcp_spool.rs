@@ -284,7 +284,12 @@ async fn call(state: &AppState, grant: &Grant, bytes: &[u8]) -> Value {
         let params = json!({"name": call.name, "arguments": call.arguments});
         match state
             .mcps
-            .request(&call.id, "tools/call".into(), params)
+            .request(
+                &call.id,
+                "tools/call".into(),
+                params,
+                crate::http::shared_mcp::while_live(state, grant),
+            )
             .await
         {
             Ok(result) if result["isError"] == true => (
