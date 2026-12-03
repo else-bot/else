@@ -5,6 +5,10 @@
 //! is protected by immediate transactions: appends are serialized and
 //! a rolled-back append consumes no sequence. Originals are immutable.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -17,6 +21,8 @@ use super::turns::{ConversationKind, ItemKind};
 pub const MAX_PART_BYTES: usize = 64_000;
 /// Search hits per page.
 pub const SEARCH_PAGE: i64 = 20;
+/// How long one search may run before SQLite interrupts it.
+pub const SEARCH_BUDGET: Duration = Duration::from_secs(5);
 /// Serialized result budget for one retrieval response.
 pub const RESPONSE_BUDGET: usize = 16_000;
 
@@ -349,7 +355,8 @@ fn entry_columns(bound: &str) -> String {
     format!(
         "e.seq, e.kind, e.authority, e.body, e.source, e.part_index,
          e.part_count, e.supersedes_seq,
-         coalesce((SELECT json_group_array(c.seq ORDER BY c.seq) FROM memory_entry c
+         coalesce((SELECT json_group_array(c.seq ORDER BY c.seq)
+                   FROM memory_entry c INDEXED BY memory_entry_supersedes
                    WHERE c.bot_id = e.bot_id AND c.supersedes_seq = e.seq {bound}), '[]')
              AS superseded_by,
          e.created_at"
@@ -376,11 +383,11 @@ pub async fn read(
 }
 
 /// The number of entries, which is also the next sequence number.
-pub async fn length(pool: &SqlitePool, bot_id: Uuid) -> Result<i64, sqlx::Error> {
+pub async fn length(db: impl sqlx::SqliteExecutor<'_>, bot_id: Uuid) -> Result<i64, sqlx::Error> {
     let next: Option<i64> =
         sqlx::query_scalar("SELECT next_seq FROM memory_store WHERE bot_id = ?1")
             .bind(bot_id)
-            .fetch_optional(pool)
+            .fetch_optional(db)
             .await?;
     Ok(next.unwrap_or(0))
 }
@@ -395,9 +402,62 @@ pub struct SearchPage {
 
 /// Lexical search over originals with the fixed `simple` configuration,
 /// ordered by rank, then newest first. Entries replaced by an explicit owner
-/// correction are left out unless `include_superseded`.
+/// correction are left out unless `include_superseded`. SQLite interrupts the
+/// search once it runs past `budget`, so it never holds a pooled connection
+/// for longer.
 pub async fn search(
     pool: &SqlitePool,
+    bot_id: Uuid,
+    query: &str,
+    include_superseded: bool,
+    watermark: Option<i64>,
+    offset: i64,
+    budget: Duration,
+) -> Result<SearchPage, SearchError> {
+    let deadline = Instant::now() + budget;
+    let (pool, query) = (pool.clone(), search_query(query));
+    // Spawned so a dropped caller cannot strand a running statement on the
+    // connection past the deadline.
+    tokio::spawn(async move {
+        let mut conn = pool.acquire().await?;
+        let interrupted = Arc::new(AtomicBool::new(false));
+        let flag = interrupted.clone();
+        conn.lock_handle()
+            .await?
+            .set_progress_handler(1_000, move || {
+                let late = Instant::now() >= deadline;
+                flag.store(late, Ordering::Relaxed);
+                !late
+            });
+        let page = search_page(
+            &mut conn,
+            bot_id,
+            &query,
+            include_superseded,
+            watermark,
+            offset,
+        )
+        .await;
+        conn.lock_handle().await?.remove_progress_handler();
+        match page {
+            Err(_) if interrupted.load(Ordering::Relaxed) => Err(SearchError::TimedOut),
+            page => Ok(page?),
+        }
+    })
+    .await
+    .expect("memory search task panicked")
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SearchError {
+    #[error("the search ran past its time budget")]
+    TimedOut,
+    #[error(transparent)]
+    Db(#[from] sqlx::Error),
+}
+
+async fn search_page(
+    conn: &mut SqliteConnection,
     bot_id: Uuid,
     query: &str,
     include_superseded: bool,
@@ -406,13 +466,15 @@ pub async fn search(
 ) -> Result<SearchPage, sqlx::Error> {
     let watermark = match watermark {
         Some(w) => w,
-        None => length(pool, bot_id).await?,
+        None => length(&mut *conn, bot_id).await?,
     };
+    // The full-text index drives the join: probing it once per entry of the
+    // bot re-runs the match for every row.
     let mut hits: Vec<EntryRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT {} FROM memory_entry e JOIN memory_search ON memory_search.rowid = e.rowid
+        "SELECT {} FROM memory_search CROSS JOIN memory_entry e ON e.rowid = memory_search.rowid
          WHERE e.bot_id = ?1 AND e.seq < ?2
            AND memory_search MATCH ?3
-           AND (?4 OR NOT EXISTS (SELECT 1 FROM memory_entry c
+           AND (?4 OR NOT EXISTS (SELECT 1 FROM memory_entry c INDEXED BY memory_entry_supersedes
                                   WHERE c.bot_id = e.bot_id AND c.supersedes_seq = e.seq
                                     AND c.seq < ?2))
          ORDER BY memory_search.rank, e.seq DESC
@@ -421,11 +483,11 @@ pub async fn search(
     )))
     .bind(bot_id)
     .bind(watermark)
-    .bind(search_query(query))
+    .bind(query)
     .bind(include_superseded)
     .bind(offset)
     .bind(SEARCH_PAGE + 1)
-    .fetch_all(pool)
+    .fetch_all(&mut *conn)
     .await?;
     let more = hits.len() as i64 > SEARCH_PAGE;
     hits.truncate(SEARCH_PAGE as usize);
