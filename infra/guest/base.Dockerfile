@@ -6,8 +6,9 @@ RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       ca-certificates chromium curl fonts-dejavu-core fonts-noto-cjk fonts-noto-core novnc openbox procps \
       python3 python3-websocket supervisor websockify x11vnc xterm xvfb \
-      bzip2 cargo g++ gcc git jq libc6-dev make nodejs npm pkg-config \
-      python3-pip python3-venv rustc sudo time unzip xz-utils zip \
+      bzip2 cargo fd-find g++ gcc git jq libc6-dev make nodejs npm pkg-config \
+      python3-pip python3-venv ripgrep rustc sqlite3 sudo time unzip xz-utils zip \
+ && ln -s /usr/bin/fdfind /usr/local/bin/fd \
  && rm -rf /var/lib/apt/lists/*
 
 FROM runtime AS x11vnc
