@@ -75,6 +75,7 @@ pub(super) enum Pane {
     Mcp(Mounted<mcp::View>),
     Skills(Mounted<skills::View>),
     Vault(Entity<vault::View>),
+    Providers(Entity<providers::View>),
     Usage(Mounted<usage::View>),
     Computers(Mounted<computers::View>),
     Socials(Entity<crate::socials::SocialsView>),
@@ -87,6 +88,7 @@ impl Pane {
             Self::Mcp(_) => SettingsSection::Mcp,
             Self::Skills(_) => SettingsSection::Skills,
             Self::Vault(_) => SettingsSection::Vault,
+            Self::Providers(_) => SettingsSection::Providers,
             Self::Usage(_) => SettingsSection::Usage,
             Self::Computers(_) => SettingsSection::Computers,
             Self::Socials(_) => SettingsSection::Socials,
@@ -98,7 +100,11 @@ impl Pane {
             Self::Skills(pane) => pane.view.update(cx, |view, cx| view.clear_keys(window, cx)),
             Self::Vault(view) => view.update(cx, |view, cx| view.close(window, cx)),
             Self::Socials(view) => view.update(cx, |view, cx| view.clear(window, cx)),
-            Self::None | Self::Mcp(_) | Self::Usage(_) | Self::Computers(_) => {}
+            Self::None
+            | Self::Mcp(_)
+            | Self::Usage(_)
+            | Self::Computers(_)
+            | Self::Providers(_) => {}
         }
     }
 
@@ -107,6 +113,7 @@ impl Pane {
             Self::Mcp(pane) => pane.view.read(cx).has_unsaved_work(),
             Self::Skills(pane) => pane.view.read(cx).has_unsaved_work(cx),
             Self::Vault(view) => view.read(cx).has_unsaved_work(),
+            Self::Providers(view) => view.read(cx).has_unsaved_work(cx),
             Self::Socials(view) => view.read(cx).has_unsaved_work(),
             Self::None | Self::Usage(_) | Self::Computers(_) => false,
         }
@@ -121,6 +128,7 @@ impl Pane {
             Self::Usage(pane) => pane.view.clone().into_any_element(),
             Self::Computers(pane) => pane.view.clone().into_any_element(),
             Self::Vault(view) => div().child(view.clone()).into_any_element(),
+            Self::Providers(view) => view.clone().into_any_element(),
             Self::Socials(view) => div().child(view.clone()).into_any_element(),
         }
     }
@@ -151,6 +159,9 @@ impl Shell {
             }
             SettingsSection::Vault => {
                 Pane::Vault(cx.new(|cx| vault::View::new(client, window, cx)))
+            }
+            SettingsSection::Providers => {
+                Pane::Providers(cx.new(|cx| providers::View::new(client, window, cx)))
             }
             SettingsSection::Usage => {
                 let view = cx.new(|cx| usage::View::new(client, app, window, cx));

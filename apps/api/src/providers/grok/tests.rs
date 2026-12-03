@@ -510,7 +510,7 @@ fn the_fingerprint_follows_the_account_not_the_login_path() {
             host: Host::new(&root.path().join("data"), &root.path().join("bots")),
             program: PathBuf::new().into(),
             version: "grok 1.0".into(),
-            login: login.clone(),
+            login: Login::Host(login.clone()),
         }),
     )
     .with_tools("http://127.0.0.1:1/mcp".into());
@@ -543,7 +543,15 @@ fn use_tool_offers_only_the_inline_form_that_names_its_target() {
     std::fs::create_dir(&login).unwrap();
     let host = Host::new(&root.path().join("data"), &root.path().join("bots"));
     let dirs = host.bot_dirs(Uuid::new_v4(), ID).unwrap();
-    grok_home::prepare(&dirs, &login, "grok-4.7", None, "prompt", true).unwrap();
+    grok_home::prepare(
+        &dirs,
+        &Login::Host(login.clone()),
+        "grok-4.7",
+        None,
+        "prompt",
+        true,
+    )
+    .unwrap();
     let config: toml::Value =
         toml::from_str(&std::fs::read_to_string(dirs.provider_home.join("config.toml")).unwrap())
             .unwrap();
@@ -564,7 +572,7 @@ fn provider_homes_link_login_and_keep_grants_out_of_config() {
     let dirs = host.bot_dirs(Uuid::new_v4(), ID).unwrap();
     grok_home::prepare(
         &dirs,
-        &login,
+        &Login::Host(login.clone()),
         "grok-4.7",
         Some("http://127.0.0.1:1234/mcp"),
         "test prompt",
@@ -586,7 +594,15 @@ fn provider_homes_link_login_and_keep_grants_out_of_config() {
             & 0o777,
         0o600
     );
-    grok_home::prepare(&dirs, &login, "grok-4.7", None, "next prompt", false).unwrap();
+    grok_home::prepare(
+        &dirs,
+        &Login::Host(login.clone()),
+        "grok-4.7",
+        None,
+        "next prompt",
+        false,
+    )
+    .unwrap();
     assert!(
         !std::fs::read_to_string(dirs.provider_home.join("config.toml"))
             .unwrap()
@@ -624,7 +640,7 @@ async fn a_turn_on_a_signed_out_host_fails_before_grok_launches() {
             host: Host::new(&root.path().join("data"), &root.path().join("bots")),
             program: root.path().join("missing-grok").into(),
             version: "grok 1.0".into(),
-            login: login.clone(),
+            login: Login::Host(login.clone()),
         }),
     );
     let signed_out = "Grok isn't signed in on this server. Run `grok login --device-code` there, \
@@ -664,7 +680,7 @@ pub(crate) fn pinned_fingerprints() -> Vec<(String, &'static str, String)> {
             host: Host::new(std::path::Path::new("/data"), std::path::Path::new("/bots")),
             program: PathBuf::new().into(),
             version: "grok 1.0".into(),
-            login: PathBuf::from("/nonexistent-grok-login"),
+            login: Login::Host(PathBuf::from("/nonexistent-grok-login")),
         }),
     )
     .with_tools("http://127.0.0.1:1/mcp".into());
@@ -705,7 +721,7 @@ async fn a_stopped_turn_records_no_session() {
             host: Host::new(&root.path().join("data"), &root.path().join("bots")),
             program: root.path().join("missing-grok").into(),
             version: "grok 1.0".into(),
-            login,
+            login: Login::Host(login),
         }),
     );
     let mut input = crate::providers::cli::session::tests::input();
@@ -719,4 +735,38 @@ async fn a_stopped_turn_records_no_session() {
     stop.request();
     assert_eq!(grok.run(input, &sink, stop).await, TurnOutcome::Interrupted);
     assert!(sink.sessions.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_gateway_turn_names_the_gateway_on_its_model_and_keeps_the_key_out_of_files() {
+    let root = tempfile::tempdir().unwrap();
+    let host = Host::new(&root.path().join("data"), &root.path().join("bots"));
+    let dirs = host.bot_dirs(Uuid::new_v4(), ID).unwrap();
+    std::fs::write(
+        dirs.provider_home.join("auth.json"),
+        "an earlier host login link",
+    )
+    .unwrap();
+    let gateway = std::sync::Arc::new(crate::providers::access::Gateway {
+        base: crate::providers::access::BaseUrl::parse("http://127.0.0.1:8317/").unwrap(),
+        key: "proxy-key-never-on-disk".to_owned().into(),
+    });
+    let login = Login::Proxy(gateway);
+    grok_home::prepare(&dirs, &login, "grok-4.7", None, "prompt", true).unwrap();
+    let text = std::fs::read_to_string(dirs.provider_home.join("config.toml")).unwrap();
+    assert!(!text.contains("proxy-key-never-on-disk"));
+    let config: toml::Value = toml::from_str(&text).unwrap();
+    let model = &config["model"]["grok-4.7"];
+    assert_eq!(model["base_url"].as_str(), Some("http://127.0.0.1:8317/v1"));
+    assert_eq!(model["env_key"].as_str(), Some("ELSE_PROXY_KEY"));
+    assert_eq!(model["api_backend"].as_str(), Some("chat_completions"));
+    assert!(
+        !dirs.provider_home.join("auth.json").exists(),
+        "no session token to fall back to"
+    );
+    let env = login.env(&dirs.provider_home);
+    assert!(env.contains(&("ELSE_PROXY_KEY".into(), "proxy-key-never-on-disk".into())));
+    assert!(!env.iter().any(|(k, _)| k == "XAI_API_KEY"));
+    assert!(!login.signed_out(), "a gateway needs no host login");
+    assert_eq!(login.account(), "proxy:http://127.0.0.1:8317");
 }

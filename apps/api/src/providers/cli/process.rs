@@ -118,15 +118,63 @@ impl Drop for Scope {
 }
 
 /// The tail of a process's stderr, collected in the background, with the
-/// launch's tool grant hidden. Updated at each complete line.
+/// launch's tool grant and gateway key hidden. Updated at each complete
+/// line.
+/// Launch variables whose values never appear in a published stderr tail.
+const SECRET_ENV: &[&str] = &[
+    GRANT_ENV,
+    crate::providers::access::KEY_ENV,
+    "ANTHROPIC_AUTH_TOKEN",
+    "XAI_API_KEY",
+];
+
+/// The credential values a launch env carries, hidden from everything the
+/// CLI prints: a provider may echo one in an error, such as a gateway
+/// quoting the key it refused.
+#[derive(Clone, Default)]
+pub struct Secrets(Vec<Vec<u8>>);
+
+impl Secrets {
+    pub fn of(env: &[(String, String)]) -> Self {
+        Self(
+            env.iter()
+                .filter(|(key, value)| SECRET_ENV.contains(&key.as_str()) && !value.is_empty())
+                .map(|(_, value)| value.clone().into_bytes())
+                .collect(),
+        )
+    }
+
+    pub fn hide(&self, bytes: &mut Vec<u8>) {
+        for secret in &self.0 {
+            hide(bytes, secret);
+        }
+    }
+
+    /// Hide every secret in the strings of a decoded message. Only text is
+    /// touched, so numbers and field names keep their protocol meaning, and
+    /// an escaped key is matched once JSON has unescaped it.
+    pub fn hide_in(&self, value: &mut serde_json::Value) {
+        if self.0.is_empty() {
+            return;
+        }
+        match value {
+            serde_json::Value::String(text) => {
+                let mut bytes = std::mem::take(text).into_bytes();
+                self.hide(&mut bytes);
+                *text = String::from_utf8_lossy(&bytes).into_owned();
+            }
+            serde_json::Value::Array(items) => items.iter_mut().for_each(|v| self.hide_in(v)),
+            serde_json::Value::Object(fields) => fields.values_mut().for_each(|v| self.hide_in(v)),
+            _ => {}
+        }
+    }
+}
+
 pub struct Stderr(watch::Receiver<String>);
 
 impl Stderr {
     pub fn collect(stderr: ChildStderr, env: &[(String, String)]) -> Self {
-        let grant = env
-            .iter()
-            .find(|(key, value)| key == GRANT_ENV && !value.is_empty())
-            .map(|(_, value)| value.clone().into_bytes());
+        let secrets = Secrets::of(env);
         let (published, tail) = watch::channel(String::new());
         tokio::spawn(async move {
             let mut stderr = stderr;
@@ -138,9 +186,7 @@ impl Stderr {
                 }
                 tail.extend_from_slice(&buf[..n]);
                 // Hidden before trimming, so a cut never splits a grant.
-                if let Some(grant) = &grant {
-                    hide(&mut tail, grant);
-                }
+                secrets.hide(&mut tail);
                 if tail.len() > STDERR_TAIL * 2 {
                     tail.drain(..tail.len() - STDERR_TAIL);
                 }
@@ -164,7 +210,7 @@ impl Stderr {
     }
 }
 
-const HIDDEN: &[u8] = b"[tool grant]";
+const HIDDEN: &[u8] = b"[hidden]";
 
 fn hide(tail: &mut Vec<u8>, grant: &[u8]) {
     let mut from = 0;
@@ -197,6 +243,6 @@ mod tests {
         let grant = b"tg_secret";
         let mut tail = b"a tg_secret b tg_secrettg_secret".to_vec();
         hide(&mut tail, grant);
-        assert_eq!(tail, b"a [tool grant] b [tool grant][tool grant]");
+        assert_eq!(tail, b"a [hidden] b [hidden][hidden]");
     }
 }

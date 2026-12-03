@@ -18,6 +18,7 @@ pub mod outgoing_drafts;
 pub mod owner_notices;
 pub mod owner_questions;
 pub mod profiles;
+pub mod provider_access;
 pub mod reads;
 pub mod routines;
 pub mod rules;

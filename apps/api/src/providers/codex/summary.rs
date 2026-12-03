@@ -56,16 +56,13 @@ impl Codex {
         let dirs = host
             .bot_dirs(bot_id, "codex-summary")
             .map_err(|e| SummaryError::Failed(e.to_string()))?;
-        codex_home::prepare(&dirs, &ready.login, None, false)
+        let env = codex_home::prepare(&dirs, &ready.login, None, false)
             .map_err(|e| SummaryError::Failed(e.to_string()))?;
         let mut spec = LaunchSpec {
             turn_id: uuid::Uuid::new_v4(),
             program: ready.program.current().await.map_err(unavailable)?,
             args: Vec::new(),
-            env: vec![(
-                "CODEX_HOME".into(),
-                dirs.provider_home.to_string_lossy().into_owned(),
-            )],
+            env,
             dirs,
         };
         spec.args = tokio::select! {

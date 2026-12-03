@@ -110,7 +110,14 @@ impl Parts {
         secret_key: Arc<SecretKey>,
         pool: SqlitePool,
     ) -> Self {
-        let (registry, summarizer) = crate::providers::build(config).await;
+        let (registry, summarizer) = crate::providers::build(
+            config,
+            Some(crate::providers::access::Source::new(
+                pool.clone(),
+                secret_key.clone(),
+            )),
+        )
+        .await;
         Self {
             owner_token,
             secret_key,

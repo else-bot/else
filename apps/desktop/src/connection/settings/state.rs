@@ -67,7 +67,7 @@ pub(in crate::connection) struct Settings {
     /// Private, so an editor can only leave through [`Settings::set_servers`].
     servers: ServerPage,
     pub focus: FocusHandle,
-    pub navigation_focus: [FocusHandle; 10],
+    pub navigation_focus: [FocusHandle; 11],
 }
 
 impl Settings {

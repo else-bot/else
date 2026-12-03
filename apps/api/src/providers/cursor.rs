@@ -50,12 +50,13 @@ pub static DEFINITION: Definition = Definition {
     model_note: "",
     effort_note: " Cursor names the effort in the model ID, such as gpt-5.5-high.",
     tier_note: " Choose a model ID ending in -fast for its fast variant.",
+    proxy: None,
     build,
 };
 
 fn build<'w>(wiring: &'w super::Wiring<'_>) -> futures_util::future::BoxFuture<'w, super::Built> {
     let (host, bin) = (wiring.host.clone(), wiring.config.cursor_bin.clone());
-    let probe: turn::Probe<Login> = Box::new(move || {
+    let probe: turn::Probe<Login> = Box::new(move |_| {
         let (host, bin) = (host.clone(), bin.clone());
         Box::pin(async move {
             let program = lookup(
@@ -130,7 +131,7 @@ impl Cursor {
     pub async fn detect(host: Option<Host>, program: Option<PathBuf>, login: Login) -> Self {
         Self::probed(
             CursorCli,
-            Box::new(move || {
+            Box::new(move |_| {
                 let (host, program, login) = (host.clone(), program.clone(), login.clone());
                 Box::pin(ready(host, Ok(program.map(Into::into)), login))
             }),

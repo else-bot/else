@@ -24,6 +24,7 @@ pub mod maintenance;
 pub mod mcp;
 pub mod notices;
 pub mod outgoing;
+pub mod provider_access;
 pub mod questions;
 pub mod routines;
 pub mod rules;

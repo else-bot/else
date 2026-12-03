@@ -97,7 +97,7 @@ async fn probe_native_tools(tools: Option<(String, String)>) {
     let dirs = host.bot_dirs(Uuid::new_v4(), "codex").unwrap();
     codex_home::prepare(
         &dirs,
-        &auth,
+        &codex_home::Login::Host(auth.clone()),
         tools.as_ref().map(|(url, _)| url.as_str()),
         true,
     )

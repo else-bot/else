@@ -72,7 +72,11 @@ async fn cursor(host: &Host, tool_url: &str) -> (Cursor, String) {
     provider
         .models()
         .unwrap()
-        .listed(listed, chrono::Utc::now())
+        .listed(
+            listed,
+            chrono::Utc::now(),
+            else_api::providers::models::DIRECT,
+        )
         .unwrap();
     (provider, model)
 }

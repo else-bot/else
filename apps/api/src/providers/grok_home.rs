@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::json;
 
+use super::access::{Gateway, KEY_ENV};
 use super::cli::files::{GRANT_ENV, link_login, replace_private};
 use super::host::BotDirs;
 use crate::app::tools::SERVER_NAME;
@@ -22,6 +23,71 @@ pub const HOST_TOOLS: &[(&str, &str)] = &[
 /// The turn's packet, given as Grok's prompt file.
 pub const PROMPT_FILE: &str = "prompt.txt";
 pub const MCP_TOOLS: &[&str] = &["search_tool", "use_tool"];
+
+/// What a launch's Grok signs in with: the host's Grok home, which holds
+/// its login, or a CLIProxyAPI gateway, which leaves no session token or
+/// `XAI_API_KEY` to fall back to.
+#[derive(Debug, Clone)]
+pub enum Login {
+    Host(PathBuf),
+    Proxy(std::sync::Arc<Gateway>),
+}
+
+impl Login {
+    pub fn gateway(&self) -> Option<&Gateway> {
+        match self {
+            Self::Host(_) => None,
+            Self::Proxy(gateway) => Some(gateway),
+        }
+    }
+
+    /// Whether the host login is missing; a gateway never needs it.
+    pub fn signed_out(&self) -> bool {
+        match self {
+            Self::Host(home) => signed_out(home),
+            Self::Proxy(_) => false,
+        }
+    }
+
+    /// A stable, non-secret identity for session fingerprints.
+    pub fn account(&self) -> String {
+        match self {
+            Self::Host(home) => host_account(home),
+            Self::Proxy(gateway) => gateway.account(),
+        }
+    }
+
+    /// The environment of a launch on `home`.
+    pub fn env(&self, home: &Path) -> Vec<(String, String)> {
+        let mut env = env(home);
+        env.extend(self.gateway().map(Gateway::env));
+        env
+    }
+}
+
+/// The configuration `grok models` lists a gateway's catalog with. Grok
+/// fetches it with `XAI_API_KEY` only, which [`listing_env`] sets.
+pub fn listing_config(gateway: &Gateway) -> std::io::Result<String> {
+    let endpoints = json!({ "endpoints": { "models_base_url": gateway.base.v1() } });
+    Ok(format!("{CONFIG}\n{}", toml(&endpoints)?))
+}
+
+/// The configuration a connection test runs `model` with: the model on
+/// the gateway with its own key, as a turn runs it.
+pub fn trial_config(gateway: &Gateway, model: &str) -> std::io::Result<String> {
+    let trial = json!({ "model": { model: {
+        "base_url": gateway.base.v1(),
+        "env_key": KEY_ENV,
+        "api_backend": "chat_completions",
+    } } });
+    Ok(format!("{CONFIG}\n{}", toml(&trial)?))
+}
+
+pub fn listing_env(home: &Path, gateway: &Gateway) -> Vec<(String, String)> {
+    let mut env = env(home);
+    env.push(("XAI_API_KEY".into(), gateway.key.as_str().to_owned()));
+    env
+}
 
 pub fn host_home() -> Option<PathBuf> {
     std::env::var_os("GROK_HOME")
@@ -127,13 +193,20 @@ default_skills_installs_purged = true
 
 pub fn prepare(
     dirs: &BotDirs,
-    login: &Path,
+    login: &Login,
     model: &str,
     tool_url: Option<&str>,
     prompt: &str,
     host_tools: bool,
 ) -> std::io::Result<()> {
-    link_login(&dirs.provider_home, "auth.json", &login.join("auth.json"))?;
+    let auth = dirs.provider_home.join("auth.json");
+    match login {
+        Login::Host(home) => link_login(&dirs.provider_home, "auth.json", &home.join("auth.json"))?,
+        Login::Proxy(_) => match fs::remove_file(&auth) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        },
+    }
     // Grok checks permission on use_tool's requested name before resolving
     // it, so a headless turn cancels on a name Grok would refuse, such as
     // search_tool or mcp__elsebot__<tool>, unless the name is allowed through
@@ -146,6 +219,14 @@ pub fn prepare(
     // inside the file, so protocol::Tracker could not check the call. Grok
     // drops that form for a model that declares no root-union schemas.
     launch["model"] = json!({ model: { "supports_tool_schema_root_union": false } });
+    // The model's own endpoint and key: Grok then sends it neither the
+    // session token nor XAI_API_KEY.
+    if let Some(gateway) = login.gateway() {
+        let entry = &mut launch["model"][model];
+        entry["base_url"] = json!(gateway.base.v1());
+        entry["env_key"] = json!(KEY_ENV);
+        entry["api_backend"] = json!("chat_completions");
+    }
     if !host_tools {
         launch["permission"]["deny"] = json!(["Read(**)"]);
     }

@@ -22,7 +22,7 @@ async fn codex_runs_with_host_tools_and_the_shared_login() {
         return;
     }
     let dirs = fx.host.bot_dirs(Uuid::new_v4(), "codex").unwrap();
-    codex_home::prepare(&dirs, &auth, None, true).unwrap();
+    codex_home::prepare(&dirs, &codex_home::Login::Host(auth.clone()), None, true).unwrap();
     let launch = |args: &[&str]| LaunchSpec {
         turn_id: Uuid::new_v4(),
         dirs: dirs.clone(),
@@ -194,7 +194,13 @@ async fn first_model_request(
     let (url, requests, mcp_calls) = mock_backend().await;
     let dirs = fx.host.bot_dirs(Uuid::new_v4(), "codex").unwrap();
     let login = fx.data.join("no-login.json");
-    codex_home::prepare(&dirs, &login, Some(&format!("{url}/mcp")), host_tools).unwrap();
+    codex_home::prepare(
+        &dirs,
+        &codex_home::Login::Host(login.clone()),
+        Some(&format!("{url}/mcp")),
+        host_tools,
+    )
+    .unwrap();
     let mut launch = LaunchSpec {
         turn_id: Uuid::new_v4(),
         dirs: dirs.clone(),
@@ -268,7 +274,7 @@ async fn codex_offers_a_connector_event_no_native_tools() {
     let login = fx.data.join("no-login.json");
     codex_home::prepare(
         &dirs,
-        &login,
+        &codex_home::Login::Host(login.clone()),
         Some("http://127.0.0.1:1/tools/v1/mcp"),
         false,
     )

@@ -9,6 +9,7 @@ mod icon_editor;
 mod loaded;
 mod mcp;
 mod pane;
+mod providers;
 mod server_keys;
 mod server_rail;
 mod server_views;

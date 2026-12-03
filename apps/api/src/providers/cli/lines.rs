@@ -24,6 +24,7 @@ pub enum LineError {
 pub struct JsonLines<R> {
     frames: FramedRead<R, AnyDelimiterCodec>,
     label: &'static str,
+    secrets: super::process::Secrets,
 }
 
 impl<R: AsyncRead + Unpin> JsonLines<R> {
@@ -32,7 +33,14 @@ impl<R: AsyncRead + Unpin> JsonLines<R> {
         Self {
             frames: FramedRead::new(reader, codec),
             label,
+            secrets: super::process::Secrets::default(),
         }
+    }
+
+    /// Hide `secrets` in the text of every value read.
+    pub fn hiding(mut self, secrets: super::process::Secrets) -> Self {
+        self.secrets = secrets;
+        self
     }
 
     /// The next value; `None` at the end of the output. A final line without
@@ -52,9 +60,10 @@ impl<R: AsyncRead + Unpin> JsonLines<R> {
             if line.iter().all(u8::is_ascii_whitespace) {
                 continue;
             }
-            return serde_json::from_slice(&line)
-                .map(Some)
-                .map_err(|e| LineError::Malformed(self.label, e.to_string()));
+            let mut value: Value = serde_json::from_slice(&line)
+                .map_err(|e| LineError::Malformed(self.label, e.to_string()))?;
+            self.secrets.hide_in(&mut value);
+            return Ok(Some(value));
         }
     }
 }
@@ -101,5 +110,30 @@ mod tests {
         ));
         assert_eq!(lines.next().await, Ok(Some(serde_json::json!({"b": 2}))));
         assert_eq!(lines.next().await, Ok(None));
+    }
+
+    /// A provider error that quotes the gateway key reaches no caller.
+    #[tokio::test]
+    async fn a_launch_credential_in_a_line_is_hidden() {
+        let env = [
+            ("ELSE_PROXY_KEY".to_owned(), "sk-gateway-123".to_owned()),
+            ("ANTHROPIC_AUTH_TOKEN".to_owned(), "123".to_owned()),
+            ("PATH".to_owned(), "/usr/bin".to_owned()),
+        ];
+        let data =
+            &b"{\"id\":123,\"error\":{\"message\":\"key sk-gateway-123 refused on /usr/bin\",\
+                       \"data\":[\"sk\\u002dgateway-123\"]}}\n"[..];
+        let mut lines =
+            JsonLines::new(data, "Test").hiding(super::super::process::Secrets::of(&env));
+        assert_eq!(
+            lines.next().await,
+            Ok(Some(serde_json::json!({
+                "id": 123,
+                "error": {
+                    "message": "key [hidden] refused on /usr/bin",
+                    "data": ["[hidden]"],
+                }
+            })))
+        );
     }
 }

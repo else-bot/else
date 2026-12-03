@@ -744,6 +744,14 @@ pub trait Provider: Send + Sync {
     async fn reprobe(&self) -> Availability {
         self.availability()
     }
+    /// Start no turn until the next [`Provider::reroute`]: the provider's
+    /// stored route is about to change.
+    fn fence(&self) {}
+    /// Check readiness again after the provider's stored route changed. No
+    /// turn starts on the old route once this is called.
+    async fn reroute(&self) -> Availability {
+        self.reprobe().await
+    }
     /// Whether accepted turns snapshot a saved profile for this provider.
     fn uses_profile(&self) -> bool;
     /// Reject a profile the adapter cannot apply exactly. No substitution.
@@ -754,6 +762,17 @@ pub trait Provider: Send + Sync {
         None
     }
     /// Ask the installed CLI which models it runs now.
+    /// Send one short no-tool request for `model` through `gateway`, with
+    /// the provider's real CLI and protocol.
+    async fn try_gateway(
+        &self,
+        gateway: crate::providers::access::Gateway,
+        model: &str,
+    ) -> Result<(), String> {
+        let _ = (gateway, model);
+        Err(format!("{} cannot use a CLIProxyAPI gateway", self.label()))
+    }
+
     async fn list_models(&self) -> Result<Vec<crate::providers::models::Listed>, String> {
         Err(format!("{} does not list its models", self.label()))
     }

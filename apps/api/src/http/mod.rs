@@ -23,6 +23,7 @@ pub mod onboarding;
 pub mod outgoing_drafts;
 pub(crate) mod outgoing_tools;
 mod owner_tools;
+mod provider_access;
 pub mod questions;
 pub mod routines;
 pub mod rules;
@@ -156,6 +157,7 @@ pub fn router(config: &Config, state: Arc<AppState>) -> Router {
         connectors::routes(),
         socials::routes(),
         settings::routes(),
+        provider_access::routes(),
         backups::routes(),
         shared_mcp::routes(),
         skills::routes(),
@@ -384,12 +386,29 @@ pub(super) async fn recheck_provider(
 ) -> ProviderInfo {
     let recheck = provider.reprobe();
     let _ = tokio::time::timeout(crate::providers::RECHECK_WAIT, recheck).await;
-    if provider.availability() == Availability::Available {
+    let _ = refresh_if_available(state, provider);
+    provider_capabilities(state, provider).await
+}
+
+/// Start listing `provider`'s models if it can run. The listing goes on
+/// when the returned handle is dropped.
+pub(super) fn refresh_if_available(
+    state: &AppState,
+    provider: &Arc<dyn crate::app::providers::Provider>,
+) -> Option<tokio::task::JoinHandle<()>> {
+    (provider.availability() == Availability::Available).then(|| {
         let (provider, cache) = (provider.clone(), state.model_cache.clone());
         tokio::spawn(async move {
             crate::providers::models::refresh(std::slice::from_ref(&provider), &cache).await;
-        });
-    }
+        })
+    })
+}
+
+/// `provider` as capabilities list it.
+async fn provider_capabilities(
+    state: &AppState,
+    provider: &Arc<dyn crate::app::providers::Provider>,
+) -> ProviderInfo {
     let configured = configured_profiles(&state.db).await;
     provider_info(provider.as_ref(), configured.as_deref())
 }

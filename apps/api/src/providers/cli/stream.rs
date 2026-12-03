@@ -11,7 +11,7 @@ use tokio::process::{ChildStdin, ChildStdout};
 
 use super::attempt::{self, Channel, Ended, Protocol, SendError};
 use super::lines::JsonLines;
-use super::process::{Finish, Scope, Stderr};
+use super::process::{Finish, Scope, Secrets, Stderr};
 use super::session::PreparedTurn;
 use crate::app::providers::{Stop, TurnOutcome, TurnSink};
 use crate::providers::host::{Host, LaunchSpec};
@@ -98,7 +98,7 @@ impl StreamAttempt {
         Ok(Self {
             scope,
             stdin,
-            events: JsonLines::new(stdout, label),
+            events: JsonLines::new(stdout, label).hiding(Secrets::of(&spec.env)),
             stderr: Stderr::collect(stderr, &spec.env),
             interrupt,
             label,
