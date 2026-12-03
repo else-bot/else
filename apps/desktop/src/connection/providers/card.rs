@@ -195,7 +195,6 @@ enum Status {
     ReloadFailed(String),
 }
 
-/// What the provider list shows for one card.
 pub(super) struct Summary {
     pub label: SharedString,
     pub route: SharedString,
@@ -246,7 +245,6 @@ impl Card {
 
     pub(super) fn summary(&self, cx: &App) -> Summary {
         let route = match (&self.saved.mode, &self.saved.proxy) {
-            _ if !self.saved.available => "Unavailable".to_owned(),
             (Mode::Proxy, Some(proxy)) => format!("Proxy · {}", host(&proxy.base_url)),
             (Mode::Proxy, None) => "CLIProxyAPI".to_owned(),
             (Mode::Direct, _) => "Direct CLI login".to_owned(),
@@ -262,11 +260,17 @@ impl Card {
         }
     }
 
+    /// After an unconfirmed save the local snapshot may be stale, so
+    /// Revert reloads the server's settings instead of restoring it.
     fn revert(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.locked() {
             return;
         }
-        self.replace(self.saved.clone(), Status::Idle, window, cx);
+        if matches!(self.status, Status::SaveUnconfirmed(_)) {
+            self.reload(window, cx);
+        } else {
+            self.replace(self.saved.clone(), Status::Idle, window, cx);
+        }
         cx.notify();
     }
 
@@ -293,14 +297,24 @@ impl Card {
         cx.notify();
     }
 
-    fn choose_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
-        if !self.locked()
-            && let Some(form) = &mut self.form
-            && form.mode != mode
-        {
-            form.mode = mode;
-            self.edited(true, cx);
+    /// A Direct save keeps the saved proxy, so leaving Proxy drops the
+    /// proxy draft rather than hiding edits that would never be saved.
+    fn choose_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
+        if self.locked() || self.form.as_ref().is_none_or(|form| form.mode == mode) {
+            return;
         }
+        if mode == Mode::Direct {
+            self.form = Some(Form::new(
+                &self.saved,
+                self.credentials.as_deref().unwrap_or_default(),
+                window,
+                cx,
+            ));
+        }
+        if let Some(form) = &mut self.form {
+            form.mode = mode;
+        }
+        self.edited(true, cx);
     }
 
     fn edit_model(&mut self, model: &str, show: bool, window: &mut Window, cx: &mut Context<Self>) {

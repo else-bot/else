@@ -5,8 +5,9 @@ use super::*;
 use crate::controls::{Control as _, Scale, Tier};
 use crate::panel_kit::page_heading;
 use else_wire::provider_access::Credential;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::h_flex;
+use gpui_kit::component::{FocusableExt as _, Selectable as _};
 
 async fn vault_credentials(client: Arc<Client>) -> Result<Arc<[Credential]>, ClientError> {
     let entries = client.vault().await?;
@@ -107,8 +108,9 @@ impl View {
 }
 
 impl Render for View {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        let stacked = window.viewport_size().width < STACK_BELOW;
         let page = v_flex().gap_5().child(page_heading(
             "Providers",
             "Choose how each provider connects on this server.",
@@ -160,15 +162,19 @@ impl Render for View {
                     )
                 })
                 .when_some(cards.get(*selected).cloned(), |page, detail| {
+                    let frame = if stacked {
+                        v_flex()
+                    } else {
+                        h_flex().items_stretch()
+                    };
                     page.child(
-                        h_flex()
+                        frame
                             .w_full()
-                            .items_stretch()
                             .rounded(theme.radius_lg)
                             .border_1()
                             .border_color(theme.border)
                             .overflow_hidden()
-                            .child(self.provider_list(cards, *selected, cx))
+                            .child(Self::provider_list(cards, *selected, stacked, cx))
                             .child(detail),
                     )
                 }),
@@ -176,79 +182,106 @@ impl Render for View {
     }
 }
 
+/// Below this window width the provider list sits above the detail pane,
+/// so the pane keeps room for its side-by-side fields.
+const STACK_BELOW: Pixels = px(1000.);
+
 impl View {
     fn provider_list(
-        &self,
         cards: &[Entity<card::Card>],
         selected: usize,
+        stacked: bool,
         cx: &mut Context<Self>,
     ) -> Div {
         let theme = cx.theme().clone();
-        v_flex()
-            .w(px(220.))
-            .flex_none()
-            .p_1p5()
+        let list = if stacked {
+            h_flex().flex_wrap().border_b_1()
+        } else {
+            v_flex().w(px(220.)).flex_none().border_r_1()
+        };
+        list.p_1p5()
             .gap_0p5()
-            .border_r_1()
             .border_color(theme.border)
             .bg(theme.foreground.opacity(0.02))
             .children(cards.iter().enumerate().map(|(index, card)| {
                 let summary = card.read(cx).summary(cx);
                 let current = index == selected;
-                let dot = if summary.available {
-                    theme.success
+                let (dot, availability) = if summary.available {
+                    (theme.success, "available")
                 } else {
-                    theme.danger
+                    (theme.danger, "unavailable")
                 };
-                h_flex()
-                    .id(("provider-row", index))
-                    .w_full()
-                    .gap_2p5()
-                    .items_center()
+                Button::new(("provider-row", index))
+                    .focus_ring(false)
+                    .ghost()
+                    .selected(current)
+                    .toggled(current)
+                    .cursor_pointer()
+                    .when(stacked, |row| row.w(px(200.)))
+                    .when(!stacked, |row| row.w_full())
+                    .h_auto()
                     .px_2p5()
                     .py_2()
                     .rounded(theme.radius)
-                    .when(current, |row| row.bg(theme.foreground.opacity(0.08)))
-                    .when(!current, |row| {
-                        row.cursor_pointer()
-                            .hover(|style| style.bg(theme.foreground.opacity(0.04)))
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                if let State::Ready { selected, .. } = &mut view.state {
-                                    *selected = index;
-                                    cx.notify();
-                                }
-                            }))
-                    })
-                    .child(card::monogram(&summary.label, cx))
+                    .accessibility_label(format!(
+                        "{}, {}, {availability}{}",
+                        summary.label,
+                        summary.route,
+                        if summary.dirty {
+                            ", unsaved changes"
+                        } else {
+                            ""
+                        }
+                    ))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        if let State::Ready { selected, .. } = &mut view.state {
+                            *selected = index;
+                            cx.notify();
+                        }
+                    }))
                     .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
+                        h_flex()
+                            .w_full()
+                            .gap_2p5()
+                            .items_center()
+                            .child(card::monogram(&summary.label, cx))
                             .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(summary.label.clone()),
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_left()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(summary.label.clone()),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .gap_1p5()
+                                            .items_center()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(
+                                                div()
+                                                    .size(px(6.))
+                                                    .flex_none()
+                                                    .rounded_full()
+                                                    .bg(dot),
+                                            )
+                                            .child(div().min_w_0().truncate().child(summary.route)),
+                                    ),
                             )
-                            .child(
-                                h_flex()
-                                    .gap_1p5()
-                                    .items_center()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(div().size(px(6.)).flex_none().rounded_full().bg(dot))
-                                    .child(div().min_w_0().truncate().child(summary.route)),
-                            ),
+                            .when(summary.dirty, |row| {
+                                row.child(
+                                    div()
+                                        .size(px(6.))
+                                        .flex_none()
+                                        .rounded_full()
+                                        .bg(theme.foreground),
+                                )
+                            }),
                     )
-                    .when(summary.dirty, |row| {
-                        row.child(
-                            div()
-                                .size(px(6.))
-                                .flex_none()
-                                .rounded_full()
-                                .bg(theme.foreground),
-                        )
-                    })
             }))
     }
 }

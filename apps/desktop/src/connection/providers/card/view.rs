@@ -1,12 +1,12 @@
 use super::*;
-use crate::controls::{DISABLED_OPACITY, field_style, text_field};
+use crate::controls::{field_style, text_field};
 use crate::panel_kit::group_title;
 use else_wire::provider_access::Outcome;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::select::Select;
-use gpui_kit::component::{Disableable as _, FocusableExt as _, Sizable as _};
+use gpui_kit::component::{Disableable as _, FocusableExt as _, Selectable as _, Sizable as _};
 use gpui_kit::component::{Theme, h_flex};
 
 fn mode_label(mode: Mode) -> &'static str {
@@ -132,6 +132,7 @@ impl Render for Card {
             .min_w_0()
             .p_5()
             .gap_5()
+            .overflow_hidden()
             .child(header)
             .when_some(
                 self.saved
@@ -154,6 +155,7 @@ impl Render for Card {
         pane = pane.child(
             section("Connection").child(
                 h_flex()
+                    .flex_wrap()
                     .gap_3()
                     .items_stretch()
                     .child(self.mode_choice(
@@ -234,13 +236,14 @@ impl Render for Card {
         };
         pane.child(
             h_flex()
+                .flex_wrap()
                 .gap_3()
                 .items_center()
                 .pt_4()
                 .border_t_1()
                 .border_color(theme.border)
-                .child(div().flex_1().min_w_0().children(feedback))
-                .child(actions),
+                .child(div().flex_1().min_w(px(160.)).children(feedback))
+                .child(actions.ml_auto()),
         )
     }
 }
@@ -271,46 +274,48 @@ impl Card {
                     .justify_center()
                     .child(div().size(px(6.)).rounded_full().bg(theme.foreground))
             });
-        h_flex()
-            .id(SharedString::from(format!("mode-{}", mode_label(mode))))
+        Button::new(SharedString::from(format!("mode-{}", mode_label(mode))))
+            .focus_ring(false)
+            .ghost()
+            .selected(selected)
+            .toggled(selected)
+            .disabled(locked)
+            .when(!locked, |choice| choice.cursor_pointer())
             .flex_1()
-            .min_w_0()
-            .items_start()
-            .gap_2p5()
+            .min_w(px(200.))
+            .h_auto()
             .px_3p5()
             .py_3()
             .rounded(theme.radius_lg)
-            .border_1()
-            .border_color(if selected {
-                theme.foreground.opacity(0.45)
-            } else {
-                theme.border
-            })
-            .when(selected, |choice| choice.bg(theme.foreground.opacity(0.05)))
-            .when(locked, |choice| choice.opacity(DISABLED_OPACITY))
-            .when(!locked && !selected, |choice| {
+            .when(selected, |choice| {
                 choice
-                    .cursor_pointer()
-                    .hover(|style| style.bg(theme.foreground.opacity(0.04)))
-                    .on_click(cx.listener(move |card, _, _, cx| card.choose_mode(mode, cx)))
+                    .border_1()
+                    .border_color(theme.foreground.opacity(0.45))
             })
-            .child(mark)
+            .bg(theme.foreground.opacity(if selected { 0.06 } else { 0.03 }))
+            .accessibility_label(format!("{}. {}", mode_label(mode), mode_description(mode)))
+            .on_click(cx.listener(move |card, _, window, cx| card.choose_mode(mode, window, cx)))
             .child(
-                v_flex()
-                    .min_w_0()
-                    .gap_0p5()
-                    .child(label(mode_label(mode)))
-                    .child(note(mode_description(mode), theme.muted_foreground)),
+                h_flex().w_full().items_start().gap_2p5().child(mark).child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_0p5()
+                        .text_left()
+                        .whitespace_normal()
+                        .child(label(mode_label(mode)))
+                        .child(note(mode_description(mode), theme.muted_foreground)),
+                ),
             )
     }
 
     fn listed_models(&self, theme: &Theme) -> Div {
-        let shown = self.saved.shown_models.join(", ");
+        let shown = self.saved.listed_models.join(", ");
         note(
             if shown.is_empty() {
-                "No models are shown.".to_owned()
+                "The CLI lists no models.".to_owned()
             } else {
-                shown
+                format!("Listed by the CLI: {shown}")
             },
             theme.muted_foreground,
         )
@@ -358,16 +363,17 @@ impl Card {
             .gap_4()
             .child(
                 h_flex()
+                    .flex_wrap()
                     .gap_3()
                     .items_start()
                     .child(
-                        v_flex().flex_1().min_w_0().gap_1()
+                        v_flex().flex_1().min_w(px(200.)).gap_1()
                             .child(field_label("Base URL"))
                             .child(text_field(Input::new(&form.url), cx).aria_label("Proxy base URL").disabled(locked))
                             .child(note(self.saved.url_hint.clone(), theme.muted_foreground)),
                     )
                     .child(
-                        v_flex().flex_1().min_w_0().gap_1()
+                        v_flex().flex_1().min_w(px(200.)).gap_1()
                             .child(field_label("Vault credential"))
                             .child(picker(&form.credential, "Vault credential", "Choose a Vault variable", locked || no_credentials || self.credentials.is_none(), cx))
                             .when_some(missing, |field, message| field.child(note(message, theme.warning)))
@@ -438,10 +444,11 @@ impl Card {
             .child(chips)
             .child(
                 h_flex()
+                    .flex_wrap()
                     .gap_2()
-                    .child(div().flex_1().min_w_0().child(picker(&form.add_model, "Add model", "Add a listed model", locked || no_choices, cx)))
+                    .child(div().flex_1().min_w(px(180.)).child(picker(&form.add_model, "Add model", "Add a listed model", locked || no_choices, cx)))
                     .child(
-                        div().flex_1().child(
+                        div().flex_1().min_w(px(140.)).child(
                             text_field(Input::new(&form.model_id), cx)
                                 .aria_label("Model ID to add")
                                 .disabled(locked),
