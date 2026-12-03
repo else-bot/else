@@ -209,9 +209,9 @@ fn an_unannounced_model_fails_the_turn_with_what_the_owner_can_do() {
     assert_eq!(violation.code, FailureCode::ProfileMismatch);
     assert_eq!(
         violation.message,
-        "Claude answered with claude-opus-4-8 instead of the chosen claude-haiku-5-5, \
-         so else.bot stopped the turn. Send the message again, or choose another model \
-         for this bot."
+        "Claude answered with claude-opus-4-8, likely a fallback on Anthropic's side. \
+         else.bot stopped the turn because this bot is set to claude-haiku-5-5. Send the \
+         message again, or choose another model for this bot."
     );
 }
 
@@ -261,10 +261,19 @@ fn the_built_in_agent_list_alone_is_not_a_violation_but_its_activity_is() {
         violation.message,
         "Claude reported native agent activity (task_started, mcp_task, elsebot/computer_run)"
     );
-    let violation = tracker()
+    let mut t = tracker();
+    t.on(
+        &json!({"type":"assistant","message":{"model":"claude-haiku-5-5","content":[
+        {"type":"tool_use","id":"toolu_1","name":"Agent","input":{}}]}}),
+    )
+    .unwrap();
+    let violation = t
         .on(&json!({"type":"assistant","parent_tool_use_id":"toolu_1","message":{"model":"claude-haiku-5-5","content":[]}}))
         .unwrap_err();
-    assert!(violation.message.contains("sub-agent"));
+    assert_eq!(
+        violation.message,
+        "Claude ran a native sub-agent through Agent"
+    );
 }
 
 fn heartbeat(parent: &str, tool: &str) -> Value {
@@ -698,10 +707,32 @@ fn an_api_error_fails_the_turn_with_the_clis_message() {
         failed,
         "an API error as the deadline fires is not the interruption"
     );
-    let model_output = json!({"type":"assistant","message":{"model":"<synthetic>","content":[]}});
+}
+
+#[test]
+fn an_unflagged_synthetic_message_is_the_clis_own_not_a_model_mismatch() {
+    let mut t = tracker();
+    t.on(&init(claude_home::tool_names(), connected())).unwrap();
+    t.on(&json!({"type":"user","uuid":"u-1","isReplay":true}))
+        .unwrap();
+    let failure = "API Error: 529 Overloaded";
+    let report = json!({"type":"assistant",
+        "message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":failure}]}});
+    assert_eq!(t.on(&report), Ok(Emitted::new()));
+    let Ok(events) = t.on(&json!({"type":"result","subtype":"success","is_error":true,
+        "result":failure,"num_turns":1}))
+    else {
+        panic!("the result is accepted");
+    };
+    let Some(Event::Finished(result)) = events.last() else {
+        panic!("the result finishes the turn");
+    };
     assert_eq!(
-        tracker().on(&model_output).unwrap_err().code,
-        FailureCode::ProfileMismatch
+        t.outcome(result.clone(), None, true),
+        TurnOutcome::Failed {
+            code: FailureCode::ProviderFailed,
+            message: failure.into(),
+        }
     );
 }
 
