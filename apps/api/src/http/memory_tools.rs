@@ -369,7 +369,14 @@ pub(super) async fn view(state: &AppState, grant: &Grant, args: &Value) -> ToolR
     let blocked: Vec<Value> = saved
         .blocked
         .iter()
-        .map(|(reason, jobs)| json!({ "reason": reason, "jobs": jobs }))
+        .map(|b| {
+            json!({
+                "reason": b.reason,
+                "jobs": b.jobs,
+                "ranges": b.ranges.iter().map(|n| json!([n.start, n.span])).collect::<Vec<_>>(),
+                "error": b.error,
+            })
+        })
         .collect();
     let mut result = json!({
         "bot_id": bot_id,

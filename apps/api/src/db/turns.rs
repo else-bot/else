@@ -1164,6 +1164,30 @@ mod background_tests {
     }
 }
 
+/// The conditions under which [`claim_next`] may claim queued turn `t` of
+/// bot `b`, before its per-conversation ordering.
+fn claimable() -> String {
+    format!(
+        "t.status = 'queued' AND NOT t.deferred AND NOT {STEERED} AND NOT {behind}
+         AND b.status = 'active' AND NOT b.cancel_pending
+         AND NOT EXISTS (SELECT 1 FROM turns a
+                         WHERE a.bot_id = t.bot_id AND a.status IN {ACTIVE_STATUSES})",
+        behind = crate::db::routines::behind_unreviewed_run()
+    )
+}
+
+/// Whether a queued turn could take a provider slot now, which a memory
+/// summary yields to. A turn that waits on something else, such as its
+/// bot's running turn, does not count.
+pub async fn any_claimable(pool: &SqlitePool) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT EXISTS (SELECT 1 FROM turns t JOIN bots b ON b.id = t.bot_id WHERE {})",
+        claimable()
+    )))
+    .fetch_one(pool)
+    .await
+}
+
 pub struct Claimed {
     pub id: Uuid,
     pub background: bool,
@@ -1211,10 +1235,7 @@ pub async fn claim_next(
                                           AND i.kind = 'user') DESC,
                                 t.turn_no) AS queue_rank
             FROM turns t JOIN bots b ON b.id = t.bot_id
-            WHERE t.status = 'queued' AND NOT t.deferred AND NOT {STEERED} AND NOT {behind}
-              AND b.status = 'active' AND NOT b.cancel_pending
-              AND NOT EXISTS (SELECT 1 FROM turns a
-                              WHERE a.bot_id = t.bot_id AND a.status IN {ACTIVE_STATUSES})
+            WHERE {claimable}
               AND (?2 OR (NOT {BACKGROUND}
                    AND NOT EXISTS (SELECT 1 FROM turns q
                                    WHERE q.conversation_id = t.conversation_id
@@ -1229,7 +1250,7 @@ pub async fn claim_next(
          ORDER BY created_at, id LIMIT 8",
         in_ids("q.id", "?1"),
         in_ids("id", "?1"),
-        behind = crate::db::routines::behind_unreviewed_run()
+        claimable = claimable(),
     )))
     .bind(sqlx::types::Json(busy))
     .bind(background)

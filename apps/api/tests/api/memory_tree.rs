@@ -149,7 +149,7 @@ async fn a_long_original_waits_for_a_summary_and_coverage_is_explicit() {
         saved.published_seq, 0,
         "publication stops at the first missing leaf"
     );
-    assert_eq!(saved.blocked, vec![(Wait::SummaryUnavailable, 1)]);
+    assert_eq!(reasons(&saved), vec![(Wait::SummaryUnavailable, 1)]);
     let later = memory_tree::node(&app.db.pool, bot_id, 1, NodeId::leaf(2))
         .await
         .unwrap();
@@ -189,7 +189,7 @@ async fn a_retried_job_is_not_reported_blocked_while_leased() {
     add(&app, bot, "long", &"long ".repeat(40)).await;
     common::compact(&app.db.pool).await.unwrap();
     let saved = memory_tree::load_view(&app.db.pool, bot).await.unwrap();
-    assert_eq!(saved.blocked, vec![(Wait::SummaryUnavailable, 1)]);
+    assert_eq!(reasons(&saved), vec![(Wait::SummaryUnavailable, 1)]);
 
     sqlx::query("UPDATE memory_job SET available_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now')")
         .execute(&app.db.pool)
@@ -201,7 +201,7 @@ async fn a_retried_job_is_not_reported_blocked_while_leased() {
         .unwrap();
     let saved = memory_tree::load_view(&app.db.pool, bot).await.unwrap();
     assert_eq!(
-        saved.blocked,
+        reasons(&saved),
         vec![],
         "a leased job is being worked on, not blocked"
     );
@@ -222,7 +222,7 @@ async fn a_retried_job_is_not_reported_blocked_while_leased() {
         "a released lease cannot release again"
     );
     let saved = memory_tree::load_view(&app.db.pool, bot).await.unwrap();
-    assert_eq!(saved.blocked, vec![(Wait::WaitingForSummary, 1)]);
+    assert_eq!(reasons(&saved), vec![(Wait::WaitingForSummary, 1)]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -595,4 +595,8 @@ async fn the_compaction_view_is_saved_and_damaged_views_are_reported() {
             .unwrap()
             .valid
     );
+}
+
+fn reasons(saved: &memory_tree::SavedView) -> Vec<(Wait, i64)> {
+    saved.blocked.iter().map(|b| (b.reason, b.jobs)).collect()
 }
