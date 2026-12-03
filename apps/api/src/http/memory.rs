@@ -222,7 +222,15 @@ async fn view(
     let blocked: Vec<Value> = saved
         .blocked
         .iter()
-        .map(|(reason, jobs)| json!({ "reason": reason, "jobs": jobs }))
+        .map(|b| {
+            json!({
+                "reason": b.reason,
+                "jobs": b.jobs,
+                "ranges": b.ranges.iter().map(|(n, error)| {
+                    json!({ "start_seq": n.start, "span": n.span, "error": error })
+                }).collect::<Vec<_>>(),
+            })
+        })
         .collect();
     Ok(Json(json!({
         "generation": saved.generation,

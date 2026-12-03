@@ -141,7 +141,10 @@ impl Codex {
 /// The terminal `turn/completed` of the turn.
 pub(super) struct Completed {
     pub status: Option<String>,
-    error: Option<String>,
+    pub error: Option<String>,
+    /// `codexErrorInfo`: a code such as `usageLimitExceeded`, or the name
+    /// of a structured one such as `httpConnectionFailed`.
+    pub code: Option<String>,
 }
 
 /// The thread and turn a Codex attempt runs, and the profile it must keep.
@@ -216,9 +219,14 @@ impl Thread<'_> {
             },
             "turn/completed" => {
                 let turn = &params["turn"];
+                let info = &turn["error"]["codexErrorInfo"];
                 Event::Finished(Completed {
                     status: turn["status"].as_str().map(str::to_owned),
                     error: turn["error"]["message"].as_str().map(str::to_owned),
+                    code: info
+                        .as_str()
+                        .or_else(|| info.as_object()?.keys().next().map(String::as_str))
+                        .map(str::to_owned),
                 })
             }
             _ => return Ok(Vec::new()),

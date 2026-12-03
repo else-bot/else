@@ -1,6 +1,7 @@
 use crate::common;
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -9,17 +10,24 @@ use common::TestApp;
 use else_api::app::providers::Profile;
 use else_api::db::memory::{self, Kind, NewEntry};
 use else_api::db::memory_tree;
-use else_api::memory_worker::{Compactor, Step, Summarizer};
+use else_api::memory_worker::{Compactor, Step, Summarizer, SummaryError};
 use serde_json::{Value, json};
 use std::time::Duration;
 use uuid::Uuid;
 
 #[derive(Default)]
 struct Scripted {
-    replies: Mutex<VecDeque<Result<String, String>>>,
+    replies: Mutex<VecDeque<Result<String, SummaryError>>>,
     prompts: Mutex<Vec<String>>,
+    /// The reasoning effort of each attempt.
+    efforts: Mutex<Vec<String>>,
     delay: Mutex<std::time::Duration>,
     started: tokio::sync::Notify,
+    /// What `available` and `recheck` report, when not available.
+    unavailable: Mutex<Option<String>>,
+    rechecks: AtomicUsize,
+    /// Whether each attempt had the longer deadline.
+    patience: Mutex<Vec<bool>>,
 }
 
 #[async_trait]
@@ -29,7 +37,19 @@ impl Summarizer for Scripted {
     }
 
     fn available(&self) -> bool {
-        true
+        self.unavailable.lock().unwrap().is_none()
+    }
+
+    async fn recheck(&self) -> Result<(), String> {
+        self.rechecks.fetch_add(1, Ordering::SeqCst);
+        self.unavailable.lock().unwrap().clone().map_or(Ok(()), Err)
+    }
+
+    fn quicker(&self, profile: &Profile) -> Profile {
+        Profile {
+            reasoning_effort: "low".into(),
+            ..profile.clone()
+        }
     }
 
     async fn summarize(
@@ -37,13 +57,19 @@ impl Summarizer for Scripted {
         _bot: Uuid,
         profile: &Profile,
         prompt: &str,
+        patient: bool,
         cancel: &tokio_util::sync::CancellationToken,
-    ) -> Result<String, String> {
+    ) -> Result<String, SummaryError> {
+        self.patience.lock().unwrap().push(patient);
+        self.efforts
+            .lock()
+            .unwrap()
+            .push(profile.reasoning_effort.clone());
         let delay = *self.delay.lock().unwrap();
         self.started.notify_one();
         if !delay.is_zero() {
             tokio::select! {
-                _ = cancel.cancelled() => return Err("cancelled".into()),
+                _ = cancel.cancelled() => return Err(SummaryError::Failed("cancelled".into())),
                 _ = tokio::time::sleep(delay) => {}
             }
         }
@@ -192,15 +218,29 @@ async fn oversized_or_failed_summaries_are_never_installed() {
         .execute(&app.db.pool)
         .await
         .unwrap();
-    fake.replies.lock().unwrap().push_back(Err(
-        "policy_violation: Codex produced a commandExecution item".into(),
-    ));
+    fake.replies
+        .lock()
+        .unwrap()
+        .push_back(Err(SummaryError::Failed(format!(
+            "the summary turn ended failed (serverOverloaded): Selected model is at capacity. {}",
+            "é".repeat(600)
+        ))));
     worker.drain().await.unwrap();
     let view = app
         .owner("GET", &format!("/v1/bots/{bot}/memory/view"), None)
         .await
         .body;
     assert_eq!(view["blocked"][0]["reason"], "summary_failed");
+    assert_eq!(view["blocked"][0]["ranges"][0]["start_seq"], 0);
+    assert_eq!(view["blocked"][0]["ranges"][0]["span"], 1);
+    let error = view["blocked"][0]["ranges"][0]["error"].as_str().unwrap();
+    assert!(
+        error.starts_with(
+            "the summary turn ended failed (serverOverloaded): Selected model is at capacity."
+        ),
+        "the stuck range shows the turn's error code and message: {view}"
+    );
+    assert!(error.len() <= 1000, "a long error is cut to fit");
     assert_eq!(
         view["published_seq"], -1,
         "backlog is visible, nothing is faked"
@@ -480,8 +520,9 @@ async fn capacity_waits_do_not_lengthen_the_failure_backoff() {
     fake.replies
         .lock()
         .unwrap()
-        .push_back(Err("provider error".into()));
-    worker.drain().await.unwrap();
+        .push_back(Err(SummaryError::Failed("provider error".into())));
+    // The capacity park lives in the worker; a new one starts unparked.
+    compactor(&app, fake.clone()).drain().await.unwrap();
     let (failures, wait): (i32, f64) = sqlx::query_as(
         "SELECT failures, (julianday(available_at) - julianday('now')) * 86400.0 FROM memory_job WHERE bot_id = ?1",
     )
@@ -520,4 +561,187 @@ async fn a_node_larger_than_the_session_budget_is_reported_omitted() {
         &memory.text[..300]
     );
     assert!(memory.text.len() <= memory_tree::SESSION_MEMORY_BYTES);
+}
+
+async fn make_available(app: &TestApp) {
+    sqlx::query("UPDATE memory_job SET available_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now')")
+        .execute(&app.db.pool)
+        .await
+        .unwrap();
+}
+
+/// Each job's reason, error, provider failures, and seconds until its next
+/// claim, by bot.
+async fn waits(app: &TestApp, bot: Uuid) -> (String, Option<String>, i32, f64) {
+    sqlx::query_as(
+        "SELECT blocked_reason, last_error, failures,
+                (julianday(available_at) - julianday('now')) * 86400.0
+         FROM memory_job WHERE bot_id = ?1",
+    )
+    .bind(bot)
+    .fetch_one(&app.db.pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_provider_that_cannot_start_parks_every_summary() {
+    let app = app(4).await;
+    recipe(&app, 64).await;
+    let first: Uuid = app.create_bot("First").await.parse().unwrap();
+    let second: Uuid = app.create_bot("Second").await.parse().unwrap();
+    add(&app, first, "long", &"x".repeat(200)).await;
+    add(&app, second, "long", &"y".repeat(200)).await;
+    let missing = "`codex debug models` failed: No such file or directory (os error 2)";
+    let fake = Arc::new(Scripted::default());
+    fake.replies
+        .lock()
+        .unwrap()
+        .push_back(Err(SummaryError::Unavailable(missing.into())));
+    let worker = compactor(&app, fake.clone());
+    worker.drain().await.unwrap();
+    for bot in [first, second] {
+        let (reason, error, failures, wait) = waits(&app, bot).await;
+        assert_eq!(reason, "summary_unavailable");
+        assert_eq!(error.as_deref(), Some(missing));
+        assert_eq!(failures, 0, "the range is not at fault");
+        assert!(
+            wait > 30.0 && wait <= 600.0,
+            "held at least until the one-minute park ends: {wait}"
+        );
+    }
+    for _ in 0..5 {
+        make_available(&app).await;
+        worker.drain().await.unwrap();
+    }
+    assert_eq!(fake.efforts.lock().unwrap().len(), 1, "one summary turn");
+    assert_eq!(
+        fake.rechecks.load(Ordering::SeqCst),
+        0,
+        "no check before the park ends"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unavailable_provider_is_checked_once_per_park_and_runs_no_turn() {
+    let app = app(4).await;
+    recipe(&app, 64).await;
+    let first: Uuid = app.create_bot("First").await.parse().unwrap();
+    let second: Uuid = app.create_bot("Second").await.parse().unwrap();
+    add(&app, first, "long", &"x".repeat(200)).await;
+    add(&app, second, "long", &"y".repeat(200)).await;
+    let fake = Arc::new(Scripted::default());
+    *fake.unavailable.lock().unwrap() = Some("the codex CLI was not found on the host".into());
+    let worker = compactor(&app, fake.clone());
+    for _ in 0..5 {
+        make_available(&app).await;
+        worker.drain().await.unwrap();
+    }
+    assert_eq!(fake.rechecks.load(Ordering::SeqCst), 1);
+    assert!(fake.efforts.lock().unwrap().is_empty(), "no summary turn");
+    let view = app
+        .owner("GET", &format!("/v1/bots/{second}/memory/view"), None)
+        .await
+        .body;
+    assert_eq!(view["blocked"][0]["reason"], "summary_unavailable");
+    assert_eq!(
+        view["blocked"][0]["ranges"][0]["error"],
+        "the codex CLI was not found on the host"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_range_past_its_deadline_retries_with_the_quicker_profile() {
+    let app = app(4).await;
+    recipe(&app, 64).await;
+    let bot: Uuid = app.create_bot("Slow").await.parse().unwrap();
+    add(&app, bot, "short", "earlier").await;
+    add(&app, bot, "long", &"x".repeat(200)).await;
+    let fake = Arc::new(Scripted::default());
+    {
+        let mut replies = fake.replies.lock().unwrap();
+        replies.push_back(Err(SummaryError::Deadline));
+        replies.push_back(Err(SummaryError::Deadline));
+    }
+    let worker = compactor(&app, fake.clone());
+    worker.drain().await.unwrap();
+    let (reason, error, failures, _) = waits(&app, bot).await;
+    assert_eq!(reason, "summary_deadline");
+    assert!(
+        error
+            .unwrap()
+            .starts_with("the summary exceeded its deadline"),
+        "the cause is recorded"
+    );
+    assert_eq!(failures, 1);
+    sqlx::query("UPDATE memory_job SET blocked_reason = 'waiting_for_summary' WHERE bot_id = ?1")
+        .bind(bot)
+        .execute(&app.db.pool)
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        make_available(&app).await;
+        worker.drain().await.unwrap();
+    }
+    let efforts = fake.efforts.lock().unwrap().clone();
+    assert_eq!(efforts.len(), 3);
+    assert_ne!(efforts[0], "low");
+    assert_eq!(
+        efforts[1..],
+        ["low", "low"],
+        "the quicker profile, even after waiting for another reason"
+    );
+    let prompts = fake.prompts.lock().unwrap().clone();
+    assert!(prompts[1].contains("0+1|Owner: earlier"));
+    assert!(
+        !prompts[2].contains("Owner: earlier"),
+        "a second deadline leaves out the earlier memory"
+    );
+    assert_eq!(
+        *fake.patience.lock().unwrap(),
+        [false, false, true],
+        "and gives the attempt longer"
+    );
+    let effort: String = sqlx::query_scalar(
+        "SELECT json_extract(audit, '$.model.reasoning_effort') FROM memory_node
+         WHERE bot_id = ?1 AND start_seq = 1 AND span = 1",
+    )
+    .bind(bot)
+    .fetch_one(&app.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(effort, "low", "the audit names the profile that ran");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn summaries_do_not_wait_for_a_busy_bots_queue() {
+    let app = app(4).await;
+    recipe(&app, 64).await;
+    let busy = app.create_bot("Busy").await;
+    let reply = app
+        .send(&busy, Uuid::new_v4(), "[synthetic:hang]", Some("synthetic"))
+        .await;
+    let turn = reply.body["turn"]["id"].as_str().unwrap().to_owned();
+    app.wait_turn(&turn, &["running"]).await;
+    app.send(&busy, Uuid::new_v4(), "after it", Some("synthetic"))
+        .await;
+    let queued: i64 = sqlx::query_scalar("SELECT count(*) FROM turns WHERE status = 'queued'")
+        .fetch_one(&app.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(queued, 1, "a turn waits behind the running one");
+    let bot: Uuid = app.create_bot("Long").await.parse().unwrap();
+    add(&app, bot, "long", &"x".repeat(200)).await;
+    compactor(&app, Arc::new(Scripted::default()))
+        .drain()
+        .await
+        .unwrap();
+    assert_eq!(
+        memory_tree::load_view(&app.db.pool, bot)
+            .await
+            .unwrap()
+            .published_seq,
+        0,
+        "the summary took a free slot"
+    );
 }

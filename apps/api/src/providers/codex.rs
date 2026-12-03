@@ -308,7 +308,8 @@ impl Adapter for CodexServer {
                 super::CHECKPOINT_DEADLINE,
                 cancel,
             )
-            .await?;
+            .await
+            .map_err(|err| err.to_string())?;
         super::bounded_checkpoint(text, request.max_bytes)
     }
 }

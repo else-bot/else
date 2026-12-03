@@ -4,6 +4,7 @@ use crate::app::providers::{
     Availability, FailureCode, HistoryEntry, MemoryContext, Provider, SessionState,
 };
 use crate::db::turns::ItemKind;
+use crate::memory_worker::SummaryError;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -495,7 +496,12 @@ async fn summaries_and_checkpoints_run_on_the_no_native_catalog() {
             &CancellationToken::new(),
         )
         .await;
-    assert_eq!(result, Err("Codex returned an empty summary".into()));
+    assert_eq!(
+        result,
+        Err(SummaryError::Failed(
+            "Codex returned an empty summary".into()
+        ))
+    );
     assert_no_native_catalog(dir.path(), &launches(dir.path()), &profile.model);
 
     let dir = tempfile::tempdir().unwrap();
@@ -512,10 +518,72 @@ async fn summaries_and_checkpoints_run_on_the_no_native_catalog() {
     assert!(
         result
             .as_ref()
-            .is_err_and(|e| e.contains("catalog without native tools")),
+            .is_err_and(|e| e.to_string().contains("catalog without native tools")),
         "{result:?}"
     );
     assert!(!dir.path().join("threads.jsonl").exists());
+}
+
+#[tokio::test]
+async fn a_summary_that_cannot_start_codex_reports_it_unavailable() {
+    let dir = tempfile::tempdir().unwrap();
+    let (codex, _) = fake_codex(dir.path()).await;
+    std::fs::write(dir.path().join("export-fails"), "").unwrap();
+    let profile = turn_from(crate::app::providers::Origin::Other)
+        .profile
+        .unwrap();
+    let result = codex
+        .summarize_once(
+            Uuid::new_v4(),
+            &profile,
+            "summarize",
+            &CancellationToken::new(),
+        )
+        .await;
+    assert!(
+        matches!(&result, Err(SummaryError::Unavailable(e)) if e.contains("`codex debug models` failed")),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_summary_turn_names_codex_error_code_and_message() {
+    let profile = turn_from(crate::app::providers::Origin::Other)
+        .profile
+        .unwrap();
+    let failed = |info: Value| {
+        json!({ "method": "turn/completed", "params": { "turn": {
+            "id": "native-turn", "status": "failed",
+            "error": { "message": "Usage limit reached.", "codexErrorInfo": info },
+        } } })
+    };
+    let cases = [
+        (
+            json!("usageLimitExceeded"),
+            SummaryError::Unavailable(
+                "the summary turn ended failed (usageLimitExceeded): Usage limit reached.".into(),
+            ),
+        ),
+        (
+            json!({ "httpConnectionFailed": { "httpStatusCode": 502 } }),
+            SummaryError::Failed(
+                "the summary turn ended failed (httpConnectionFailed): Usage limit reached.".into(),
+            ),
+        ),
+    ];
+    for (info, expected) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let (codex, _) = fake_codex_with(dir.path(), &json!([]), &[failed(info)]).await;
+        let result = codex
+            .summarize_once(
+                Uuid::new_v4(),
+                &profile,
+                "summarize",
+                &CancellationToken::new(),
+            )
+            .await;
+        assert_eq!(result, Err(expected));
+    }
 }
 
 /// A notification about `item` for the fake Codex's current turn.
@@ -582,7 +650,7 @@ async fn a_summary_is_its_final_messages_and_refuses_any_other_item() {
         assert!(
             result
                 .as_ref()
-                .is_err_and(|e| e.contains("Codex produced a")),
+                .is_err_and(|e| e.to_string().contains("Codex produced a")),
             "{notifications:?}: {result:?}"
         );
     }

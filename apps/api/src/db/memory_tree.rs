@@ -33,6 +33,9 @@ pub enum Wait {
     WaitingForCapacity,
     SummaryFailed,
     SummaryOversized,
+    /// The last attempt ran past its deadline. Later attempts use the
+    /// quicker profile.
+    SummaryDeadline,
 }
 
 /// A claimed job.
@@ -44,13 +47,16 @@ pub struct Job {
     pub token: Uuid,
     pub recipe: Recipe,
     pub attempts: i32,
+    /// Earlier summary attempts that ran past their deadline.
+    pub deadlines: i32,
 }
 
 /// Claim the next available job, oldest range first, atomically in an immediate transaction.
 pub async fn claim(pool: &SqlitePool, lease: Duration) -> Result<Option<Job>, sqlx::Error> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    let row: Option<(Uuid, i32, i64, i64, Json<Recipe>)> = sqlx::query_as(
-        "SELECT j.bot_id, j.generation, j.start_seq, j.span, g.recipe
+    type Row = (Uuid, i32, i64, i64, Json<Recipe>, i32);
+    let row: Option<Row> = sqlx::query_as(
+        "SELECT j.bot_id, j.generation, j.start_seq, j.span, g.recipe, j.deadlines
          FROM memory_job j
          JOIN memory_store s ON s.bot_id = j.bot_id
          JOIN bots b ON b.id = j.bot_id
@@ -64,7 +70,7 @@ pub async fn claim(pool: &SqlitePool, lease: Duration) -> Result<Option<Job>, sq
     )
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((bot_id, generation, start, span, Json(recipe))) = row else {
+    let Some((bot_id, generation, start, span, Json(recipe), deadlines)) = row else {
         return Ok(None);
     };
     let token = Uuid::new_v4();
@@ -90,6 +96,7 @@ pub async fn claim(pool: &SqlitePool, lease: Duration) -> Result<Option<Job>, sq
         token,
         recipe,
         attempts,
+        deadlines,
     }))
 }
 
@@ -279,7 +286,7 @@ pub async fn defer(
     error: Option<&str>,
     retry_in: Duration,
 ) -> Result<Completion, sqlx::Error> {
-    defer_counting(pool, job, reason, error, retry_in, false).await
+    defer_counting(pool, job, reason, error, retry_in, Counted::Nothing).await
 }
 
 /// On a restored database: release every leased job, since no worker that
@@ -294,19 +301,29 @@ pub async fn restore_passive(conn: &mut SqliteConnection) -> Result<(), sqlx::Er
     Ok(())
 }
 
-/// Release a job; `failure` counts a provider failure toward its backoff.
+/// What a release counts against the job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Counted {
+    Nothing,
+    /// A provider failure, toward its backoff.
+    Failure,
+    /// A failure that ran past the deadline.
+    Deadline,
+}
+
+/// Release a job, counting `counted` against it.
 pub async fn defer_counting(
     pool: &SqlitePool,
     job: &Job,
     reason: Wait,
     error: Option<&str>,
     retry_in: Duration,
-    failure: bool,
+    counted: Counted,
 ) -> Result<Completion, sqlx::Error> {
     let released = sqlx::query(
         "UPDATE memory_job SET lease_token = NULL, lease_until = NULL, blocked_reason = ?6,
-             last_error = substr(?7, 1, 1000), available_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', printf('%+f seconds', ?8)),
-             failures = failures + ?9
+             last_error = ?7, available_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', printf('%+f seconds', ?8)),
+             failures = failures + ?9, deadlines = deadlines + ?10
          WHERE bot_id = ?1 AND generation = ?2 AND start_seq = ?3 AND span = ?4
            AND lease_token = ?5",
     )
@@ -316,9 +333,10 @@ pub async fn defer_counting(
     .bind(job.node.span)
     .bind(job.token)
     .bind(reason)
-    .bind(error)
+    .bind(error.map(clip))
     .bind(retry_in.as_secs_f64())
-    .bind(i32::from(failure))
+    .bind(i32::from(counted != Counted::Nothing))
+    .bind(i32::from(counted == Counted::Deadline))
     .execute(pool)
     .await?;
     Ok(if released.rows_affected() == 1 {
@@ -328,13 +346,44 @@ pub async fn defer_counting(
     })
 }
 
-/// Make every job deferred for `reason` claimable now.
-pub async fn wake(pool: &SqlitePool, reason: Wait) -> Result<(), sqlx::Error> {
+/// `error` within `last_error`'s 1,000 bytes, cut at a character boundary.
+fn clip(error: &str) -> &str {
+    let mut end = error.len().min(1000);
+    while !error.is_char_boundary(end) {
+        end -= 1;
+    }
+    &error[..end]
+}
+
+/// Make every job deferred for one of `reasons` claimable now.
+pub async fn wake(pool: &SqlitePool, reasons: &[Wait]) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE memory_job SET available_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now')
-         WHERE blocked_reason = ?1",
+         WHERE blocked_reason IN (SELECT value FROM json_each(?1))",
+    )
+    .bind(Json(reasons))
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Move every job waiting for the summary slot to `reason`, claimable when
+/// the park ends in `retry_in`, since no summary can run before then.
+pub async fn hold_waiting(
+    pool: &SqlitePool,
+    reason: Wait,
+    error: &str,
+    retry_in: Duration,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE memory_job SET blocked_reason = ?1, last_error = ?2,
+             available_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', printf('%+f seconds', ?3))
+         WHERE blocked_reason = ?4 AND lease_token IS NULL",
     )
     .bind(reason)
+    .bind(clip(error))
+    .bind(retry_in.as_secs_f64())
+    .bind(Wait::WaitingForSummary)
     .execute(pool)
     .await?;
     Ok(())
@@ -702,8 +751,20 @@ pub struct SavedView {
     /// all exist, and their generation exists.
     pub valid: bool,
     /// Jobs waiting, by reason (for example `summary_unavailable`).
-    pub blocked: Vec<(Wait, i64)>,
+    pub blocked: Vec<Blocked>,
 }
+
+/// The jobs of the saved view's generation that wait for one reason.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Blocked {
+    pub reason: Wait,
+    pub jobs: i64,
+    /// The oldest waiting ranges, at most [`BLOCKED_RANGES`], each with
+    /// its recorded error.
+    pub ranges: Vec<(NodeId, Option<String>)>,
+}
+
+pub const BLOCKED_RANGES: usize = 8;
 
 /// Load the exact saved view. Nothing is recomputed; a damaged view is
 /// reported as invalid rather than repaired.
@@ -779,15 +840,33 @@ pub async fn load_view(pool: &SqlitePool, bot_id: Uuid) -> Result<SavedView, sql
         && nodes.iter().all(|n| n.body.is_some())
         && memory_tree::covers(&context_ids, published_seq + 1)
         && context_ids.iter().all(|n| context_built.contains_key(n));
-    let blocked: Vec<(Wait, i64)> = sqlx::query_as(
-        "SELECT blocked_reason, count(*) FROM memory_job
-         WHERE bot_id = ?1 AND blocked_reason IS NOT NULL AND generation = ?2
-         GROUP BY blocked_reason ORDER BY blocked_reason",
+    let rows: Vec<(Wait, i64, i64, Option<String>)> = sqlx::query_as(
+        "SELECT blocked_reason, start_seq, span, last_error FROM memory_job
+         WHERE bot_id = ?1 AND blocked_reason IS NOT NULL AND generation IN (?2, ?3)
+         ORDER BY blocked_reason, start_seq, span",
     )
     .bind(bot_id)
     .bind(generation)
+    .bind(building.unwrap_or(generation))
     .fetch_all(pool)
     .await?;
+    let mut blocked: Vec<Blocked> = Vec::new();
+    for (reason, start, span, error) in rows {
+        let node = NodeId { start, span };
+        match blocked.last_mut() {
+            Some(last) if last.reason == reason => {
+                last.jobs += 1;
+                if last.ranges.len() < BLOCKED_RANGES {
+                    last.ranges.push((node, error));
+                }
+            }
+            _ => blocked.push(Blocked {
+                reason,
+                jobs: 1,
+                ranges: vec![(node, error)],
+            }),
+        }
+    }
     Ok(SavedView {
         generation,
         revision,
