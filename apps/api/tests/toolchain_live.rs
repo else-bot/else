@@ -810,3 +810,61 @@ async fn bots_install_as_root_and_upgrades_carry_their_installs() {
         "/usr/bin/tree\nbot-tool\nkit\nnot-installed"
     );
 }
+
+/// The upgrade streams the archive into the new computer in 8 KiB frames.
+/// A filler file in `/opt`, the last directory archived, ends the archive's
+/// end-of-archive blocks on a frame boundary, so its zero padding arrives
+/// in a later frame. The tar that unpacks the system half must still read
+/// that padding, or the copy that feeds it dies of SIGPIPE.
+#[tokio::test(flavor = "multi_thread")]
+async fn upgrades_a_computer_whose_archive_ends_on_a_frame_boundary() {
+    if !live() {
+        eprintln!("SKIPPED: set ELSE_LIVE_VM=1 to boot real Microsandbox VMs");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("microsandbox");
+    std::fs::create_dir_all(&home).unwrap();
+    let _cleanup = Cleanup { home: home.clone() };
+    let next = "else-guest:2-next";
+    assert!(
+        std::process::Command::new("docker")
+            .args(["tag", "else-guest:2", next])
+            .status()
+            .unwrap()
+            .success()
+    );
+    load(&home, dir.path(), "else-guest:2");
+    load(&home, dir.path(), next);
+    let app = TestApp::installed().await;
+    let manager = manager(&app, dir.path(), "else-guest:2").await;
+    let bot: Uuid = app.create_bot("Empty").await.parse().unwrap();
+    let end = run(
+        &manager,
+        bot,
+        "sudo -n touch /opt/filler && cd / && \
+         end=$(sudo -n tar --numeric-owner --sparse --one-file-system -cpf - \
+             --anchored --exclude='var/lib/elsebot/runs/?*' \
+             home/elsebot var/lib/elsebot usr/local opt \
+           | python3 -c 'import sys, tarfile
+t = tarfile.open(fileobj=sys.stdin.buffer, mode=\"r|\")
+for _ in t: pass
+print(t.offset + 1024)') && \
+         add=$(( (8192 - end % 8192) % 8192 )) && \
+         if [ $(( (end + add) % 10240 )) -eq 0 ]; then add=$(( add + 8192 )); fi && \
+         head -c \"$add\" /dev/urandom | sudo -n tee /opt/filler >/dev/null && \
+         echo $(( end + add ))",
+        120,
+    )
+    .await;
+    let end: u64 = end.parse().unwrap();
+    assert!(
+        end.is_multiple_of(8192) && !end.is_multiple_of(10240),
+        "{end}"
+    );
+    stop(&app, &manager, bot).await;
+
+    let report = manager.upgrade_image(bot, next, None).await.unwrap();
+    assert_eq!(report.data_bytes, end.div_ceil(10240) * 10240);
+    assert_eq!(runtime_name(&app, bot).await.1, next);
+}

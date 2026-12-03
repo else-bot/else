@@ -822,3 +822,35 @@ impl ComputerManager {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A step that fails without printing anything, here `mkfifo` replaced
+    /// by a shell function through `BASH_ENV`, still leaves a reason. It
+    /// fails before either tar runs, so nothing is extracted.
+    #[test]
+    fn unpack_names_a_step_that_fails_without_a_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = dir.path().join("env");
+        std::fs::write(&env, "mkfifo() { return 1; }\n").unwrap();
+        let uid = std::process::Command::new("/bin/sh")
+            .args(["-c", "id -u elsebot 2>/dev/null || echo none"])
+            .output()
+            .unwrap();
+        let uid = String::from_utf8(uid.stdout).unwrap();
+        let out = std::process::Command::new("/bin/bash")
+            .args(["-c", UNPACK, "bash", &"0".repeat(64), "0", uid.trim()])
+            .env("BASH_ENV", &env)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.starts_with("stopped at line 11 with status 1: "),
+            "names the mkfifo line: {stderr:?}"
+        );
+    }
+}
