@@ -26,6 +26,12 @@ fn github() -> Value {
         github.com for this command only, with no credentials in URLs or arguments." })
 }
 
+fn mcp() -> Value {
+    json!({ "type": "boolean",
+    "description": "true lets the command's scripts call shared MCPs with `else-mcp --effect \
+        local ID TOOL [JSON]` while it runs, so a loop over items or pages costs one call." })
+}
+
 fn effect() -> Value {
     json!({ "type": "string", "enum": ["local", "destructive", "external"],
     "description": EFFECT_ADVERTISED })
@@ -74,6 +80,7 @@ pub(in crate::http) fn run_schema() -> Value {
             "timeout_secs": { "type": "integer", "minimum": 1, "maximum": 300 },
             "secrets": secrets(),
             "github": github(),
+            "mcp": mcp(),
             "effect": effect(),
             "purpose": purpose(), "context": context(),
             "task_scope": task_scope(), "approved_draft": approved_draft() },

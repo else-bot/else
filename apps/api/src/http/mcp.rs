@@ -222,7 +222,7 @@ fn with_next(result: ToolResult) -> ToolResult {
     )
 }
 
-async fn record(state: &AppState, grant: &Grant, name: &str, args: &Value, log: &str) {
+pub(crate) async fn record(state: &AppState, grant: &Grant, name: &str, args: &Value, log: &str) {
     let key = format!("tool:{}:{}", grant.turn_id, Uuid::new_v4());
     let body = format!("{name} {args} -> {log}");
     let entry = NewEntry {

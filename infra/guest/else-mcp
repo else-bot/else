@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""Call a shared MCP tool from a script run by computer_run with mcp true.
+
+    else-mcp --effect local ID TOOL [ARGUMENTS_JSON]
+
+Declare the call's effect as mcp_request does. Only local calls run here;
+make destructive or external calls with mcp_request, which asks the owner.
+Prints the MCP result as JSON and exits 0, or prints the error as JSON to
+stderr and exits 1. A result with isError true exits 2.
+"""
+
+import json
+import os
+import sys
+import time
+import uuid
+
+WAIT_SECONDS = 330
+
+
+def fail(code, message):
+    json.dump({"error": {"code": code, "message": message}}, sys.stderr)
+    sys.stderr.write("\n")
+    sys.exit(1)
+
+
+def usage(status):
+    (sys.stdout if status == 0 else sys.stderr).write(__doc__.lstrip())
+    sys.exit(status)
+
+
+def main(argv):
+    if any(arg in ("-h", "--help") for arg in argv):
+        usage(0)
+    effect = None
+    if "--effect" in argv:
+        at = argv.index("--effect")
+        effect = argv[at + 1] if at + 1 < len(argv) else None
+        argv = argv[:at] + argv[at + 2:]
+    if effect is None or len(argv) not in (2, 3):
+        usage(64)
+    spool = os.environ.get("ELSE_MCP_DIR")
+    if not spool or not os.path.isdir(spool):
+        fail("unavailable", "Run this inside computer_run with mcp true.")
+    try:
+        arguments = json.loads(argv[2]) if len(argv) == 3 else {}
+    except ValueError as error:
+        fail("invalid_request", "ARGUMENTS_JSON is not JSON: %s" % error)
+    if not isinstance(arguments, dict):
+        fail("invalid_request", "ARGUMENTS_JSON must be an object.")
+    request = {"id": argv[0], "name": argv[1], "arguments": arguments, "effect": effect}
+    call = str(uuid.uuid4())
+    staged = os.path.join(spool, call + ".tmp")
+    with open(staged, "w") as out:
+        json.dump(request, out)
+    os.rename(staged, os.path.join(spool, call + ".req"))
+    answer = os.path.join(spool, call + ".res")
+    deadline = time.monotonic() + WAIT_SECONDS
+    delay = 0.01
+    while not os.path.exists(answer):
+        if time.monotonic() > deadline or not os.path.isdir(spool):
+            fail("timeout", "No answer from else.bot. The call may have run.")
+        time.sleep(delay)
+        delay = min(delay * 2, 0.1)
+    with open(answer) as response:
+        body = json.load(response)
+    os.unlink(answer)
+    if "error" in body:
+        json.dump(body, sys.stderr)
+        sys.stderr.write("\n")
+        sys.exit(1)
+    json.dump(body["result"], sys.stdout)
+    sys.stdout.write("\n")
+    sys.exit(2 if body["result"].get("isError") is True else 0)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

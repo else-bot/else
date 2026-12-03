@@ -26,6 +26,7 @@ pub(crate) mod approval;
 mod browser;
 mod input_progress;
 mod job_wait;
+mod mcp_spool;
 mod resize;
 mod schemas;
 pub(super) mod watch;
@@ -646,12 +647,35 @@ async fn run(
     if wants_desktop(&command) {
         prepare_desktop(computers, grant).await?;
     }
+    let spool = match &args["mcp"] {
+        Value::Null | Value::Bool(false) => None,
+        Value::Bool(true) if grant.allows(crate::grants::Tool::Mcp) => {
+            match mcp_spool::Spool::open(computers, grant.bot_id) {
+                Some(spool) => Some(spool),
+                None => {
+                    return Err(Refusal::text(
+                        "MCP_UNAVAILABLE: this computer has no project directory for else-mcp. \
+                         Use mcp_request. Nothing was run.",
+                    ));
+                }
+            }
+        }
+        Value::Bool(true) => {
+            return Err(Refusal::text(
+                "MCP_UNAVAILABLE: this request cannot use shared MCPs. Nothing was run.",
+            ));
+        }
+        _ => return Err(Refusal::text("mcp must be true or false.")),
+    };
     let (mut env, _) = secrets_for(state, grant, args, task_secrets::Use::Command).await?;
     add_github(state, grant, args, &mut env).await?;
     let run = {
         let computers = computers.clone();
         let (bot, holder) = (grant.bot_id, holder(grant));
-        let command = command.clone();
+        let command = match &spool {
+            Some(spool) => format!("{}{command}", spool.export()),
+            None => command.clone(),
+        };
         tokio::spawn(async move {
             computers
                 .run_command_with(bot, &holder, &command, Duration::from_secs(timeout), &env)
@@ -659,7 +683,10 @@ async fn run(
         })
     };
     let guard = end_turn_on_drop(computers, grant.turn_id);
-    let finished = run.await;
+    let finished = match &spool {
+        Some(spool) => spool.serve(state, grant, run).await,
+        None => run.await,
+    };
     DropGuard::dismiss(guard);
     let ran = match finished {
         Ok(ran) => ran,

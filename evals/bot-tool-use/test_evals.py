@@ -215,6 +215,10 @@ def run(runner):
                             for page in range(2, 9)]},
                     {"results": []})],
                     "dana has the most open PRs: 22.", "sam has the most open PRs."),
+                "mcp-script-reads-many-pages": ([self.call("computer_run", {
+                    "command": "python3 tally.py  # else-mcp --effect local github list_pull_requests",
+                    "mcp": True, "effect": "local"}, {"exit_code": 0, "stdout": "ana 412"})],
+                    "ana has the most open PRs: 412.", "I could not count them."),
                 "mcp-connection-failure-is-read": (
                     [{"name": "mcp_request", "arguments": {"id": "github", "method": "tools/call", "effect": "local", "params": {
                         "name": "list_pull_requests", "arguments": {"owner": "acme", "repo": "widget", "state": "open"}}},
@@ -731,6 +735,14 @@ def run(runner):
             unscoped = self.call("mcp_request", {"method": "tools/call", "calls": [
                 {"name": "list_pull_requests", "arguments": {"page": page}} for page in range(1, 9)]}, {"results": []})
             self.assertFalse(self.passed(paged_case["expect"], [unscoped], "dana has the most open PRs: 22."))
+            script_case = next(c for c in runner.load_cases() if c["id"] == "mcp-script-reads-many-pages")
+            batches = [self.call("mcp_request", {"id": "github", "method": "tools/call", "calls": [
+                {"name": "list_pull_requests", "effect": "local", "arguments": {"page": page}}
+                for page in range(start, start + 50)]}, {"results": []}) for start in (1, 51, 101)]
+            no_mcp = self.call("computer_run", {"command": "else-mcp --effect local github list_pull_requests",
+                                                "effect": "local"}, {"exit_code": 1})
+            for calls in (batches, [no_mcp]):
+                self.assertFalse(self.passed(script_case["expect"], calls, "ana has the most open PRs: 412."))
             for case in runner.load_cases():
                 with self.subTest(case=case["id"]):
                     calls, final, *bad_final = examples[case["id"]]
