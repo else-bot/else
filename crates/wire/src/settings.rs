@@ -13,6 +13,12 @@ pub struct Capabilities {
     /// refuse the field, so the app sends it only when this is set.
     #[serde(default)]
     pub answers_notice: bool,
+    /// The server takes the fields that make owner actions safe to resend
+    /// (social connect and category reorder request IDs, the order a
+    /// reorder was made from, the failures a dismissal saw); older servers
+    /// refuse them, so the app sends them only when this is set.
+    #[serde(default)]
+    pub retry_safe_owner_actions: bool,
     #[serde(default)]
     pub server_instance_id: Option<Uuid>,
     /// Absent from servers that do not keep a name.

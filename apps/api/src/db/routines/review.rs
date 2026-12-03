@@ -482,7 +482,8 @@ async fn review(
         let failed_runs = run.failed_runs + 1;
         let enabled = run.enabled && paused.is_none();
         sqlx::query(
-            "UPDATE routines SET failed_runs = ?2, paused_reason = coalesce(?3, paused_reason),
+            "UPDATE routines SET failed_runs = ?2, failure_revision = failure_revision + 1,
+                 paused_reason = coalesce(?3, paused_reason),
                  enabled = ?4, next_due_at = CASE WHEN ?4 THEN next_due_at END,
                  updated_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now')
              WHERE id = ?1",

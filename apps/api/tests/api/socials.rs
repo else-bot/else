@@ -144,10 +144,15 @@ struct Fake {
     /// Each sent file as (name, media type, bytes).
     sent_files: std::sync::Mutex<Vec<(String, String, Vec<u8>)>>,
     refused: AtomicBool,
+    /// The platform cannot be reached to check a token.
+    offline: AtomicBool,
 }
 #[async_trait]
 impl Transport for Fake {
     async fn identity(&self, _: Provider, _: &Token) -> Result<Identity, Error> {
+        if self.offline.load(Ordering::SeqCst) {
+            return Err(Error::Platform);
+        }
         Ok(Identity {
             id: "fake".into(),
             display_name: "Fake bot".into(),

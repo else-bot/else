@@ -128,6 +128,9 @@ pub struct Routine {
     /// Consecutive failed runs the owner has not dismissed.
     #[serde(default)]
     pub failed_runs: i64,
+    /// Moves with every recorded failure; a dismissal sends the one it saw.
+    #[serde(default)]
+    pub failure_revision: i64,
     /// Why else.bot switched the routine off.
     #[serde(default)]
     pub paused_reason: Option<PausedReason>,

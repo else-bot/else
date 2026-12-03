@@ -41,6 +41,9 @@ impl From<CategoryError> for ApiError {
                 "request_conflict",
                 "This request ID was already used with different input.",
             ),
+            CategoryError::OrderChanged => {
+                ApiError::new(StatusCode::CONFLICT, "order_changed", err.to_string())
+            }
             CategoryError::Gone => {
                 ApiError::new(StatusCode::GONE, "category_deleted", err.to_string())
             }
@@ -94,6 +97,11 @@ async fn create(
 #[serde(deny_unknown_fields)]
 struct OrderBody {
     category_ids: Vec<Uuid>,
+    #[serde(default)]
+    request_id: Option<Uuid>,
+    /// The order the client saw when it made this one.
+    #[serde(default)]
+    seen_ids: Option<Vec<Uuid>>,
 }
 
 async fn reorder(
@@ -107,7 +115,17 @@ async fn reorder(
             "List each category at most once.",
         ));
     }
-    let categories = categories::reorder(&state.db, &body.category_ids).await?;
+    let request = categories::Reorder {
+        ids: &body.category_ids,
+        request_id: body.request_id,
+        seen: body.seen_ids.as_deref(),
+    };
+    let categories = categories::reorder(&state.db, request)
+        .await
+        .map_err(|err| match body.request_id {
+            Some(id) => ApiError::from(err).with_request_id(id),
+            None => err.into(),
+        })?;
     Ok(Json(categories::list_body(categories)))
 }
 

@@ -88,9 +88,13 @@ pub(super) fn card(setup: SocialSetup) -> impl IntoElement {
             create,
             typed,
             move |Token(token)| async move {
-                match client.connect_social(provider, token).await {
-                    // An earlier try whose answer was lost may have
-                    // created it: list it so the owner can use it.
+                // Derived from the setup and the token, so the same token
+                // sent again, even from a reopened card, returns the
+                // connection an earlier try created.
+                let request_id = Uuid::new_v5(&id, token.as_bytes());
+                match client.connect_social(provider, token, request_id).await {
+                    // The bot is already connected under another request:
+                    // list it so the owner can use it.
                     Err(err) if err.code() == Some("social_conflict") => {
                         existing.refetch();
                         Err(err)

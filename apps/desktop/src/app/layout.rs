@@ -84,12 +84,15 @@ impl ElseApp {
     /// desktop; a failure puts the previous order back.
     fn place_categories(&mut self, ids: Vec<Uuid>, carried: bool, cx: &mut Context<Self>) {
         let before = self.categories.clone();
+        let seen: Vec<Uuid> = before.iter().map(|c| c.id).collect();
         self.categories
             .sort_by_key(|c| ids.iter().position(|id| *id == c.id));
         cx.notify();
         let client = self.client.clone();
         cx.spawn(async move |this, cx| {
-            let result = client.reorder_categories(ids.clone()).await;
+            let result = client
+                .reorder_categories(Uuid::new_v4(), ids.clone(), seen)
+                .await;
             let _ = this.update(cx, |app, cx| {
                 match result {
                     Ok(_) if carried => {

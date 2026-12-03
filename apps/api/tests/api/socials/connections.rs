@@ -612,3 +612,76 @@ async fn a_task_handed_on_from_an_email_drafts_a_message_only_the_owner_can_rele
     assert_eq!(fake.sends.load(Ordering::SeqCst), 1);
     assert_eq!(*fake.sent_to.lock().unwrap(), vec!["100".to_owned()]);
 }
+
+#[tokio::test]
+async fn a_repeated_connection_request_returns_the_connection_it_created() {
+    let fake = Arc::new(Fake::default());
+    let h = harness(
+        TestApp::builder()
+            .db(Arc::new(TestDb::migrated().await))
+            .social(fake.clone()),
+    )
+    .await;
+    let router = h.app.router.clone();
+    let request_id = Uuid::new_v4();
+    let connect = |token: &'static str, instructions: &'static str| {
+        http(
+            &router,
+            "POST",
+            "/v1/connectors/socials/connections",
+            common::TOKEN,
+            json!({"provider": "telegram", "token": token,
+                   "instructions": instructions, "request_id": request_id}),
+        )
+    };
+    let (status, first) = connect("private-owner-bot-token", "Team support only").await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{first}");
+
+    fake.offline.store(true, Ordering::SeqCst);
+    let (status, again) = connect("private-owner-bot-token", "Team support only").await;
+    assert_eq!(
+        status,
+        axum::http::StatusCode::OK,
+        "a repeat does not depend on the platform: {again}"
+    );
+    assert_eq!(again["connection"]["id"], first["connection"]["id"]);
+    fake.offline.store(false, Ordering::SeqCst);
+
+    for (token, instructions) in [
+        ("private-owner-bot-token", "Something else"),
+        ("another-token-same-bot", "Team support only"),
+    ] {
+        let (status, changed) = connect(token, instructions).await;
+        assert_eq!(status, axum::http::StatusCode::CONFLICT, "{changed}");
+        assert_eq!(changed["error"]["code"], "social_conflict");
+    }
+
+    let (status, listed) = http(
+        &router,
+        "GET",
+        "/v1/connectors/socials/connections",
+        common::TOKEN,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(listed["connections"].as_array().unwrap().len(), 1);
+
+    let id = first["connection"]["id"].as_str().unwrap();
+    let (status, removed) = http(
+        &router,
+        "DELETE",
+        &format!("/v1/connectors/socials/connections/{id}"),
+        common::TOKEN,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{removed}");
+    let (status, reconnected) = connect("private-owner-bot-token", "Team support only").await;
+    assert_eq!(
+        status,
+        axum::http::StatusCode::OK,
+        "removing a connection forgets its request: {reconnected}"
+    );
+    assert_ne!(reconnected["connection"]["id"], first["connection"]["id"]);
+}

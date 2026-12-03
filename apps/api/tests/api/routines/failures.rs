@@ -503,6 +503,39 @@ async fn a_failed_owner_retry_keeps_the_routine_paused_with_the_new_reason() {
 }
 
 #[tokio::test]
+async fn a_dismissal_never_clears_a_failure_recorded_after_the_owner_saw_them() {
+    let h = harness(TestApp::builder()).await;
+    let main = h.app.main_bot().await;
+    let (id, due) = failing_routine(&h, &main, "[synthetic:fail] update the tickets").await;
+    fire(&h.app, due).await;
+    let seen = wait_routine(&h.app, &main, |r| r["failed_runs"] == 1).await;
+    fire(&h.app, at(&seen["next_run_at"])).await;
+    let now = wait_routine(&h.app, &main, |r| r["failed_runs"] == 2).await;
+    let app = &h.app;
+    let dismiss = |seen: &Value| {
+        let body = json!({ "dismiss_failures": true, "failures_seen": seen["failure_revision"] });
+        let path = format!("/v1/bots/{main}/routines/{id}");
+        async move { app.owner("PATCH", &path, Some(body)).await }
+    };
+
+    let stale = dismiss(&seen).await;
+    assert_eq!(stale.status, StatusCode::CONFLICT, "{}", stale.body);
+    assert_eq!(stale.body["error"]["code"], "failures_changed");
+    assert_eq!(owner_routines(&h.app, &main).await[0]["failed_runs"], 2);
+
+    let dismissed = dismiss(&now).await;
+    assert_eq!(dismissed.status, StatusCode::OK, "{}", dismissed.body);
+    assert_eq!(dismissed.body["routine"]["failed_runs"], 0);
+    let resent = dismiss(&now).await;
+    assert_eq!(
+        resent.status,
+        StatusCode::OK,
+        "a resend with nothing left to clear succeeds: {}",
+        resent.body
+    );
+}
+
+#[tokio::test]
 async fn a_successful_run_forgets_earlier_failures() {
     let h = harness(TestApp::builder()).await;
     let main = h.app.main_bot().await;

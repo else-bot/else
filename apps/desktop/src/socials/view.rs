@@ -36,7 +36,7 @@ impl SocialsView {
         let provider = form.provider;
         let replacing = form.replacement.is_some();
         let token = match &form.entry {
-            Entry::Token(token) => token,
+            Entry::Token(token, _) => token,
             Entry::Pairing(card) => return self.render_pairing(provider, replacing, card, cx),
         };
         let mut card = v_flex().w_full().gap_3().p_4().rounded(theme.radius_lg).bg(theme.secondary)

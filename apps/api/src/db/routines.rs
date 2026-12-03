@@ -119,6 +119,10 @@ pub enum RoutineError {
         "the routine's last run did not fail and it is not paused, so there is nothing to retry"
     )]
     NothingToRetry,
+    #[error(
+        "the routine changed since its failures were shown; reload it and dismiss what it shows now"
+    )]
+    FailuresChanged,
     #[error(transparent)]
     Invalid(#[from] InvalidRoutine),
     #[error(transparent)]
@@ -183,6 +187,8 @@ pub struct Routine {
     /// Consecutive failed occurrences since the last success, re-enable, or
     /// dismissal.
     pub failed_runs: i64,
+    /// Moves with every recorded failure and never goes back.
+    pub failure_revision: i64,
     /// Why else.bot switched the routine off, if it did.
     pub paused_reason: Option<String>,
     /// The last run is the owner's retry of the paused routine, not yet
@@ -236,6 +242,7 @@ impl From<&Routine> for else_wire::routines::Routine {
             updated_at: routine.updated_at,
             last_run: routine.last_run.as_ref().map(Into::into),
             failed_runs: routine.failed_runs,
+            failure_revision: routine.failure_revision,
             paused_reason: routine.paused_reason.clone().map(PausedReason::from),
             retrying: routine.retrying,
             quiet: routine.quiet,
@@ -264,6 +271,7 @@ struct Row {
     updated_at: DateTime<Utc>,
     deleted_at: Option<DateTime<Utc>>,
     failed_runs: i64,
+    failure_revision: i64,
     paused_reason: Option<String>,
     retrying: bool,
     quiet: bool,
@@ -342,6 +350,7 @@ impl From<Row> for Routine {
             deleted: row.deleted_at.is_some(),
             last_run,
             failed_runs: row.failed_runs,
+            failure_revision: row.failure_revision,
             paused_reason: row.paused_reason,
             retrying: row.retrying,
             quiet: row.quiet,
@@ -392,7 +401,7 @@ const SELECT: &str =
     "SELECT r.id, r.bot_id, r.name, r.prompt, r.prompt_revision, r.check_command, r.cron, r.run_at, r.timezone,
         r.active_days, r.active_start, r.active_end, r.enabled,
         r.model, r.requested_model, r.next_due_at, r.created_at, r.updated_at, r.deleted_at,
-        r.failed_runs, r.paused_reason, r.quiet,
+        r.failed_runs, r.failure_revision, r.paused_reason, r.quiet,
         EXISTS (SELECT 1 FROM routine_runs x WHERE x.routine_id = r.id
                   AND x.resumes AND NOT x.reviewed) AS retrying,
         lr.due_at AS run_due_at, lr.skip_reason,
@@ -604,8 +613,21 @@ pub struct Patch {
     pub enabled: Option<bool>,
     pub model: Option<ModelSetting>,
     pub quiet: Option<bool>,
-    /// Forget the routine's failed runs (the owner saw them).
-    pub dismiss_failures: bool,
+    pub dismiss_failures: Dismiss,
+}
+
+/// Whether an update forgets the routine's failed runs.
+#[derive(Debug, Default, Clone, Copy)]
+pub enum Dismiss {
+    #[default]
+    Keep,
+    /// Forget whatever failures the routine has now.
+    Any,
+    /// Forget the failures the owner saw, named by the routine's
+    /// `failure_revision` then; a failure recorded since moves it, so the
+    /// dismissal is refused rather than clearing a failure the owner never
+    /// saw.
+    Seen(i64),
 }
 
 #[derive(sqlx::FromRow)]
@@ -623,6 +645,9 @@ struct RoutineSettings {
     model: Option<Json<RoutineModel>>,
     requested_model: Option<String>,
     quiet: bool,
+    failed_runs: i64,
+    paused: bool,
+    failure_revision: i64,
 }
 
 /// Apply `patch`. Setting values a routine already has changes nothing, so
@@ -641,7 +666,8 @@ pub async fn update(
     authorize_by(&mut tx, by).await?;
     let current: Option<RoutineSettings> = sqlx::query_as(
         "SELECT name, prompt, check_command, cron, run_at, timezone, active_days, active_start, active_end,
-             enabled, next_due_at, model, requested_model, quiet
+             enabled, next_due_at, model, requested_model, quiet,
+             failed_runs, paused_reason IS NOT NULL AS paused, failure_revision
          FROM routines WHERE id = ?1 AND bot_id = ?2 AND deleted_at IS NULL",
     )
     .bind(id)
@@ -661,9 +687,20 @@ pub async fn update(
         model,
         requested_model: requested,
         quiet,
+        failed_runs,
+        paused,
+        failure_revision,
     }) = current
     else {
         return Err(RoutineError::NotFound);
+    };
+    let dismiss = match patch.dismiss_failures {
+        Dismiss::Keep => false,
+        Dismiss::Any => true,
+        Dismiss::Seen(seen) if (failed_runs != 0 || paused) && seen != failure_revision => {
+            return Err(RoutineError::FailuresChanged);
+        }
+        Dismiss::Seen(_) => true,
     };
     let hours = active.hours();
     let reschedules =
@@ -746,7 +783,7 @@ pub async fn update(
     .bind(&next_due)
     .bind(model)
     .bind(requested_model)
-    .bind(patch.dismiss_failures)
+    .bind(dismiss)
     .bind(active.active_days)
     .bind(active.active_start)
     .bind(active.active_end)

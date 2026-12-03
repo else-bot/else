@@ -364,6 +364,12 @@ impl Client {
         serde_json::from_slice(body).map_err(|err| ClientError::Protocol(err.to_string()))
     }
 
+    /// Whether the server takes the fields that make owner actions safe to
+    /// resend; an older one refuses them as unknown.
+    pub(crate) async fn retry_safe(self: &Arc<Self>) -> Result<bool, ClientError> {
+        Ok(self.clone().capabilities().await?.retry_safe_owner_actions)
+    }
+
     pub async fn capabilities(self: Arc<Self>) -> Result<Capabilities, ClientError> {
         let this = self.clone();
         self.run(async move {
@@ -737,6 +743,9 @@ impl Client {
             .map(|v| v.bot)
     }
 
+    /// Create a category once per `request_id`. Keep the ID until the
+    /// answer arrives: a retry under a new ID is a new request, and fails
+    /// with `duplicate_category` when the first one went through.
     pub async fn create_category(
         self: Arc<Self>,
         request_id: Uuid,
@@ -759,12 +768,21 @@ impl Client {
             .map(|v| v.category)
     }
 
-    /// Place categories in this order for every client.
+    /// Place categories in this order for every client. `seen` is the
+    /// order this one was made from: if another client changed it since,
+    /// the server refuses with `order_changed`. Resending under the same
+    /// `request_id` returns the current order and changes nothing.
     pub async fn reorder_categories(
         self: Arc<Self>,
+        request_id: Uuid,
         ids: Vec<Uuid>,
+        seen: Vec<Uuid>,
     ) -> Result<Vec<Category>, ClientError> {
-        let body = json!({ "category_ids": ids });
+        let body = if self.retry_safe().await? {
+            json!({ "request_id": request_id, "category_ids": ids, "seen_ids": seen })
+        } else {
+            json!({ "category_ids": ids })
+        };
         self.call::<CategoryList>(Method::PUT, "/v1/categories/order".into(), Some(body))
             .await
             .map(|v| v.categories)
@@ -947,9 +965,14 @@ impl Client {
         self: Arc<Self>,
         bot: Uuid,
         routine: Uuid,
+        seen: i64,
     ) -> Result<Routine, ClientError> {
-        self.patch_routine(bot, routine, json!({ "dismiss_failures": true }))
-            .await
+        let body = if self.retry_safe().await? {
+            json!({ "dismiss_failures": true, "failures_seen": seen })
+        } else {
+            json!({ "dismiss_failures": true })
+        };
+        self.patch_routine(bot, routine, body).await
     }
 
     /// Run a paused routine now; a success switches it back on. Repeating

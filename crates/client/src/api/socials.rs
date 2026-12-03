@@ -47,15 +47,23 @@ impl Client {
         .map(|r| r.connection)
     }
 
+    /// Connect a bot account from its token. Repeating `request_id` with
+    /// the same token returns the connection the first try created.
     pub async fn connect_social(
         self: Arc<Self>,
         provider: Provider,
         token: String,
+        request_id: Uuid,
     ) -> Result<Connection, ClientError> {
+        let body = if self.retry_safe().await? {
+            json!({"provider": provider, "token": token, "request_id": request_id})
+        } else {
+            json!({"provider": provider, "token": token})
+        };
         self.call::<ConnectionEnvelope>(
             Method::POST,
             "/v1/connectors/socials/connections".into(),
-            Some(json!({"provider": provider, "token": token})),
+            Some(body),
         )
         .await
         .map(|r| r.connection)
@@ -199,24 +207,33 @@ mod tests {
 
     #[tokio::test]
     async fn bot_tokens_use_only_the_owner_connection_write_endpoint() {
-        for provider in [Provider::Telegram, Provider::Discord] {
+        for (provider, retry_safe) in [
+            (Provider::Telegram, true),
+            (Provider::Discord, true),
+            (Provider::Telegram, false),
+        ] {
             let id = Uuid::new_v4();
-            let (origin, request) = crate::api::tests::serve_once(response(json!({"connection": {
+            let caps = response(json!({
+                "providers": [], "limits": { "max_text_bytes": 1024 },
+                "retry_safe_owner_actions": retry_safe
+            }));
+            let connection = response(json!({"connection": {
                 "id": id, "provider": provider, "remote_id": "9007199254740993",
                 "display_name": "Team assistant", "username": "team_bot", "state": "active",
                 "health": "connected", "generation": 1, "instructions": ""
-            }})))
-            .await;
+            }}));
+            let (origin, requests) = crate::testing::serve_each(vec![caps, connection]).await;
             let owner = OwnerToken::parse(&"T".repeat(43)).unwrap();
             let client =
                 Arc::new(Client::new(origin, &owner, tokio::runtime::Handle::current()).unwrap());
+            let request_id = Uuid::new_v4();
             let connection = client
-                .connect_social(provider, "private-bot-credential".into())
+                .connect_social(provider, "private-bot-credential".into(), request_id)
                 .await
                 .unwrap();
             assert_eq!(connection.id, id);
             assert_eq!(connection.remote_id, "9007199254740993");
-            let request = request.await.unwrap();
+            let request = requests.await.unwrap().pop().unwrap();
             let (head, body) = request.split_once("\r\n\r\n").unwrap();
             assert!(head.starts_with("POST /v1/connectors/socials/connections HTTP/1.1"));
             assert!(
@@ -225,10 +242,12 @@ mod tests {
             );
             assert!(!head.contains("private-bot-credential"));
             let body: serde_json::Value = serde_json::from_str(body).unwrap();
-            assert_eq!(
-                body,
+            let expected = if retry_safe {
+                json!({"provider": provider, "token": "private-bot-credential", "request_id": request_id})
+            } else {
                 json!({"provider": provider, "token": "private-bot-credential"})
-            );
+            };
+            assert_eq!(body, expected, "an older server refuses the request ID");
             assert!(!format!("{connection:?}").contains("private-bot-credential"));
         }
     }

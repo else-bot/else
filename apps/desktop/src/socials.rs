@@ -51,7 +51,9 @@ struct Form {
 /// How the owner proves the account: a pasted bot token, or a device
 /// paired by scanning a code.
 enum Entry {
-    Token(Entity<InputState>),
+    /// The token field, and the request ID that makes a retry return the
+    /// connection an earlier try created.
+    Token(Entity<InputState>, Uuid),
     Pairing(Box<PairingCard>),
 }
 
@@ -77,11 +79,14 @@ impl Form {
         Self {
             provider,
             replacement: None,
-            entry: Entry::Token(cx.new(|cx| {
-                InputState::new(window, cx)
-                    .masked(true)
-                    .placeholder("Paste the bot token")
-            })),
+            entry: Entry::Token(
+                cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .masked(true)
+                        .placeholder("Paste the bot token")
+                }),
+                Uuid::new_v4(),
+            ),
         }
     }
 
@@ -112,7 +117,7 @@ impl Form {
     fn pairing_card(&mut self) -> Option<&mut PairingCard> {
         match &mut self.entry {
             Entry::Pairing(card) => Some(card),
-            Entry::Token(_) => None,
+            Entry::Token(..) => None,
         }
     }
 }
@@ -203,7 +208,7 @@ impl SocialsView {
         self._request = None;
         self.busy = false;
         if let Some(Form {
-            entry: Entry::Token(token),
+            entry: Entry::Token(token, _),
             ..
         }) = &self.form
         {
@@ -427,7 +432,7 @@ impl SocialsView {
     fn connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(
             form @ Form {
-                entry: Entry::Token(token),
+                entry: Entry::Token(token, request_id),
                 ..
             },
         ) = &self.form
@@ -441,6 +446,7 @@ impl SocialsView {
             return;
         }
         let provider = form.provider;
+        let request_id = *request_id;
         let replacing = form.replacement.as_ref().map(|c| c.id);
         let revision = self.begin(window, cx);
         let client = self.client.clone();
@@ -451,7 +457,7 @@ impl SocialsView {
                     Err(error) => Err(error),
                 }
             } else {
-                client.connect_social(provider, token).await
+                client.connect_social(provider, token, request_id).await
             };
             let _ = this.update_in(cx, |view, window, cx| {
                 if view.revision != revision {

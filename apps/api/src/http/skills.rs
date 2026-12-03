@@ -287,6 +287,9 @@ fn settle_error(err: SettleError) -> ApiError {
         err @ SettleError::Exists(_) => {
             ApiError::new(StatusCode::CONFLICT, "skill_exists", err.to_string())
         }
+        err @ SettleError::Differs => {
+            ApiError::new(StatusCode::CONFLICT, "approval_conflict", err.to_string())
+        }
         SettleError::Secret(err) => super::task_secrets::error(err),
     }
 }

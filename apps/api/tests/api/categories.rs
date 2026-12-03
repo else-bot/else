@@ -394,6 +394,81 @@ async fn the_owner_orders_categories_for_every_client_and_restart() {
         .await;
     assert_eq!(twice.status, StatusCode::BAD_REQUEST);
 
+    let listed = listing(&app).await;
+    let id = |name: &str| {
+        listed["categories"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == name)
+            .unwrap()["id"]
+            .clone()
+    };
+    let app_ref = &app;
+    let guarded = |request_id: Uuid, wanted: &[&str], seen: &[&str]| {
+        let ids = |names: &[&str]| names.iter().map(|n| id(n)).collect::<Vec<_>>();
+        let body = json!({ "request_id": request_id, "category_ids": ids(wanted),
+                           "seen_ids": ids(seen) });
+        async move {
+            app_ref
+                .owner("PUT", "/v1/categories/order", Some(body))
+                .await
+        }
+    };
+    let first = Uuid::new_v4();
+    let moved = guarded(
+        first,
+        &["Gamma", "Beta", "Aardvark"],
+        &["Beta", "Aardvark", "Gamma"],
+    )
+    .await;
+    assert_eq!(moved.status, StatusCode::OK, "{}", moved.body);
+    assert_eq!(names(&moved.body), ["Gamma", "Beta", "Aardvark"]);
+    let back = guarded(
+        Uuid::new_v4(),
+        &["Beta", "Aardvark", "Gamma"],
+        &["Gamma", "Beta", "Aardvark"],
+    )
+    .await;
+    assert_eq!(
+        back.status,
+        StatusCode::OK,
+        "another client moves them back"
+    );
+    let resent = guarded(
+        first,
+        &["Gamma", "Beta", "Aardvark"],
+        &["Beta", "Aardvark", "Gamma"],
+    )
+    .await;
+    assert_eq!(resent.status, StatusCode::OK, "{}", resent.body);
+    assert_eq!(
+        names(&resent.body),
+        ["Beta", "Aardvark", "Gamma"],
+        "a resend never undoes a later reorder"
+    );
+    let stale = guarded(
+        Uuid::new_v4(),
+        &["Aardvark", "Beta", "Gamma"],
+        &["Gamma", "Beta", "Aardvark"],
+    )
+    .await;
+    assert_eq!(stale.status, StatusCode::CONFLICT, "{}", stale.body);
+    assert_eq!(stale.body["error"]["code"], "order_changed");
+    let reused = guarded(
+        first,
+        &["Aardvark", "Beta", "Gamma"],
+        &["Beta", "Aardvark", "Gamma"],
+    )
+    .await;
+    assert_eq!(reused.status, StatusCode::CONFLICT, "{}", reused.body);
+    assert_eq!(reused.body["error"]["code"], "request_conflict");
+    assert_eq!(
+        names(&listing(&app).await),
+        ["Beta", "Aardvark", "Gamma"],
+        "refused orders change nothing"
+    );
+
     let app = app.restart().await;
     assert_eq!(
         names(&app.owner("GET", "/v1/categories", None).await.body),

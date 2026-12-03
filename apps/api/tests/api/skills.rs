@@ -220,12 +220,29 @@ async fn an_approved_card_installs_the_reviewed_files_stores_the_key_and_continu
     for packet in h.packets().await {
         assert!(!packet.contains(CANARY), "a provider packet held the key");
     }
-    let replay = approve(json!({ "scope": "all" })).await;
-    assert_eq!(replay.status, StatusCode::OK);
-    assert_eq!(replay.body["requeued"], false);
+    let replay = approve(json!({ "scope": "bot", "env": { "TREG_TOKEN": CANARY } })).await;
+    assert_eq!(replay.status, StatusCode::OK, "{}", replay.body);
+    assert_eq!(replay.body["requeued"], false, "a retry changes nothing");
+    assert_eq!(replay.body["install"]["scope"], "bot");
+    for different in [
+        json!({ "scope": "all", "env": { "TREG_TOKEN": CANARY } }),
+        json!({ "scope": "bot" }),
+        json!({ "scope": "bot", "env": { "TREG_TOKEN": "another-value" } }),
+    ] {
+        let refused = approve(different).await;
+        assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+        assert_eq!(refused.body["error"]["code"], "approval_conflict");
+    }
+    sqlx::query("UPDATE skill_installs SET approval_digest = NULL")
+        .execute(&app.db.pool)
+        .await
+        .unwrap();
+    let unverifiable = approve(json!({ "scope": "bot", "env": { "TREG_TOKEN": CANARY } })).await;
     assert_eq!(
-        replay.body["install"]["scope"], "bot",
-        "a retry changes nothing"
+        unverifiable.status,
+        StatusCode::CONFLICT,
+        "keys approved before digests were kept cannot be compared: {}",
+        unverifiable.body
     );
 
     let env = else_api::db::task_secrets::resolve(

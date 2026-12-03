@@ -98,7 +98,8 @@ enum Edit {
     /// Under its request ID, so a resend creates it once.
     Create(Uuid, String),
     Rename(String),
-    Reorder(Vec<Uuid>),
+    /// Under its request ID, the new order and the order it was made from.
+    Reorder(Uuid, Vec<Uuid>, Vec<Uuid>),
     Delete,
 }
 
@@ -130,7 +131,10 @@ fn editor(category: Option<Uuid>) -> Screen {
                     (Edit::Rename(name), Some(id)) => {
                         client.rename_category(id, name).await.map(|_| None)
                     }
-                    (Edit::Reorder(ids), _) => client.reorder_categories(ids).await.map(Some),
+                    (Edit::Reorder(request_id, ids, seen), _) => client
+                        .reorder_categories(request_id, ids, seen)
+                        .await
+                        .map(Some),
                     (Edit::Delete, Some(id)) => match client.delete_category(id).await {
                         // Deleted by an earlier try whose answer was lost.
                         Err(err) if err.code() == Some("category_not_found") => Ok(None),
@@ -193,14 +197,15 @@ fn editor(category: Option<Uuid>) -> Screen {
         // A move whose answer was lost goes again as it was, not as a
         // second move from the order shown now.
         let unconfirmed = request.with_untracked(|r| match r.unconfirmed_op() {
-            Some(op @ Edit::Reorder(_)) => Some(op.clone()),
+            Some(op @ Edit::Reorder(..)) => Some(op.clone()),
             _ => None,
         });
         if let Some(op) = unconfirmed {
             send(op, false);
             return;
         }
-        let mut ids: Vec<Uuid> = categories().iter().map(|c| c.id).collect();
+        let seen: Vec<Uuid> = categories().iter().map(|c| c.id).collect();
+        let mut ids = seen.clone();
         let Some(at) = ids.iter().position(|c| *c == id) else {
             return;
         };
@@ -210,7 +215,7 @@ fn editor(category: Option<Uuid>) -> Screen {
         }
         ids.remove(at);
         ids.insert(to, id);
-        send(Edit::Reorder(ids), false);
+        send(Edit::Reorder(Uuid::new_v4(), ids, seen), false);
     };
     let place = move || {
         let ids: Vec<Uuid> = session::bots().with(|b| b.categories.iter().map(|c| c.id).collect());
