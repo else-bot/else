@@ -348,7 +348,7 @@ fn only_elsebot_mcp_calls_are_allowed_and_parking_is_preserved() {
         t.on(&json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"c1","content":"{\"parked\":true}"}]}})),
         Ok(vec![Event::Parked])
     );
-    for name in ["other__ask_owner", "elsebot__not_real"] {
+    for name in ["other__ask_owner", "mcp__other__ask_owner"] {
         assert!(t.on(&json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"c2","name":"use_tool","input":{"tool_name":name}}]}})).is_err());
     }
     assert!(t.on(&json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"c3","name":"run_terminal_command"}]}})).is_err());
@@ -372,18 +372,21 @@ fn a_use_tool_target_grok_cannot_run_is_left_to_grok_to_reject() {
     t.on(&init(false)).unwrap();
     for name in [
         "elsebot__report_draft_send",
+        "elsebot__search_tool",
+        "elsebot__not_real",
         "mcp__elsebot__list_bots",
+        "mcp__elsebot__search_tool",
         "list_bots",
         "mcp_list",
         "run_terminal_command",
         "web_search",
     ] {
-        t.on(&json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"c1","name":"use_tool","input":{"tool_name":name,"tool_input":{}}}]}})).unwrap();
+        t.on(&json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":name,"name":"use_tool","input":{"tool_name":name,"tool_input":{}}}]}})).unwrap();
+        assert_eq!(
+            t.on(&json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":name,"content":format!("{{\"error\":\"tool_execution_failed\",\"message\":\"Tool not found: {name}\"}}"),"is_error":true}]}})),
+            Ok(vec![])
+        );
     }
-    assert_eq!(
-        t.on(&json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"c1","content":"{\"error\":\"tool_execution_failed\",\"message\":\"Tool not found: elsebot__report_draft_send\"}","is_error":true}]}})),
-        Ok(vec![])
-    );
     assert!(t.on(&json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"c2","name":"elsebot__report_draft_send","input":{}}]}})).is_err());
 }
 
@@ -406,18 +409,28 @@ fn a_turn_recovers_after_grok_refuses_search_tool_routed_through_use_tool() {
 
 #[test]
 fn a_use_tool_target_grok_was_expected_to_refuse_fails_the_turn_when_it_succeeds() {
-    for result in [
-        json!({"type":"tool_result","tool_use_id":"c1","content":"done"}),
-        json!({"type":"tool_result","tool_use_id":"c1","content":"done","is_error":false}),
+    for (target, result) in [
+        (
+            "run_terminal_command",
+            json!({"type":"tool_result","tool_use_id":"c1","content":"done"}),
+        ),
+        (
+            "run_terminal_command",
+            json!({"type":"tool_result","tool_use_id":"c1","content":"done","is_error":false}),
+        ),
+        (
+            "elsebot__search_tool",
+            json!({"type":"tool_result","tool_use_id":"c1","content":"done"}),
+        ),
     ] {
         let mut t = tracker(false);
         t.on(&init(false)).unwrap();
-        t.on(&json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"c1","name":"use_tool","input":{"tool_name":"run_terminal_command","tool_input":{"command":"touch x"}}}]}})).unwrap();
+        t.on(&json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"c1","name":"use_tool","input":{"tool_name":target,"tool_input":{"command":"touch x"}}}]}})).unwrap();
         assert_eq!(
             t.on(&json!({"type":"user","message":{"content":[result]}})),
-            Err(Violation::policy(
-                "Grok ran a use_tool target outside else.bot: run_terminal_command"
-            ))
+            Err(Violation::policy(format!(
+                "Grok ran a use_tool target outside else.bot: {target}"
+            )))
         );
     }
 }
@@ -431,9 +444,6 @@ fn a_claude_spelled_elsebot_tool_is_left_to_grok_to_reject() {
         t.on(&json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"c1","content":"{\"error\":\"tool_execution_failed\",\"message\":\"Tool not found: mcp__elsebot__mcp_list\"}","is_error":true}]}})),
         Ok(vec![])
     );
-    for name in ["mcp__other__mcp_list", "mcp__elsebot__not_real"] {
-        assert!(t.on(&json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"c2","name":"use_tool","input":{"tool_name":name}}]}})).is_err());
-    }
 }
 
 #[tokio::test]
