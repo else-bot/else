@@ -1393,6 +1393,27 @@ async fn a_reroute_blocks_turns_until_the_new_route_is_probed() {
     old.await.unwrap();
 }
 
+/// While a route change is being written, a recheck that reads the stored
+/// route publishes nothing: it may have read the route from before.
+#[tokio::test]
+async fn a_recheck_during_a_route_write_publishes_nothing() {
+    let probes = std::sync::Arc::default();
+    let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(8));
+    let entered = std::sync::Arc::default();
+    let probe = metered_probe(&probes, &gate, &entered);
+    let claude = Claude::probed(ClaudeCode, probe).await;
+    let fenced =
+        Availability::Unavailable("Claude's provider settings changed; checking them now.".into());
+
+    claude.fence();
+    assert_eq!(claude.availability(), fenced);
+    assert_eq!(claude.reprobe().await, fenced, "probe 2 published nothing");
+    assert_eq!(
+        claude.reroute().await,
+        Availability::Unavailable("signed out (3)".into())
+    );
+}
+
 /// The gateway decides which models run; Claude Code's listing adds the
 /// efforts of those it knows.
 #[test]

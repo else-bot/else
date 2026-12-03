@@ -37,7 +37,7 @@ impl<R: AsyncRead + Unpin> JsonLines<R> {
         }
     }
 
-    /// Hide `secrets` in every line before it is read as JSON.
+    /// Hide `secrets` in the text of every value read.
     pub fn hiding(mut self, secrets: super::process::Secrets) -> Self {
         self.secrets = secrets;
         self
@@ -60,11 +60,10 @@ impl<R: AsyncRead + Unpin> JsonLines<R> {
             if line.iter().all(u8::is_ascii_whitespace) {
                 continue;
             }
-            let mut line = line.to_vec();
-            self.secrets.hide(&mut line);
-            return serde_json::from_slice(&line)
-                .map(Some)
-                .map_err(|e| LineError::Malformed(self.label, e.to_string()));
+            let mut value: Value = serde_json::from_slice(&line)
+                .map_err(|e| LineError::Malformed(self.label, e.to_string()))?;
+            self.secrets.hide_in(&mut value);
+            return Ok(Some(value));
         }
     }
 }
@@ -118,15 +117,22 @@ mod tests {
     async fn a_launch_credential_in_a_line_is_hidden() {
         let env = [
             ("ELSE_PROXY_KEY".to_owned(), "sk-gateway-123".to_owned()),
+            ("ANTHROPIC_AUTH_TOKEN".to_owned(), "123".to_owned()),
             ("PATH".to_owned(), "/usr/bin".to_owned()),
         ];
-        let data = &b"{\"error\":{\"message\":\"key sk-gateway-123 refused on /usr/bin\"}}\n"[..];
+        let data =
+            &b"{\"id\":123,\"error\":{\"message\":\"key sk-gateway-123 refused on /usr/bin\",\
+                       \"data\":[\"sk\\u002dgateway-123\"]}}\n"[..];
         let mut lines =
             JsonLines::new(data, "Test").hiding(super::super::process::Secrets::of(&env));
         assert_eq!(
             lines.next().await,
             Ok(Some(serde_json::json!({
-                "error": { "message": "key [hidden] refused on /usr/bin" }
+                "id": 123,
+                "error": {
+                    "message": "key [hidden] refused on /usr/bin",
+                    "data": ["[hidden]"],
+                }
             })))
         );
     }

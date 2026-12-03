@@ -248,6 +248,11 @@ async fn each_provider_switches_between_its_login_and_a_gateway_on_its_own() {
         ),
         (
             "grok",
+            json!({ "expected_revision": -1, "mode": "direct" }),
+            "a revision is never negative",
+        ),
+        (
+            "grok",
             json!({ "expected_revision": 0, "mode": "proxy",
                     "proxy": proxy("https://user:secret@proxy.example", "proxy") }),
             "a URL may not carry credentials",
@@ -456,7 +461,8 @@ async fn a_saved_gateway_decides_readiness_and_lists_the_models() {
 }
 
 /// A gateway serving only another family's models connects through the
-/// model the operator names, or one their saved list adds.
+/// model the operator names, or one their saved list adds even when the
+/// gateway does not list it.
 #[tokio::test]
 async fn a_connection_test_tries_the_operators_cross_family_model() {
     let f = fixture().await;
@@ -468,7 +474,7 @@ async fn a_connection_test_tries_the_operators_cross_family_model() {
     );
 
     let mut proxied = proxy(&f.gateway, "gpt");
-    proxied["added_models"] = json!(["gpt-6-sol"]);
+    proxied["added_models"] = json!(["gpt-routed-1"]);
     let saved = f
         .app
         .owner(
@@ -481,5 +487,5 @@ async fn a_connection_test_tries_the_operators_cross_family_model() {
     std::fs::remove_file(f.fake.join("launched")).unwrap();
     let fallback = tested(&f, &f.gateway, "gpt").await;
     assert_eq!(fallback["outcome"], "connected", "{fallback}");
-    assert!(launched(&f.fake).contains(&"ARG=gpt-6-sol".to_owned()));
+    assert!(launched(&f.fake).contains(&"ARG=gpt-routed-1".to_owned()));
 }

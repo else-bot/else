@@ -296,6 +296,9 @@ struct Readiness<L> {
     /// Route changes. A probe that a change overtook never publishes: it
     /// may have read the route from before.
     reroutes: AtomicU64,
+    /// Route changes fenced and not yet written. While one is open no probe
+    /// publishes: it may read the stored route before the write lands.
+    open: AtomicU64,
 }
 
 impl<L: Send + Sync + 'static> Readiness<L> {
@@ -316,7 +319,8 @@ impl<L: Send + Sync + 'static> Readiness<L> {
             Err(why) => Err(why),
         };
         self.ready.send_if_modified(|current| {
-            let current_route = self.reroutes.load(Ordering::Acquire) == reroutes;
+            let current_route = self.reroutes.load(Ordering::Acquire) == reroutes
+                && self.open.load(Ordering::Acquire) == 0;
             if current_route {
                 *current = ready.map(Arc::new);
             }
@@ -324,16 +328,25 @@ impl<L: Send + Sync + 'static> Readiness<L> {
         });
     }
 
-    /// Stop starting turns on the old route at once, then probe the new
-    /// one. Call after the new route is stored.
+    /// Close the change [`Self::fence`] opened, or stand alone, and probe
+    /// the route now stored. Call once the write has landed or failed.
     async fn reroute(self: Arc<Self>, label: &str) {
-        self.fence(label);
+        let _ = self
+            .open
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1));
+        self.stop(label);
         self.reprobe().await;
     }
 
-    /// Stop starting turns, and drop every probe running now: the route
-    /// it read is about to change.
+    /// Stop starting turns until the matching [`Self::reroute`]: the stored
+    /// route is about to change.
     fn fence(&self, label: &str) {
+        self.open.fetch_add(1, Ordering::AcqRel);
+        self.stop(label);
+    }
+
+    /// Stop starting turns, and drop every probe running now.
+    fn stop(&self, label: &str) {
         self.reroutes.fetch_add(1, Ordering::AcqRel);
         let changed = format!("{label}'s provider settings changed; checking them now.");
         self.ready.send_modify(|current| *current = Err(changed));
@@ -374,6 +387,7 @@ impl<A: Adapter> Cli<A> {
                 probing: tokio::sync::Mutex::new(()),
                 started: AtomicU64::new(0),
                 reroutes: AtomicU64::new(0),
+                open: AtomicU64::new(0),
             }),
             tool_url: None,
         }

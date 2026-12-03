@@ -220,15 +220,33 @@ async fn save(
             return Err(invalid("CLIProxyAPI needs a base URL and a credential."));
         }
     };
+    let expected = body.expected_revision;
+    if !(0..i64::MAX).contains(&expected) {
+        return Err(invalid("The expected revision is out of range."));
+    }
+    let conflict = || {
+        ApiError::new(
+            StatusCode::CONFLICT,
+            "revision_conflict",
+            "These provider settings changed elsewhere. Reload them and try again.",
+        )
+    };
+    // A stale save is refused before it can stop a newer route's turns; a
+    // repeat of the save that already landed answers with its result.
+    let current = provider_access::get(&state.db, &provider_id).await?;
+    if current.revision == expected + 1 && current.access == access {
+        return Ok(Json(view(definition, provider.as_ref(), &current)));
+    }
+    if current.revision != expected {
+        return Err(conflict());
+    }
     // A save that keeps the route (a model list edit) changes no turn.
-    let moves = access::route_tag(&provider_access::get(&state.db, &provider_id).await?.access)
-        != access::route_tag(&access);
+    let moves = access::route_tag(&current.access) != access::route_tag(&access);
     // One task fences turns, writes, and probes the new route, so a request
     // that goes away midway never leaves a stored route unprobed.
     let (written, result) = tokio::sync::oneshot::channel();
     let change = {
         let (state, provider, provider_id) = (state.clone(), provider.clone(), provider_id.clone());
-        let expected = body.expected_revision;
         tokio::spawn(async move {
             if moves {
                 provider.fence();
@@ -237,17 +255,15 @@ async fn save(
             if let Ok(saved) = &saved {
                 access::narrow(&state.registry, &provider_id, saved);
             }
-            let landed = saved.is_ok();
             let _ = written.send(saved);
-            if moves {
-                provider.reroute().await;
+            if !moves {
+                return;
             }
-            // The card shows the new route's models when they list in time;
-            // otherwise the next load does.
-            if landed
-                && moves
-                && let Some(listing) = super::refresh_if_available(&state, &provider)
-            {
+            // Whether or not this write won, its reroute restores readiness
+            // and so lists the models of the route now stored. The card shows
+            // them when they list in time; otherwise the next load does.
+            provider.reroute().await;
+            if let Some(listing) = super::refresh_if_available(&state, &provider) {
                 let _ = listing.await;
             }
         })
@@ -257,11 +273,7 @@ async fn save(
         .map_err(|_| ApiError::internal())?
         .map_err(|e| match e {
             SaveError::Db(e) => ApiError::from(e),
-            SaveError::Conflict { .. } => ApiError::new(
-                StatusCode::CONFLICT,
-                "revision_conflict",
-                "These provider settings changed elsewhere. Reload them and try again.",
-            ),
+            SaveError::Conflict { .. } => conflict(),
         })?;
     let _ = tokio::time::timeout(crate::providers::RECHECK_WAIT, change).await;
     tracing::info!(provider = %provider_id, revision = saved.revision, "provider access saved");
@@ -317,7 +329,7 @@ async fn test(
                     .find(|preferred| family.iter().any(|id| id == *preferred))
                     .map(|id| (*id).to_owned())
                     .or_else(|| family.first().map(|id| (*id).clone()))
-                    .or_else(|| added.into_iter().find(|id| ids.contains(id))),
+                    .or_else(|| added.into_iter().next()),
             };
             match model {
                 None => Tested {

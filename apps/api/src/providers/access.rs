@@ -49,12 +49,16 @@ impl BaseUrl {
         if url.query().is_some() || url.fragment().is_some() {
             return Err(invalid("must not have a query or fragment"));
         }
-        // Every trailing `/v1` goes, so the stored root parses back to itself.
-        let mut root = url.as_str().trim_end_matches('/');
-        while let Some(stripped) = root.strip_suffix("/v1") {
-            root = stripped.trim_end_matches('/');
+        // Every trailing `/v1` of the path goes, so the stored root parses
+        // back to itself; the host is never touched.
+        let mut path = url.path().trim_end_matches('/');
+        while let Some(stripped) = path.strip_suffix("/v1") {
+            path = stripped.trim_end_matches('/');
         }
-        Ok(Self(root.to_owned()))
+        let path = path.to_owned();
+        let mut url = url;
+        url.set_path(&path);
+        Ok(Self(url.as_str().trim_end_matches('/').to_owned()))
     }
 
     /// The root, for Claude Code (`ANTHROPIC_BASE_URL`), which adds `/v1`.
@@ -369,6 +373,8 @@ mod tests {
                 "https://proxy.example/tenant/v1/v1",
                 "https://proxy.example/tenant",
             ),
+            ("http://v1/v1", "http://v1"),
+            ("http://v1:8317/v1/", "http://v1:8317"),
         ] {
             let base = BaseUrl::parse(text).unwrap();
             assert_eq!(base.root(), root, "{text}");

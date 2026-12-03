@@ -149,6 +149,25 @@ impl Secrets {
             hide(bytes, secret);
         }
     }
+
+    /// Hide every secret in the strings of a decoded message. Only text is
+    /// touched, so numbers and field names keep their protocol meaning, and
+    /// an escaped key is matched once JSON has unescaped it.
+    pub fn hide_in(&self, value: &mut serde_json::Value) {
+        if self.0.is_empty() {
+            return;
+        }
+        match value {
+            serde_json::Value::String(text) => {
+                let mut bytes = std::mem::take(text).into_bytes();
+                self.hide(&mut bytes);
+                *text = String::from_utf8_lossy(&bytes).into_owned();
+            }
+            serde_json::Value::Array(items) => items.iter_mut().for_each(|v| self.hide_in(v)),
+            serde_json::Value::Object(fields) => fields.values_mut().for_each(|v| self.hide_in(v)),
+            _ => {}
+        }
+    }
 }
 
 pub struct Stderr(watch::Receiver<String>);
