@@ -1,5 +1,7 @@
 mod view;
 
+pub(super) use view::monogram;
+
 use super::{models::Overrides, *};
 use else_wire::provider_access::{Mode, ProviderAccess, Proxy, Save, Test, Tested};
 use gpui_kit::component::IndexPath;
@@ -156,6 +158,13 @@ impl Form {
     }
 }
 
+fn host(base_url: &str) -> &str {
+    let rest = base_url
+        .split_once("://")
+        .map_or(base_url, |(_, rest)| rest);
+    rest.split('/').next().unwrap_or(rest)
+}
+
 fn credential_label(value: &Credential) -> String {
     format!("{} · {}", value.entry, value.variable)
 }
@@ -184,6 +193,14 @@ enum Status {
     Saved,
     Reloaded,
     ReloadFailed(String),
+}
+
+/// What the provider list shows for one card.
+pub(super) struct Summary {
+    pub label: SharedString,
+    pub route: SharedString,
+    pub available: bool,
+    pub dirty: bool,
 }
 
 pub(super) struct Card {
@@ -225,6 +242,32 @@ impl Card {
                 .form
                 .as_ref()
                 .is_some_and(|form| form.dirty(&self.saved, cx))
+    }
+
+    pub(super) fn summary(&self, cx: &App) -> Summary {
+        let route = match (&self.saved.mode, &self.saved.proxy) {
+            _ if !self.saved.available => "Unavailable".to_owned(),
+            (Mode::Proxy, Some(proxy)) => format!("Proxy · {}", host(&proxy.base_url)),
+            (Mode::Proxy, None) => "CLIProxyAPI".to_owned(),
+            (Mode::Direct, _) => "Direct CLI login".to_owned(),
+        };
+        Summary {
+            label: self.saved.label.clone().into(),
+            route: route.into(),
+            available: self.saved.available,
+            dirty: self
+                .form
+                .as_ref()
+                .is_some_and(|form| form.dirty(&self.saved, cx)),
+        }
+    }
+
+    fn revert(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.locked() {
+            return;
+        }
+        self.replace(self.saved.clone(), Status::Idle, window, cx);
+        cx.notify();
     }
 
     fn busy(&self) -> bool {
