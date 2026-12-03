@@ -26,6 +26,8 @@ struct Scripted {
     /// What `available` and `recheck` report, when not available.
     unavailable: Mutex<Option<String>>,
     rechecks: AtomicUsize,
+    /// Whether each attempt had the longer deadline.
+    patience: Mutex<Vec<bool>>,
 }
 
 #[async_trait]
@@ -55,8 +57,10 @@ impl Summarizer for Scripted {
         _bot: Uuid,
         profile: &Profile,
         prompt: &str,
+        patient: bool,
         cancel: &tokio_util::sync::CancellationToken,
     ) -> Result<String, SummaryError> {
+        self.patience.lock().unwrap().push(patient);
         self.efforts
             .lock()
             .unwrap()
@@ -227,8 +231,9 @@ async fn oversized_or_failed_summaries_are_never_installed() {
         .await
         .body;
     assert_eq!(view["blocked"][0]["reason"], "summary_failed");
-    assert_eq!(view["blocked"][0]["ranges"], json!([[0, 1]]));
-    let error = view["blocked"][0]["error"].as_str().unwrap();
+    assert_eq!(view["blocked"][0]["ranges"][0]["start_seq"], 0);
+    assert_eq!(view["blocked"][0]["ranges"][0]["span"], 1);
+    let error = view["blocked"][0]["ranges"][0]["error"].as_str().unwrap();
     assert!(
         error.starts_with(
             "the summary turn ended failed (serverOverloaded): Selected model is at capacity."
@@ -640,7 +645,7 @@ async fn an_unavailable_provider_is_checked_once_per_park_and_runs_no_turn() {
         .body;
     assert_eq!(view["blocked"][0]["reason"], "summary_unavailable");
     assert_eq!(
-        view["blocked"][0]["error"],
+        view["blocked"][0]["ranges"][0]["error"],
         "the codex CLI was not found on the host"
     );
 }
@@ -691,6 +696,11 @@ async fn a_range_past_its_deadline_retries_with_the_quicker_profile() {
     assert!(
         !prompts[2].contains("Owner: earlier"),
         "a second deadline leaves out the earlier memory"
+    );
+    assert_eq!(
+        *fake.patience.lock().unwrap(),
+        [false, false, true],
+        "and gives the attempt longer"
     );
     let effort: String = sqlx::query_scalar(
         "SELECT json_extract(audit, '$.model.reasoning_effort') FROM memory_node

@@ -233,7 +233,7 @@ pub async fn no_native_tools(
     let exported = host
         .run(&export_run(&export))
         .await
-        .map_err(|e| format!("`codex debug models` failed: {e}"))?;
+        .map_err(|e| format!("{EXPORT_FAILED}: {e}"))?;
     let catalog = no_native_catalog(&exported, model)?;
     let home = &launch.dirs.provider_home;
     replace_private(home, CATALOG_FILE, &catalog).map_err(|e| e.to_string())?;
@@ -256,6 +256,10 @@ pub async fn no_native_tools(
     }
     Ok(arguments)
 }
+
+/// How [`no_native_tools`]'s error begins when the CLI could not export its
+/// catalog.
+pub const EXPORT_FAILED: &str = "`codex debug models` failed";
 
 fn export_run(launch: &LaunchSpec) -> Run {
     Run {

@@ -69,12 +69,14 @@ pub trait Summarizer: Send + Sync {
     /// `profile` with its quickest setting, for a range whose last attempt
     /// ran past its deadline.
     fn quicker(&self, profile: &Profile) -> Profile;
-    /// One attempt. Cancellation stops it and reaps its process.
+    /// One attempt; `patient` gives it a longer deadline. Cancellation stops
+    /// it and reaps its process.
     async fn summarize(
         &self,
         bot_id: Uuid,
         profile: &Profile,
         prompt: &str,
+        patient: bool,
         cancel: &CancellationToken,
     ) -> Result<String, SummaryError>;
 }
@@ -88,6 +90,8 @@ pub enum Step {
     Stale,
     /// A summary task started for this job.
     Summarizing,
+    /// A finished summary task released the jobs it held back.
+    Settled,
 }
 
 enum Summaries {
@@ -121,10 +125,12 @@ impl Slot {
     /// Take a finished task's result and release the jobs it held back;
     /// with `wait`, wait for a running one. Jobs deferred while it ran were
     /// deferred inside this actor, so none misses the release.
-    async fn settle(&mut self, pool: &SqlitePool, wait: bool) {
-        let Slot::Running(handle) = self else { return };
+    async fn settle(&mut self, pool: &SqlitePool, wait: bool) -> bool {
+        let Slot::Running(handle) = self else {
+            return false;
+        };
         if !wait && !handle.is_finished() {
-            return;
+            return false;
         }
         let ended = handle.await.unwrap_or(Ended::Failed);
         let wake: &[Wait] = match &ended {
@@ -158,6 +164,7 @@ impl Slot {
             }
             _ => Slot::Idle,
         };
+        true
     }
 
     /// Start `task` unless a summary runs or a park holds; then the job is
@@ -244,12 +251,13 @@ impl Compactor {
             .await;
     }
 
-    /// Release what a finished summary task held back.
-    async fn reap(&self) {
+    /// Release what a finished summary task held back. True when one had
+    /// finished.
+    async fn reap(&self) -> bool {
         let pool = self.pool.clone();
         self.slot
             .call_async(move |slot| Box::pin(async move { slot.settle(&pool, false).await }))
-            .await;
+            .await
     }
 
     /// Claim and process one job. A summary started here stops when `cancel`
@@ -257,7 +265,9 @@ impl Compactor {
     pub async fn step(&self, cancel: &CancellationToken) -> Result<Step, sqlx::Error> {
         let pool = &self.pool;
         let Some(job) = store::claim(pool, LEASE).await? else {
-            self.reap().await;
+            if self.reap().await {
+                return Ok(Step::Settled);
+            }
             if store::advance(pool).await? {
                 return Ok(Step::Built);
             }
@@ -520,13 +530,10 @@ impl SummaryTask {
         if job.deadlines > 0 {
             profile = self.summarizer.quicker(&profile);
         }
-        // After a second deadline the earlier memory is left out too, so the
-        // request shrinks even at the quickest setting.
-        let context_budget = if job.deadlines > 1 {
-            0
-        } else {
-            job.recipe.context_low
-        };
+        // After a second deadline the earlier memory is left out and the
+        // attempt gets a longer deadline, so it is never the same request.
+        let patient = job.deadlines > 1;
+        let context_budget = if patient { 0 } else { job.recipe.context_low };
         let (revision, context) = store::context_before(
             &pool,
             job.bot_id,
@@ -568,7 +575,7 @@ impl SummaryTask {
             );
             let result = self
                 .summarizer
-                .summarize(job.bot_id, &profile, &prompt, &self.cancel)
+                .summarize(job.bot_id, &profile, &prompt, patient, &self.cancel)
                 .await;
             drop(permit);
             match result {

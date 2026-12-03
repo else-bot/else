@@ -367,8 +367,8 @@ pub async fn wake(pool: &SqlitePool, reasons: &[Wait]) -> Result<(), sqlx::Error
     Ok(())
 }
 
-/// Move every job waiting for the summary slot to `reason`, claimable no
-/// sooner than `retry_in` from now, when no summary can run until then.
+/// Move every job waiting for the summary slot to `reason`, claimable when
+/// the park ends in `retry_in`, since no summary can run before then.
 pub async fn hold_waiting(
     pool: &SqlitePool,
     reason: Wait,
@@ -377,8 +377,7 @@ pub async fn hold_waiting(
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE memory_job SET blocked_reason = ?1, last_error = ?2,
-             available_at = max(available_at,
-                 strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', printf('%+f seconds', ?3)))
+             available_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', printf('%+f seconds', ?3))
          WHERE blocked_reason = ?4 AND lease_token IS NULL",
     )
     .bind(reason)
@@ -760,10 +759,9 @@ pub struct SavedView {
 pub struct Blocked {
     pub reason: Wait,
     pub jobs: i64,
-    /// The oldest waiting ranges, at most [`BLOCKED_RANGES`].
-    pub ranges: Vec<NodeId>,
-    /// The oldest range's recorded error, if any.
-    pub error: Option<String>,
+    /// The oldest waiting ranges, at most [`BLOCKED_RANGES`], each with
+    /// its recorded error.
+    pub ranges: Vec<(NodeId, Option<String>)>,
 }
 
 pub const BLOCKED_RANGES: usize = 8;
@@ -844,11 +842,12 @@ pub async fn load_view(pool: &SqlitePool, bot_id: Uuid) -> Result<SavedView, sql
         && context_ids.iter().all(|n| context_built.contains_key(n));
     let rows: Vec<(Wait, i64, i64, Option<String>)> = sqlx::query_as(
         "SELECT blocked_reason, start_seq, span, last_error FROM memory_job
-         WHERE bot_id = ?1 AND blocked_reason IS NOT NULL AND generation = ?2
+         WHERE bot_id = ?1 AND blocked_reason IS NOT NULL AND generation IN (?2, ?3)
          ORDER BY blocked_reason, start_seq, span",
     )
     .bind(bot_id)
     .bind(generation)
+    .bind(building.unwrap_or(generation))
     .fetch_all(pool)
     .await?;
     let mut blocked: Vec<Blocked> = Vec::new();
@@ -858,14 +857,13 @@ pub async fn load_view(pool: &SqlitePool, bot_id: Uuid) -> Result<SavedView, sql
             Some(last) if last.reason == reason => {
                 last.jobs += 1;
                 if last.ranges.len() < BLOCKED_RANGES {
-                    last.ranges.push(node);
+                    last.ranges.push((node, error));
                 }
             }
             _ => blocked.push(Blocked {
                 reason,
                 jobs: 1,
-                ranges: vec![node],
-                error,
+                ranges: vec![(node, error)],
             }),
         }
     }

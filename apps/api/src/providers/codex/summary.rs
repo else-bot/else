@@ -70,7 +70,14 @@ impl Codex {
         };
         spec.args = tokio::select! {
             _ = cancel.cancelled() => return Err(SummaryError::Failed("cancelled".to_owned())),
-            args = codex_home::no_native_tools(host, &spec, &profile.model) => args.map_err(unavailable)?,
+            args = codex_home::no_native_tools(host, &spec, &profile.model) => args.map_err(|e| {
+                // Exporting the catalog runs the CLI; writing it is this bot's.
+                if e.starts_with(codex_home::EXPORT_FAILED) {
+                    SummaryError::Unavailable(e)
+                } else {
+                    SummaryError::Failed(e)
+                }
+            })?,
         };
         spec.args.push(OsString::from("app-server"));
         let mut server = AppServer::start(host, &spec)
@@ -243,8 +250,22 @@ impl crate::memory_worker::Summarizer for Codex {
         bot_id: uuid::Uuid,
         profile: &Profile,
         prompt: &str,
+        patient: bool,
         cancel: &CancellationToken,
     ) -> Result<String, SummaryError> {
-        self.summarize_once(bot_id, profile, prompt, cancel).await
+        let deadline = if patient {
+            SUMMARY_DEADLINE * 2
+        } else {
+            SUMMARY_DEADLINE
+        };
+        self.no_tools_once(
+            bot_id,
+            profile,
+            prompt::MEMORY_SUMMARY_SYSTEM,
+            prompt,
+            deadline,
+            cancel,
+        )
+        .await
     }
 }

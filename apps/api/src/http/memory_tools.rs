@@ -373,8 +373,9 @@ pub(super) async fn view(state: &AppState, grant: &Grant, args: &Value) -> ToolR
             json!({
                 "reason": b.reason,
                 "jobs": b.jobs,
-                "ranges": b.ranges.iter().map(|n| json!([n.start, n.span])).collect::<Vec<_>>(),
-                "error": b.error,
+                "ranges": b.ranges.iter().map(|(n, error)| {
+                    json!({ "start_seq": n.start, "span": n.span, "error": error })
+                }).collect::<Vec<_>>(),
             })
         })
         .collect();
