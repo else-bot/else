@@ -12,6 +12,10 @@ use crate::providers::cli::stream_json;
 
 const FIELDS: Fields = Fields("Claude");
 
+/// The placeholder model on assistant messages the CLI writes itself, such
+/// as an API error, a usage limit, or an interruption. No model ran them.
+const SYNTHETIC: &str = "<synthetic>";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResultInfo {
     pub(super) success: bool,
@@ -80,8 +84,9 @@ impl Tracker {
         }
         tracing::warn!(event, model, requested = %self.model, "Claude reported an unannounced model");
         Err(Violation::profile(format!(
-            "Claude answered with {model} instead of the chosen {}, so else.bot stopped the \
-             turn. Send the message again, or choose another model for this bot.",
+            "Claude answered with {model}, likely a fallback on Anthropic's side. else.bot \
+             stopped the turn because this bot is set to {}. Send the message again, or \
+             choose another model for this bot.",
             self.model
         )))
     }
@@ -230,16 +235,38 @@ impl Tracker {
         Ok(matches!(self.calls.get(parent), Some(Call::Offered(name)) if name == tool))
     }
 
+    fn sub_agent(&self, call: Option<&str>) -> Violation {
+        match call.and_then(|id| self.calls.get(id)) {
+            Some(Call::Offered(name) | Call::Unoffered(name)) => {
+                Violation::policy(format!("Claude ran a native sub-agent through {name}"))
+            }
+            None => Violation::policy("Claude ran a native sub-agent"),
+        }
+    }
+
+    fn on_task(&self, subtype: &str, event: &Value) -> Result<(), Violation> {
+        let task_type = event["task_type"].as_str();
+        if task_type == Some("local_agent") {
+            return Err(self.sub_agent(event["tool_use_id"].as_str()));
+        }
+        let detail = [task_type, event["description"].as_str()]
+            .into_iter()
+            .flatten()
+            .map(|value| format!(", {value}"))
+            .collect::<String>();
+        Err(Violation::policy(format!(
+            "Claude reported native agent activity ({subtype}{detail})"
+        )))
+    }
+
     /// The CLI reports a failed API call, such as an expired login, as an
-    /// assistant message of its own with the placeholder model `<synthetic>`.
-    /// The result event that follows carries the same error.
+    /// assistant message of its own with the model [`SYNTHETIC`]. The result
+    /// event that follows carries the same error.
     fn on_assistant(&mut self, event: &Value) -> Result<(), Violation> {
         self.activity = true;
-        if event["is_api_error_message"].as_bool() != Some(true) {
-            self.check_model(
-                "assistant",
-                FIELDS.text(&event["message"]["model"], "model")?,
-            )?;
+        let model = FIELDS.text(&event["message"]["model"], "model")?;
+        if model != Some(SYNTHETIC) {
+            self.check_model("assistant", model)?;
         }
         for block in FIELDS.list_or_empty(&event["message"]["content"], "assistant message")? {
             if block["type"] != "tool_use" {
@@ -317,7 +344,7 @@ impl Protocol for Tracker {
             if self.is_heartbeat(event, parent)? {
                 return Ok(Vec::new());
             }
-            return Err(Violation::policy("Claude ran a native sub-agent"));
+            return Err(self.sub_agent(Some(parent)));
         }
         let mut events = Vec::new();
         match FIELDS.required(&event["type"], "event")? {
@@ -330,16 +357,7 @@ impl Protocol for Tracker {
                 "model_fallback" | "model_refusal_fallback" | "model_consent_fallback" => {
                     self.on_fallback(event, &mut events)?;
                 }
-                sub if stream_json::agent_activity(sub) => {
-                    let detail = ["task_type", "description"]
-                        .iter()
-                        .filter_map(|key| event[key].as_str())
-                        .map(|value| format!(", {value}"))
-                        .collect::<String>();
-                    return Err(Violation::policy(format!(
-                        "Claude reported native agent activity ({sub}{detail})"
-                    )));
-                }
+                sub if stream_json::agent_activity(sub) => self.on_task(sub, event)?,
                 _ => {}
             },
             "user" => self.on_user(event, &mut events)?,

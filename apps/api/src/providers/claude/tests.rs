@@ -268,6 +268,14 @@ fn the_built_in_agent_list_alone_is_not_a_violation_but_its_activity_is() {
     )
     .unwrap();
     let violation = t
+        .on(&json!({"type":"system","subtype":"task_started","task_id":"a1","task_type":"local_agent",
+            "tool_use_id":"toolu_1","description":"look around"}))
+        .unwrap_err();
+    assert_eq!(
+        violation.message,
+        "Claude ran a native sub-agent through Agent"
+    );
+    let violation = t
         .on(&json!({"type":"assistant","parent_tool_use_id":"toolu_1","message":{"model":"claude-haiku-5-5","content":[]}}))
         .unwrap_err();
     assert_eq!(
@@ -733,6 +741,12 @@ fn an_unflagged_synthetic_message_is_the_clis_own_not_a_model_mismatch() {
             code: FailureCode::ProviderFailed,
             message: failure.into(),
         }
+    );
+    let streamed = json!({"type":"stream_event","event":{"type":"message_start","message":{"model":"<synthetic>"}}});
+    assert_eq!(
+        tracker().on(&streamed).unwrap_err().code,
+        FailureCode::ProfileMismatch,
+        "streamed output comes from a model"
     );
 }
 
