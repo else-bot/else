@@ -776,7 +776,7 @@ async fn a_codex_that_exits_reports_the_end_of_its_stderr_without_the_grant() {
             outcome,
             TurnOutcome::failed(
                 FailureCode::ProviderUnavailable,
-                "the provider process exited: starting / thread main panicked: bad grant [tool grant] / note: run with RUST_BACKTRACE=1",
+                "the provider process exited: starting / thread main panicked: bad grant [hidden] / note: run with RUST_BACKTRACE=1",
             ),
             "{leftover}"
         );

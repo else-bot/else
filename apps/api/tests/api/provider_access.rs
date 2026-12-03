@@ -11,7 +11,7 @@ use else_api::credentials::SecretKey;
 use serde_json::{Value, json};
 
 /// Logged out of its host login. A print-mode request records how it was
-/// launched and succeeds only with the gateway's good key; with any other
+/// launched and succeeds only with a key the gateway accepts; with any other
 /// key it reports the gateway's refusal as Claude Code's retry does.
 const FAKE_CLAUDE: &str = r#"#!/bin/sh
 here=$(dirname "$0")
@@ -24,7 +24,7 @@ auth) echo '{"loggedIn":false}'; exit 1 ;;
         echo "ANTHROPIC_BASE_URL=$ANTHROPIC_BASE_URL"
         for arg in "$@"; do echo "ARG=$arg"; done
     } > "$here/launched"
-    if [ "$ANTHROPIC_AUTH_TOKEN" = "good-key" ]; then
+    if [ "$ANTHROPIC_AUTH_TOKEN" = "good-key" ] || [ "$ANTHROPIC_AUTH_TOKEN" = "gpt-only" ]; then
         echo '{"type":"result","subtype":"success","is_error":false,"result":"OK"}'
     else
         echo '{"type":"system","subtype":"api_retry","attempt":1,"error_status":401}'
@@ -350,6 +350,10 @@ fn launched(fake: &Path) -> Vec<String> {
 }
 
 async fn tested(f: &Fixture, base_url: &str, entry: &str) -> Value {
+    tested_on(f, base_url, entry, None).await
+}
+
+async fn tested_on(f: &Fixture, base_url: &str, entry: &str, model: Option<&str>) -> Value {
     let reply = f
         .app
         .owner(
@@ -358,6 +362,7 @@ async fn tested(f: &Fixture, base_url: &str, entry: &str) -> Value {
             Some(json!({
                 "base_url": base_url,
                 "credential": { "entry": entry, "variable": "PROXY_KEY" },
+                "model": model,
             })),
         )
         .await;
@@ -448,4 +453,33 @@ async fn a_saved_gateway_decides_readiness_and_lists_the_models() {
         !shown.as_array().unwrap().iter().any(|m| m == "gpt-6-sol"),
         "only Claude's family by default: {shown}"
     );
+}
+
+/// A gateway serving only another family's models connects through the
+/// model the operator names, or one their saved list adds.
+#[tokio::test]
+async fn a_connection_test_tries_the_operators_cross_family_model() {
+    let f = fixture().await;
+    let named = tested_on(&f, &f.gateway, "gpt", Some("gpt-6-sol")).await;
+    assert_eq!(named["outcome"], "connected", "{named}");
+    assert!(
+        launched(&f.fake).contains(&"ARG=gpt-6-sol".to_owned()),
+        "it ran the named model"
+    );
+
+    let mut proxied = proxy(&f.gateway, "gpt");
+    proxied["added_models"] = json!(["gpt-6-sol"]);
+    let saved = f
+        .app
+        .owner(
+            "PUT",
+            "/v1/settings/provider-access/claude",
+            Some(json!({ "expected_revision": 0, "mode": "proxy", "proxy": proxied })),
+        )
+        .await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+    std::fs::remove_file(f.fake.join("launched")).unwrap();
+    let fallback = tested(&f, &f.gateway, "gpt").await;
+    assert_eq!(fallback["outcome"], "connected", "{fallback}");
+    assert!(launched(&f.fake).contains(&"ARG=gpt-6-sol".to_owned()));
 }

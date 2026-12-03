@@ -21,7 +21,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 
 use super::cli::attempt::{self, Ended};
 use super::cli::lines::{JsonLines, LineError};
-use super::cli::process::{Finish, Scope, Stderr, last_lines};
+use super::cli::process::{Finish, Scope, Secrets, Stderr, last_lines};
 use super::host::{Host, LaunchSpec};
 use crate::app::providers::{TurnOutcome, TurnSink};
 
@@ -128,7 +128,8 @@ impl AppServer {
         let stderr = scope.child().stderr.take().ok_or(RpcError::Closed)?;
         let (tx, incoming) = mpsc::channel(MAX_QUEUED);
         let (commands, command_rx) = mpsc::channel(MAX_REQUESTS);
-        tokio::spawn(io_loop(stdout, stdin, command_rx, tx));
+        let lines = JsonLines::new(stdout, "Codex").hiding(Secrets::of(&spec.env));
+        tokio::spawn(io_loop(lines, stdin, command_rx, tx));
         Ok(Self {
             cwd: spec.dirs.project.to_string_lossy().into_owned(),
             scope,
@@ -256,7 +257,7 @@ impl AppServer {
 }
 
 async fn io_loop(
-    stdout: impl AsyncRead + Unpin + Send + 'static,
+    stdout: JsonLines<impl AsyncRead + Unpin + Send + 'static>,
     mut stdin: impl AsyncWrite + Unpin,
     mut commands: mpsc::Receiver<Command>,
     tx: mpsc::Sender<Incoming>,
@@ -331,8 +332,7 @@ async fn io_loop(
     reader.abort();
 }
 
-async fn read_loop(stdout: impl AsyncRead + Unpin, tx: mpsc::Sender<Value>) {
-    let mut lines = JsonLines::new(stdout, "Codex");
+async fn read_loop(mut lines: JsonLines<impl AsyncRead + Unpin>, tx: mpsc::Sender<Value>) {
     loop {
         match lines.next().await {
             Ok(Some(message)) => {
@@ -361,7 +361,7 @@ mod tests {
         let (input, output) = tokio::io::split(client);
         let (commands, rx) = mpsc::channel(MAX_REQUESTS);
         let (events, mut incoming) = mpsc::channel(MAX_QUEUED);
-        let actor = tokio::spawn(io_loop(input, output, rx, events));
+        let actor = tokio::spawn(io_loop(JsonLines::new(input, "Codex"), output, rx, events));
         let slots = Arc::new(Semaphore::new(1));
         let (reply, response) = oneshot::channel();
         commands
@@ -412,7 +412,7 @@ mod tests {
         let (input, output) = tokio::io::split(client);
         let (commands, rx) = mpsc::channel(MAX_REQUESTS);
         let (events, _incoming) = mpsc::channel(MAX_QUEUED);
-        let actor = tokio::spawn(io_loop(input, output, rx, events));
+        let actor = tokio::spawn(io_loop(JsonLines::new(input, "Codex"), output, rx, events));
         let slots = Arc::new(Semaphore::new(1));
         let (reply, response) = oneshot::channel();
         commands

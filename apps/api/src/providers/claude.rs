@@ -249,6 +249,9 @@ async fn ready(
     })
 }
 
+/// How long a gateway listing waits for Claude Code to describe its models.
+const DESCRIBE_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
 /// What Claude Code lists through `ready`'s login, with each model's efforts.
 async fn cli_models(ready: &Ready<Login>) -> Result<Vec<Listed>, String> {
     let env = ready.login.env();
@@ -471,9 +474,13 @@ impl Adapter for ClaudeCode {
         let Some(gateway) = ready.login.route.gateway() else {
             return cli_models(ready).await;
         };
-        let (served, described) = tokio::join!(gateway.models(), cli_models(ready));
+        // The CLI only adds efforts here, so a slow one cannot cost the
+        // gateway's answer.
+        let described = tokio::time::timeout(DESCRIBE_WAIT, cli_models(ready));
+        let (served, described) = tokio::join!(gateway.models(), described);
         let served = served.map_err(|e| e.message().to_owned())?;
-        Ok(gateway_models(served, described.unwrap_or_default()))
+        let described = described.ok().and_then(Result::ok).unwrap_or_default();
+        Ok(gateway_models(served, described))
     }
 
     async fn try_gateway(&self, ready: &Ready<Login>, model: &str) -> Result<(), String> {

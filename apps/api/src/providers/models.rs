@@ -165,22 +165,23 @@ impl Models {
         self.catalog.borrow().clone()
     }
 
-    /// Adopt what the CLI listed at `at` through `route`, unless a later
-    /// list is shown or the provider has moved to another route since. A
-    /// list with no model this adapter can apply counts as a failed ask;
-    /// a model list that hides every listed model shows nothing.
+    /// Adopt what the CLI listed at `at` through `route`, and say whether
+    /// it did: a later list may be shown, or the provider may have moved
+    /// to another route since. A direct list with no model this adapter can
+    /// apply counts as a failed ask. A gateway's list is its answer even
+    /// when nothing in it can run: the catalog is then empty, with why.
     pub fn listed(
         &self,
         listed: Vec<Listed>,
         at: DateTime<Utc>,
         route: &str,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let mut source = self
             .source
             .lock()
             .expect("the model source is never poisoned");
         if source.route != route || source.listed_at.is_some_and(|shown| shown > at) {
-            return Ok(());
+            return Ok(false);
         }
         let candidate = Source {
             listed,
@@ -190,24 +191,39 @@ impl Models {
             revision: source.revision,
         };
         let models = narrowed(self.definition, &candidate);
-        let hidden = matches!(candidate.shown, Shown::Only(_)) && !candidate.listed.is_empty();
-        if models.is_empty() && !hidden {
+        let label = self.definition.label;
+        let proxied = matches!(candidate.shown, Shown::Only(_));
+        if models.is_empty() && !proxied {
             drop(source);
-            let error = format!("{} listed no model else.bot can run", self.definition.label);
-            self.failed(error.clone());
+            let error = format!("{label} listed no model else.bot can run");
+            self.failed(error.clone(), route);
             return Err(error);
         }
         *source = candidate;
+        let refresh_error = models.is_empty().then(|| {
+            format!(
+                "{label}'s CLIProxyAPI model list has no model else.bot can run. \
+                 Add one in Settings → Providers."
+            )
+        });
         self.catalog.send_replace(Arc::new(Catalog {
             models,
             listed_at: Some(at),
-            refresh_error: None,
+            refresh_error,
         }));
-        Ok(())
+        Ok(true)
     }
 
-    /// Keep the models shown and record why the latest ask failed.
-    pub fn failed(&self, error: String) {
+    /// Keep the models shown and record why the latest ask through `route`
+    /// failed, unless the provider has moved to another route since.
+    pub fn failed(&self, error: String, route: &str) {
+        let source = self
+            .source
+            .lock()
+            .expect("the model source is never poisoned");
+        if source.route != route {
+            return;
+        }
         self.catalog.send_modify(|catalog| {
             Arc::make_mut(catalog).refresh_error = Some(error);
         });
@@ -551,11 +567,12 @@ pub async fn refresh(providers: &[Arc<dyn Provider>], cache: &Cache) {
             continue;
         };
         let adopted = listed.and_then(|listed| {
-            models.listed(listed.clone(), now, &route)?;
-            Ok(listed)
+            let adopted = models.listed(listed.clone(), now, &route)?;
+            Ok(adopted.then_some(listed))
         });
         match adopted {
-            Ok(listed) => saved.push((
+            Ok(None) => {}
+            Ok(Some(listed)) => saved.push((
                 provider.id().to_owned(),
                 Cached {
                     listed_at: now,
@@ -568,7 +585,7 @@ pub async fn refresh(providers: &[Arc<dyn Provider>], cache: &Cache) {
                 if shown_error.as_ref() != Some(&error) {
                     tracing::warn!(provider = provider.id(), %error, "could not refresh models");
                 }
-                models.failed(error);
+                models.failed(error, &route);
             }
         }
     }
@@ -636,12 +653,15 @@ mod tests {
             "{:?}",
             catalog.ids()
         );
-        models.listed(listing(), Utc::now(), DIRECT).unwrap();
         assert_eq!(
-            models.current().listed_at,
-            None,
+            models.listed(listing(), Utc::now(), DIRECT),
+            Ok(false),
             "a listing from the login it left is dropped"
         );
+        models.failed("signed out".into(), DIRECT);
+        let catalog = models.current();
+        assert_eq!(catalog.listed_at, None);
+        assert_eq!(catalog.refresh_error, None, "and so is its failure");
         models.listed(listing(), Utc::now(), GATEWAY).unwrap();
         assert_eq!(ids(&models.current().models), ["gpt-6.2-sol"]);
         let profile = |model: &str| Profile {
@@ -691,9 +711,20 @@ mod tests {
             models.current().models.is_empty(),
             "every listed model is hidden"
         );
-        models.listed(listing(), Utc::now(), GATEWAY).unwrap();
-        assert!(models.current().models.is_empty());
-        assert_eq!(models.current().refresh_error, None);
+        assert_eq!(
+            models.listed(Vec::new(), Utc::now(), GATEWAY),
+            Ok(true),
+            "a gateway serving nothing is an answer, not a failed ask"
+        );
+        let catalog = models.current();
+        assert!(catalog.models.is_empty());
+        assert_eq!(
+            catalog.refresh_error.as_deref(),
+            Some(
+                "Codex's CLIProxyAPI model list has no model else.bot can run. \
+                 Add one in Settings → Providers."
+            )
+        );
     }
 
     #[test]
@@ -797,7 +828,7 @@ mod tests {
     #[test]
     fn the_catalog_keeps_the_flat_lists_older_desktops_read() {
         let models = Models::new(&super::super::claude::DEFINITION);
-        models.failed("offline".into());
+        models.failed("offline".into(), DIRECT);
         let json = serde_json::to_value(models.current().as_ref()).unwrap();
         assert_eq!(json["models"][1], "claude-fable-5-2");
         assert_eq!(
@@ -884,7 +915,7 @@ mod tests {
             ..profile
         };
         assert_eq!(models.validate(&low), Ok(()));
-        models.failed("offline".into());
+        models.failed("offline".into(), DIRECT);
         let catalog = models.current();
         assert_eq!(catalog.listed_at, Some(at));
         assert_eq!(catalog.refresh_error.as_deref(), Some("offline"));

@@ -327,10 +327,16 @@ impl<L: Send + Sync + 'static> Readiness<L> {
     /// Stop starting turns on the old route at once, then probe the new
     /// one. Call after the new route is stored.
     async fn reroute(self: Arc<Self>, label: &str) {
+        self.fence(label);
+        self.reprobe().await;
+    }
+
+    /// Stop starting turns, and drop every probe running now: the route
+    /// it read is about to change.
+    fn fence(&self, label: &str) {
         self.reroutes.fetch_add(1, Ordering::AcqRel);
         let changed = format!("{label}'s provider settings changed; checking them now.");
         self.ready.send_modify(|current| *current = Err(changed));
-        self.reprobe().await;
     }
 }
 
@@ -661,6 +667,10 @@ impl<A: Transport> Provider for Cli<A> {
             tracing::warn!(provider = A::DEFINITION.id, %err, "the readiness probe failed");
         }
         self.availability()
+    }
+
+    fn fence(&self) {
+        self.readiness.fence(A::DEFINITION.label);
     }
 
     async fn reroute(&self) -> Availability {

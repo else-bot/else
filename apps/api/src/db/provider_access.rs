@@ -180,7 +180,9 @@ pub async fn save(
              removed_models = ?7 WHERE provider = ?1 AND revision = ?8 RETURNING {COLUMNS}"
         )
     };
-    let written: Option<Row> = sqlx::query_as(sqlx::AssertSqlSafe(statement))
+    // Read every row, so the statement runs to its end and a failed commit
+    // is an error rather than a returned row.
+    let mut written: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(statement))
         .bind(provider)
         .bind(access.mode().as_str())
         .bind(gateway.map(|g| &g.base_url))
@@ -189,9 +191,12 @@ pub async fn save(
         .bind(added)
         .bind(removed)
         .bind(expected)
-        .fetch_optional(pool)
+        .fetch_all(pool)
         .await?;
-    if let Some(row) = written {
+    if written.len() > 1 {
+        return Err(sqlx::Error::Protocol("a save wrote more than one provider row".into()).into());
+    }
+    if let Some(row) = written.pop() {
         return Ok(decode(row)?.1);
     }
     let stored = get(pool, provider).await?;

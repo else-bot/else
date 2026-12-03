@@ -83,6 +83,16 @@ impl Overrides {
         }
     }
 
+    /// A model this draft adds, which a connection test should try: it may
+    /// be the only one the gateway serves.
+    pub fn newly_added<'a>(&'a self, saved: &ProviderAccess) -> Option<&'a str> {
+        let before = Self::new(saved);
+        self.added
+            .iter()
+            .find(|id| !before.added.contains(*id))
+            .map(String::as_str)
+    }
+
     pub fn dirty(&self, saved: &ProviderAccess) -> bool {
         self != &Self::new(saved)
     }
@@ -190,7 +200,9 @@ mod tests {
         edits.add("two words", &saved);
         edits.remove("grok-4", &saved);
         assert!(!edits.dirty(&saved));
+        assert_eq!(edits.newly_added(&saved), None, "claude-sonnet was saved");
         edits.add(" claude-opus-5-5 ", &saved);
+        assert_eq!(edits.newly_added(&saved), Some("claude-opus-5-5"));
         assert_eq!(
             edits.shown(&saved).collect::<Vec<_>>(),
             ["gpt-5", "claude-sonnet", "claude-opus-5-5"]

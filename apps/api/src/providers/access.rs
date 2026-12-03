@@ -49,11 +49,12 @@ impl BaseUrl {
         if url.query().is_some() || url.fragment().is_some() {
             return Err(invalid("must not have a query or fragment"));
         }
-        let mut root = url.as_str().trim_end_matches('/').to_owned();
-        if let Some(stripped) = root.strip_suffix("/v1") {
-            root = stripped.to_owned();
+        // Every trailing `/v1` goes, so the stored root parses back to itself.
+        let mut root = url.as_str().trim_end_matches('/');
+        while let Some(stripped) = root.strip_suffix("/v1") {
+            root = stripped.trim_end_matches('/');
         }
-        Ok(Self(root))
+        Ok(Self(root.to_owned()))
     }
 
     /// The root, for Claude Code (`ANTHROPIC_BASE_URL`), which adds `/v1`.
@@ -320,11 +321,16 @@ impl Source {
     }
 }
 
-/// The route tag of `access`, as [`Gateway::account`] names a gateway.
+/// What a catalog listed through `access` is filed under: the gateway and
+/// the Vault variable its key comes from, since keys can see different
+/// models. Never the key itself.
 pub fn route_tag(access: &Access) -> String {
     match access {
         Access::Direct { .. } => super::models::DIRECT.to_owned(),
-        Access::Proxy(gateway) => format!("proxy:{}", gateway.base_url),
+        Access::Proxy(gateway) => format!(
+            "proxy:{} · {} · {}",
+            gateway.base_url, gateway.entry, gateway.variable
+        ),
     }
 }
 
@@ -359,9 +365,18 @@ mod tests {
                 "https://proxy.example/gateway",
                 "https://proxy.example/gateway",
             ),
+            (
+                "https://proxy.example/tenant/v1/v1",
+                "https://proxy.example/tenant",
+            ),
         ] {
             let base = BaseUrl::parse(text).unwrap();
             assert_eq!(base.root(), root, "{text}");
+            assert_eq!(
+                BaseUrl::parse(root).unwrap().root(),
+                root,
+                "stored as {root}"
+            );
             assert_eq!(base.v1(), format!("{root}/v1"), "{text}");
         }
         for bad in [

@@ -744,6 +744,9 @@ pub trait Provider: Send + Sync {
     async fn reprobe(&self) -> Availability {
         self.availability()
     }
+    /// Start no turn until the next [`Provider::reroute`]: the provider's
+    /// stored route is about to change.
+    fn fence(&self) {}
     /// Check readiness again after the provider's stored route changed. No
     /// turn starts on the old route once this is called.
     async fn reroute(&self) -> Availability {

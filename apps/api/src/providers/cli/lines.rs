@@ -24,6 +24,7 @@ pub enum LineError {
 pub struct JsonLines<R> {
     frames: FramedRead<R, AnyDelimiterCodec>,
     label: &'static str,
+    secrets: super::process::Secrets,
 }
 
 impl<R: AsyncRead + Unpin> JsonLines<R> {
@@ -32,7 +33,14 @@ impl<R: AsyncRead + Unpin> JsonLines<R> {
         Self {
             frames: FramedRead::new(reader, codec),
             label,
+            secrets: super::process::Secrets::default(),
         }
+    }
+
+    /// Hide `secrets` in every line before it is read as JSON.
+    pub fn hiding(mut self, secrets: super::process::Secrets) -> Self {
+        self.secrets = secrets;
+        self
     }
 
     /// The next value; `None` at the end of the output. A final line without
@@ -52,6 +60,8 @@ impl<R: AsyncRead + Unpin> JsonLines<R> {
             if line.iter().all(u8::is_ascii_whitespace) {
                 continue;
             }
+            let mut line = line.to_vec();
+            self.secrets.hide(&mut line);
             return serde_json::from_slice(&line)
                 .map(Some)
                 .map_err(|e| LineError::Malformed(self.label, e.to_string()));
@@ -101,5 +111,23 @@ mod tests {
         ));
         assert_eq!(lines.next().await, Ok(Some(serde_json::json!({"b": 2}))));
         assert_eq!(lines.next().await, Ok(None));
+    }
+
+    /// A provider error that quotes the gateway key reaches no caller.
+    #[tokio::test]
+    async fn a_launch_credential_in_a_line_is_hidden() {
+        let env = [
+            ("ELSE_PROXY_KEY".to_owned(), "sk-gateway-123".to_owned()),
+            ("PATH".to_owned(), "/usr/bin".to_owned()),
+        ];
+        let data = &b"{\"error\":{\"message\":\"key sk-gateway-123 refused on /usr/bin\"}}\n"[..];
+        let mut lines =
+            JsonLines::new(data, "Test").hiding(super::super::process::Secrets::of(&env));
+        assert_eq!(
+            lines.next().await,
+            Ok(Some(serde_json::json!({
+                "error": { "message": "key [hidden] refused on /usr/bin" }
+            })))
+        );
     }
 }

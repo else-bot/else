@@ -291,9 +291,11 @@ impl Card {
         if self.locked() {
             return;
         }
-        let Some(request) = self.form.as_ref().and_then(|form| form.test_request(cx)) else {
+        let Some(form) = &self.form else { return };
+        let Some(mut request) = form.test_request(cx) else {
             return;
         };
+        request.model = form.models.newly_added(&self.saved).map(str::to_owned);
         let client = self.client.clone();
         let provider = self.saved.provider.clone();
         let task = cx.spawn_in(window, async move |this, cx| {

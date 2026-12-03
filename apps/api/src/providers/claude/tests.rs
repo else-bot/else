@@ -1326,19 +1326,37 @@ async fn rechecks_during_a_probe_share_the_next_one() {
     );
 }
 
-/// A route change stops new turns at once, even while a probe that read
-/// the old route still runs, and ends on a probe of the new route.
+/// A probe that counts its runs and spends one gate permit each.
+fn metered_probe(
+    probes: &std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    gate: &std::sync::Arc<tokio::sync::Semaphore>,
+    entered: &std::sync::Arc<tokio::sync::Notify>,
+) -> turn::Probe<Login> {
+    let (probes, gate, entered) = (probes.clone(), gate.clone(), entered.clone());
+    Box::new(move |_| {
+        let (probes, gate, entered) = (probes.clone(), gate.clone(), entered.clone());
+        Box::pin(async move {
+            let n = probes.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            entered.notify_one();
+            gate.acquire().await.unwrap().forget();
+            Err(format!("signed out ({n})"))
+        })
+    })
+}
+
+/// A route change stops new turns at once. A probe that read the old
+/// route never publishes, even when it ends first; the provider stays
+/// stopped until a probe of the new route ends.
 #[tokio::test(flavor = "current_thread")]
 async fn a_reroute_blocks_turns_until_the_new_route_is_probed() {
     use std::sync::atomic::Ordering;
     let probes = std::sync::Arc::default();
     let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(1));
     let entered = std::sync::Arc::default();
-    let probe = gated_probe(&probes, &gate, &entered);
+    let probe = metered_probe(&probes, &gate, &entered);
     let claude = std::sync::Arc::new(Claude::probed(ClaudeCode, probe).await);
     entered.notified().await;
 
-    let held = gate.clone().acquire_owned().await.unwrap();
     let old = {
         let claude = claude.clone();
         tokio::spawn(async move { claude.reprobe().await })
@@ -1348,20 +1366,31 @@ async fn a_reroute_blocks_turns_until_the_new_route_is_probed() {
         let claude = claude.clone();
         tokio::spawn(async move { claude.reroute().await })
     };
+    let fenced =
+        Availability::Unavailable("Claude's provider settings changed; checking them now.".into());
     for _ in 0..10 {
         tokio::task::yield_now().await;
     }
+    assert_eq!(claude.availability(), fenced);
+
+    gate.add_permits(1);
+    entered.notified().await;
+    assert_eq!(
+        probes.load(Ordering::SeqCst),
+        3,
+        "the new route's probe runs"
+    );
     assert_eq!(
         claude.availability(),
-        Availability::Unavailable("Claude's provider settings changed; checking them now.".into())
+        fenced,
+        "the old route's probe ended without publishing"
     );
-    drop(held);
+    gate.add_permits(1);
     assert_eq!(
         rerouted.await.unwrap(),
         Availability::Unavailable("signed out (3)".into())
     );
     old.await.unwrap();
-    assert_eq!(probes.load(Ordering::SeqCst), 3, "the new route was probed");
 }
 
 /// The gateway decides which models run; Claude Code's listing adds the
