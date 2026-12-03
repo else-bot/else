@@ -322,6 +322,13 @@ impl SocialsView {
                     .child("WhatsApp signed this device out. Pair again to keep using it."),
             );
         }
+        if connection.health == Health::Refused {
+            notes_shown = true;
+            let platform = connection.provider.label();
+            notes = notes.child(div().text_sm().text_color(theme.danger).child(format!(
+                "{platform} refused this bot's token or permissions, so it stopped listening. Check the bot in {platform}'s developer settings, then replace the token."
+            )));
+        }
         if self.confirm_disconnect == Some(id) {
             notes_shown = true;
             notes = notes

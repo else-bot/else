@@ -261,6 +261,9 @@ pub enum Health {
     ReceiverConflict,
     /// The account signed this device out; the owner must pair it again.
     SignedOut,
+    /// The platform refused the bot's token or permissions; the owner must
+    /// fix the bot or replace its token.
+    Refused,
     Paused,
     Removed,
     /// Restored from a backup, paused until the owner resumes it.
@@ -275,6 +278,7 @@ impl From<Health> for wire::Health {
             Health::Reconnecting => Self::Reconnecting,
             Health::ReceiverConflict => Self::ReceiverConflict,
             Health::SignedOut => Self::SignedOut,
+            Health::Refused => Self::Refused,
             Health::Paused => Self::Paused,
             Health::Removed => Self::Removed,
             Health::Restored => Self::Restored,
@@ -288,12 +292,13 @@ impl Health {
             Ok(()) => Self::Connected,
             Err(Error::ReceiverConflict) => Self::ReceiverConflict,
             Err(Error::SignedOut) => Self::SignedOut,
+            Err(Error::Refused) => Self::Refused,
             Err(_) => Self::Reconnecting,
         }
     }
     /// Whether the inbox listens again by itself.
     pub fn retries(self) -> bool {
-        self != Self::SignedOut
+        !matches!(self, Self::SignedOut | Self::Refused)
     }
 }
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -706,6 +711,10 @@ pub enum Error {
     Crypto,
     #[error("The account signed this device out. Pair it again from Settings → Socials.")]
     SignedOut,
+    #[error(
+        "The platform refused this bot's token or permissions. Fix the bot on the platform or replace its token in Settings → Socials."
+    )]
+    Refused,
     #[error("No code was scanned in time. Start pairing again for a new code.")]
     Expired,
     #[error("The connector database operation failed.")]

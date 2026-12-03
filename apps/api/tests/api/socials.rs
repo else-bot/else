@@ -143,9 +143,11 @@ struct Fake {
     sent_to: std::sync::Mutex<Vec<String>>,
     /// Each sent file as (name, media type, bytes).
     sent_files: std::sync::Mutex<Vec<(String, String, Vec<u8>)>>,
-    refused: AtomicBool,
     /// The platform cannot be reached to check a token.
     offline: AtomicBool,
+    /// The error every listen fails with, if any.
+    listen_error: std::sync::Mutex<Option<fn() -> Error>>,
+    listens: AtomicUsize,
 }
 #[async_trait]
 impl Transport for Fake {
@@ -216,8 +218,9 @@ impl Transport for Fake {
         _: mpsc::Sender<Envelope>,
         stop: CancellationToken,
     ) -> Result<(), Error> {
-        if self.refused.load(Ordering::SeqCst) {
-            return Err(Error::ReceiverConflict);
+        self.listens.fetch_add(1, Ordering::SeqCst);
+        if let Some(error) = *self.listen_error.lock().unwrap() {
+            return Err(error());
         }
         stop.cancelled().await;
         Ok(())

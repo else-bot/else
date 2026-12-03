@@ -274,6 +274,14 @@ pub async fn execute(c: &twilight_http::Client, cmd: &Command) -> Result<Value, 
         _ => Err(Error::Unsupported),
     }
 }
+/// Only a rejected token (4004) or intents the bot may not use (4013,
+/// 4014) need the owner; other fatal closes are retried with backoff.
+fn fatal_close(code: Option<u16>) -> Error {
+    match code {
+        Some(4004 | 4013 | 4014) => Error::Refused,
+        _ => Error::Platform,
+    }
+}
 pub async fn listen(
     c: &Connection,
     t: &Token,
@@ -292,8 +300,14 @@ pub async fn listen(
                 Intents::empty()
             },
     );
+    let mut closed = None;
     loop {
-        let event = tokio::select! {biased;_=stop.cancelled()=>return Ok(()),r=shard.next_event(EventTypeFlags::MESSAGE_CREATE)=>r.ok_or(Error::Platform)?.map_err(|_|Error::Platform)?};
+        // The shard reconnects by itself and ends its stream only after a
+        // close code it can't recover from.
+        let event = tokio::select! {biased;_=stop.cancelled()=>return Ok(()),r=shard.next_event(EventTypeFlags::MESSAGE_CREATE)=>r.ok_or_else(||fatal_close(closed))?.map_err(|_|Error::Platform)?};
+        if let Event::GatewayClose(frame) = &event {
+            closed = frame.as_ref().map(|f| f.code);
+        }
         if let Event::MessageCreate(m) = event {
             let incoming = Incoming {
                 event_id: m.id.to_string(),
@@ -332,5 +346,20 @@ mod upload_tests {
             "_cole_flyer__1_.pdf"
         );
         assert_eq!(super::upload_name("menu-2026_v2.png"), "menu-2026_v2.png");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_rejected_token_or_intents_need_the_owner() {
+        for code in [4004, 4013, 4014] {
+            assert!(matches!(fatal_close(Some(code)), Error::Refused), "{code}");
+        }
+        for code in [Some(4010), Some(4011), Some(4012), None] {
+            assert!(matches!(fatal_close(code), Error::Platform), "{code:?}");
+        }
     }
 }

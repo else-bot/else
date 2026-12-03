@@ -100,6 +100,27 @@ const LISTEN_SETTLE: Duration = Duration::from_secs(3);
 /// How long a cancelled listener may take to shut its client down.
 const LISTEN_SHUTDOWN: Duration = Duration::from_secs(10);
 
+/// How long an inbox waits before listening again after its `failures`th
+/// stop in a row: doubling from 10 s up to 15 minutes.
+fn retry_delay(failures: u32) -> Duration {
+    const FIRST: Duration = Duration::from_secs(10);
+    const LONGEST: Duration = Duration::from_secs(15 * 60);
+    FIRST
+        .saturating_mul(1 << failures.saturating_sub(1).min(16))
+        .min(LONGEST)
+}
+
+/// The failure count after a listen that stopped after `uptime`. Only a
+/// listen that outlasted the wait it followed counts as recovered, so one
+/// that hangs until a timeout on every try still backs off.
+fn next_failures(failures: u32, uptime: Duration) -> u32 {
+    if uptime > retry_delay(failures) {
+        1
+    } else {
+        failures + 1
+    }
+}
+
 pub struct Manager {
     pub db: SqlitePool,
     pub key: Arc<SecretKey>,
@@ -563,23 +584,27 @@ impl Manager {
         session: Arc<providers::Session>,
         stop: CancellationToken,
     ) {
+        let mut failures = 0;
         loop {
             if stop.is_cancelled() {
                 return;
             }
+            let started = tokio::time::Instant::now();
             let result = self.inbox_once(&c, &session, stop.clone()).await;
             if stop.is_cancelled() {
                 return;
             }
+            failures = next_failures(failures, started.elapsed());
             let health = Health::after(&result);
+            let delay = retry_delay(failures);
             if let Err(error) = &result {
-                tracing::warn!(connection = %c.id, provider = c.provider.name(), %error, "social inbox stopped");
+                tracing::warn!(connection = %c.id, provider = c.provider.name(), %error, failures, retry_in = ?delay, "social inbox stopped");
             }
             let _ = store::set_health(&self.db, &c, health).await;
             if !health.retries() {
                 return;
             }
-            tokio::select! {_=stop.cancelled()=>return,_=tokio::time::sleep(Duration::from_secs(10))=>{}}
+            tokio::select! {_=stop.cancelled()=>return,_=tokio::time::sleep(delay)=>{}}
         }
     }
     async fn inbox_once(
@@ -658,5 +683,28 @@ impl Manager {
             .call(|pairings| pairings.values().for_each(|live| live.stop.cancel()))
             .await;
         self.workers.shutdown().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_inbox_that_keeps_failing_backs_off_to_fifteen_minutes() {
+        let delays: Vec<u64> = [1, 2, 3, 4, 5, 6, 7, 8, 1000]
+            .map(|n| retry_delay(n).as_secs())
+            .into();
+        assert_eq!(delays, [10, 20, 40, 80, 160, 320, 640, 900, 900]);
+    }
+
+    #[test]
+    fn only_a_listen_that_outlasts_its_wait_resets_the_backoff() {
+        let secs = Duration::from_secs;
+        assert_eq!(next_failures(0, secs(0)), 1);
+        assert_eq!(next_failures(3, secs(1)), 4);
+        assert_eq!(next_failures(3, secs(40)), 4, "a 40 s poll timeout");
+        assert_eq!(next_failures(4, secs(40)), 5);
+        assert_eq!(next_failures(6, secs(3600)), 1, "an hour connected");
     }
 }

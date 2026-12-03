@@ -32,6 +32,8 @@ wire_state! {
         ReceiverConflict = "receiver_conflict",
         /// The account signed this device out; the owner must pair it again.
         SignedOut = "signed_out",
+        /// The platform refused the bot's token or permissions.
+        Refused = "refused",
         Paused = "paused",
         Removed = "removed",
         Restored = "restored",
@@ -182,6 +184,8 @@ impl Connection {
     pub fn health_label(&self) -> &str {
         if self.receiver_conflict() {
             "messages go elsewhere"
+        } else if self.health == Health::Refused {
+            "token refused"
         } else {
             self.health.as_str()
         }

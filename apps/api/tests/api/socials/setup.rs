@@ -282,16 +282,18 @@ async fn a_bot_sets_its_own_triggers_only_for_owner_work_and_one_per_chat() {
     );
 }
 
-async fn health_after_listening(refused: bool) -> Health {
+/// The health a connection whose every listen ends with `error` settles
+/// on, and how many times it listened within `window` of settling.
+async fn health_after_listening(error: Option<fn() -> Error>, window: Duration) -> (Health, usize) {
     let db = TestDb::migrated().await;
     let c = account(&db, "listener").await;
     let fake = Arc::new(Fake::default());
-    fake.refused.store(refused, Ordering::SeqCst);
+    *fake.listen_error.lock().unwrap() = error;
     let manager = Arc::new(Manager::new(
         db.pool.clone(),
         Arc::new(key()),
         db.scheduler(),
-        fake,
+        fake.clone(),
     ));
     manager.changed(c.id).await;
     let health = |db: &TestDb| {
@@ -302,29 +304,57 @@ async fn health_after_listening(refused: bool) -> Health {
         "the listener's health",
         common::poll(|| async {
             let health = health(&db).await;
-            matches!(health, Health::Connected | Health::ReceiverConflict).then_some(health)
+            matches!(
+                health,
+                Health::Connected | Health::ReceiverConflict | Health::Refused
+            )
+            .then_some(health)
         }),
     )
     .await;
-    // Outlast the 3 s listen settle, after which a listener is marked Connected.
-    common::never_polled(
-        "the listener's health to change",
-        Duration::from_secs(4),
-        || async {
-            let health = health(&db).await;
-            (health != settled).then_some(health)
-        },
-    )
+    common::never_polled("the listener's health to change", window, || async {
+        let health = health(&db).await;
+        (health != settled).then_some(health)
+    })
     .await;
-    settled
+    (settled, fake.listens.load(Ordering::SeqCst))
 }
+
+// Outlast the 3 s listen settle, after which a listener is marked Connected.
+const SETTLE_WINDOW: Duration = Duration::from_secs(4);
 
 #[tokio::test]
 async fn a_bot_whose_updates_go_elsewhere_shows_the_conflict_instead_of_connected() {
-    assert_eq!(health_after_listening(true).await, Health::ReceiverConflict);
+    let (health, _) = health_after_listening(Some(|| Error::ReceiverConflict), SETTLE_WINDOW).await;
+    assert_eq!(health, Health::ReceiverConflict);
 }
 
 #[tokio::test]
 async fn a_listener_that_stays_open_is_connected() {
-    assert_eq!(health_after_listening(false).await, Health::Connected);
+    let (health, _) = health_after_listening(None, SETTLE_WINDOW).await;
+    assert_eq!(health, Health::Connected);
+}
+
+#[tokio::test]
+async fn a_bot_whose_token_the_platform_refuses_shows_it_and_stops_listening() {
+    // Outlast the 10 s wait before a failed listener's first retry.
+    let (health, listens) =
+        health_after_listening(Some(|| Error::Refused), Duration::from_secs(12)).await;
+    assert_eq!(health, Health::Refused);
+    assert_eq!(listens, 1, "a refused token is not retried");
+}
+
+#[tokio::test]
+async fn a_refusal_from_the_replaced_token_leaves_the_new_one_connecting() {
+    let db = TestDb::migrated().await;
+    let old = account(&db, "listener").await;
+    store::replace(&db.pool, &key(), &old, &Secret::Token(token()))
+        .await
+        .unwrap();
+    store::set_health(&db.pool, &old, Health::Refused)
+        .await
+        .unwrap();
+    let current = store::connection(&db.pool, old.id).await.unwrap();
+    assert_eq!(current.generation, old.generation + 1);
+    assert_eq!(current.health, Health::Connecting);
 }
