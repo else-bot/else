@@ -25,6 +25,7 @@ use crate::app::providers::{
     Availability, CheckpointRequest, FailureCode, Profile, Provider, Stop, TurnInput, TurnOutcome,
     TurnSink,
 };
+use crate::providers::access::{self, Gateway, Route};
 use crate::providers::attachments;
 use crate::providers::definitions::Definition;
 use crate::providers::host::{BotDirs, Host, LaunchSpec, RunError};
@@ -39,9 +40,12 @@ pub struct Ready<L> {
     pub login: L,
 }
 
-/// Runs a CLI's readiness checks: where it is, that it runs, and its
-/// login. Called at startup and again on [`Provider::reprobe`].
-pub type Probe<L> = Box<dyn Fn() -> BoxFuture<'static, Result<Ready<L>, String>> + Send + Sync>;
+/// Runs a CLI's readiness checks for a route: where it is, that it runs,
+/// and its login or gateway. Called at startup and again on
+/// [`Provider::reprobe`] with the stored route, and with an unsaved
+/// gateway by [`Provider::try_gateway`].
+pub type Probe<L> =
+    Box<dyn Fn(Route) -> BoxFuture<'static, Result<Ready<L>, String>> + Send + Sync>;
 
 /// The CLI's version, which also proves that it runs. `product` names it
 /// in the error, such as "Claude Code".
@@ -158,6 +162,16 @@ pub trait Adapter: Send + Sync + Sized + 'static {
 
     async fn list_models(&self, ready: &Ready<Self::Login>) -> Result<Vec<Listed>, String>;
 
+    /// Send one short no-tool request for `model` through the gateway a
+    /// `ready` CLI was probed for.
+    async fn try_gateway(&self, ready: &Ready<Self::Login>, model: &str) -> Result<(), String> {
+        let _ = (ready, model);
+        Err(format!(
+            "{} cannot use a CLIProxyAPI gateway",
+            Self::PRODUCT
+        ))
+    }
+
     /// A no-tool checkpoint, for an adapter that can verify one.
     async fn checkpoint(
         &self,
@@ -272,6 +286,9 @@ struct Readiness<L> {
     /// A turn keeps the readiness it started with when a probe replaces it.
     ready: watch::Sender<Result<Arc<Ready<L>>, String>>,
     probe: Option<Probe<L>>,
+    /// Where the stored route is read; always direct without it.
+    access: Option<access::Source>,
+    provider: &'static str,
     probing: tokio::sync::Mutex<()>,
     /// Probes started. A caller shares only a probe that started after it
     /// arrived, since an earlier one may have read a login from before.
@@ -287,7 +304,10 @@ impl<L: Send + Sync + 'static> Readiness<L> {
             return;
         }
         self.started.fetch_add(1, Ordering::Release);
-        let ready = probe().await;
+        let ready = match access::route(self.access.as_ref(), self.provider).await {
+            Ok(route) => probe(route).await,
+            Err(why) => Err(why),
+        };
         self.ready
             .send_modify(|current| *current = ready.map(Arc::new));
     }
@@ -309,6 +329,8 @@ impl<A: Adapter> Cli<A> {
             readiness: Arc::new(Readiness {
                 ready: watch::Sender::new(ready.map(Arc::new)),
                 probe: None,
+                access: None,
+                provider: A::DEFINITION.id,
                 probing: tokio::sync::Mutex::new(()),
                 started: AtomicU64::new(0),
             }),
@@ -316,13 +338,25 @@ impl<A: Adapter> Cli<A> {
         }
     }
 
-    /// Run `probe` now, and again on each [`Provider::reprobe`].
+    /// Run `probe` on the direct route now, and again on each
+    /// [`Provider::reprobe`].
     pub async fn probed(adapter: A, probe: Probe<A::Login>) -> Self {
-        let ready = probe().await;
-        let mut cli = Self::new(adapter, ready);
-        Arc::get_mut(&mut cli.readiness)
-            .expect("a new provider's readiness is unshared")
-            .probe = Some(probe);
+        Self::routed(adapter, probe, None).await
+    }
+
+    /// Run `probe` on the route `access` stores now, and again on each
+    /// [`Provider::reprobe`].
+    pub async fn routed(
+        adapter: A,
+        probe: Probe<A::Login>,
+        access: Option<access::Source>,
+    ) -> Self {
+        let mut cli = Self::new(adapter, Err(String::new()));
+        let readiness =
+            Arc::get_mut(&mut cli.readiness).expect("a new provider's readiness is unshared");
+        readiness.probe = Some(probe);
+        readiness.access = access;
+        cli.readiness.clone().reprobe().await;
         cli
     }
 
@@ -617,6 +651,16 @@ impl<A: Transport> Provider for Cli<A> {
         cancel: &CancellationToken,
     ) -> Result<String, String> {
         self.adapter.checkpoint(self, request, cancel).await
+    }
+
+    async fn try_gateway(&self, gateway: Gateway, model: &str) -> Result<(), String> {
+        let probe = self
+            .readiness
+            .probe
+            .as_ref()
+            .ok_or("this provider cannot be probed again")?;
+        let ready = probe(Route::Proxy(Arc::new(gateway))).await?;
+        self.adapter.try_gateway(&ready, model).await
     }
 
     async fn run(&self, input: TurnInput, sink: &dyn TurnSink, stop: Stop) -> TurnOutcome {

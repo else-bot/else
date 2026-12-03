@@ -46,24 +46,86 @@ impl Listed {
     }
 }
 
+/// Which listed models a provider offers.
+#[derive(Debug, Clone)]
+pub enum Shown {
+    /// Everything the CLI lists: a direct login lists only what it runs.
+    All,
+    /// A proxied provider's model list.
+    Only(super::access::ModelList),
+}
+
+/// What the CLI listed last, before [`Shown`] narrows it.
+struct Source {
+    listed: Vec<Listed>,
+    listed_at: Option<DateTime<Utc>>,
+    shown: Shown,
+}
+
 /// One provider's current catalog, written by model refreshes.
 pub struct Models {
     definition: &'static Definition,
     catalog: watch::Sender<Arc<Catalog>>,
+    source: std::sync::Mutex<Source>,
 }
 
 impl Models {
     /// The bundled list, until the CLI lists its own.
     pub fn new(definition: &'static Definition) -> Self {
-        let bundled = definition.fallback.iter().map(|id| Listed::id(*id));
+        let bundled: Vec<Listed> = definition
+            .fallback
+            .iter()
+            .map(|id| Listed::id(*id))
+            .collect();
         Self {
             definition,
             catalog: watch::Sender::new(Arc::new(Catalog {
-                models: catalog_models(definition, bundled.collect()),
+                models: catalog_models(definition, bundled.clone()),
                 listed_at: None,
                 refresh_error: None,
             })),
+            source: std::sync::Mutex::new(Source {
+                listed: bundled,
+                listed_at: None,
+                shown: Shown::All,
+            }),
         }
+    }
+
+    /// Every model the CLI listed last (the bundled list until it lists).
+    pub fn listed_ids(&self) -> Vec<String> {
+        let source = self
+            .source
+            .lock()
+            .expect("the model source is never poisoned");
+        source.listed.iter().map(|m| m.id.clone()).collect()
+    }
+
+    /// What `list` would show of the last listing.
+    pub fn preview(&self, list: &super::access::ModelList) -> Vec<String> {
+        let source = self
+            .source
+            .lock()
+            .expect("the model source is never poisoned");
+        catalog_models(self.definition, list.apply(&source.listed))
+            .into_iter()
+            .map(|m| m.id)
+            .collect()
+    }
+
+    /// Narrow the catalog to `shown` from now on, starting with the last
+    /// listing. A list that leaves nothing runnable shows nothing: a
+    /// hidden model is never offered or run.
+    pub fn set_shown(&self, shown: Shown) {
+        let mut source = self
+            .source
+            .lock()
+            .expect("the model source is never poisoned");
+        source.shown = shown;
+        let models = narrowed(self.definition, &source);
+        self.catalog.send_modify(|catalog| {
+            Arc::make_mut(catalog).models = models;
+        });
     }
 
     pub fn current(&self) -> Arc<Catalog> {
@@ -73,15 +135,26 @@ impl Models {
     /// Adopt what the CLI listed at `at`, unless a later list is shown. A
     /// list with no model this adapter can apply counts as a failed ask.
     pub fn listed(&self, listed: Vec<Listed>, at: DateTime<Utc>) -> Result<(), String> {
-        if self.current().listed_at.is_some_and(|shown| shown > at) {
+        let mut source = self
+            .source
+            .lock()
+            .expect("the model source is never poisoned");
+        if source.listed_at.is_some_and(|shown| shown > at) {
             return Ok(());
         }
-        let models = catalog_models(self.definition, listed);
+        let candidate = Source {
+            listed,
+            listed_at: Some(at),
+            shown: source.shown.clone(),
+        };
+        let models = narrowed(self.definition, &candidate);
         if models.is_empty() {
+            drop(source);
             let error = format!("{} listed no model else.bot can run", self.definition.label);
             self.failed(error.clone());
             return Err(error);
         }
+        *source = candidate;
         self.catalog.send_replace(Arc::new(Catalog {
             models,
             listed_at: Some(at),
@@ -104,6 +177,20 @@ impl Models {
         let catalog = self.current();
         let label = definition.label;
         let Some(model) = catalog.model(&profile.model) else {
+            let hidden = {
+                let source = self
+                    .source
+                    .lock()
+                    .expect("the model source is never poisoned");
+                matches!(&source.shown, Shown::Only(list) if !list.shows(&profile.model))
+            };
+            if hidden {
+                return Err(format!(
+                    "Model not available: {} is not on {label}'s CLIProxyAPI model list. \
+                     Add it in Settings → Providers or choose another model.",
+                    profile.model
+                ));
+            }
             return Err(format!(
                 "Unsupported {label} model {}. Supported: {}.{}",
                 profile.model,
@@ -130,6 +217,13 @@ impl Models {
             ));
         }
         Ok(())
+    }
+}
+
+fn narrowed(definition: &Definition, source: &Source) -> Vec<ModelInfo> {
+    match &source.shown {
+        Shown::All => catalog_models(definition, source.listed.clone()),
+        Shown::Only(list) => catalog_models(definition, list.apply(&source.listed)),
     }
 }
 
@@ -446,6 +540,52 @@ mod tests {
 
     fn ids(models: &[ModelInfo]) -> Vec<&str> {
         models.iter().map(|m| m.id.as_str()).collect()
+    }
+
+    #[test]
+    fn a_proxied_catalog_offers_and_runs_only_its_model_list() {
+        let models = Models::new(&crate::providers::codex::DEFINITION);
+        let listed = ["gpt-6.2-sol", "claude-opus-5-5", "gpt-6-luna", "grok-4.7"]
+            .into_iter()
+            .map(Listed::id)
+            .collect();
+        models.listed(listed, Utc::now()).unwrap();
+        assert_eq!(
+            models.current().models.len(),
+            4,
+            "a direct login shows its listing"
+        );
+        models.set_shown(Shown::Only(super::super::access::ModelList {
+            family: super::super::access::openai,
+            added: Vec::new(),
+            removed: vec!["gpt-6-luna".into()],
+        }));
+        assert_eq!(ids(&models.current().models), ["gpt-6.2-sol"]);
+        let profile = |model: &str| Profile {
+            model: model.into(),
+            reasoning_effort: "high".into(),
+            service_tier: "default".into(),
+        };
+        assert_eq!(models.validate(&profile("gpt-6.2-sol")), Ok(()));
+        let hidden = models.validate(&profile("claude-opus-5-5")).unwrap_err();
+        assert!(
+            hidden.starts_with("Model not available: claude-opus-5-5"),
+            "{hidden}"
+        );
+        assert!(models.validate(&profile("gpt-6-luna")).is_err());
+
+        models.set_shown(Shown::Only(super::super::access::ModelList {
+            family: super::super::access::openai,
+            added: vec!["claude-opus-5-5".into()],
+            removed: Vec::new(),
+        }));
+        assert_eq!(
+            ids(&models.current().models),
+            ["gpt-6.2-sol", "claude-opus-5-5", "gpt-6-luna"]
+        );
+        assert_eq!(models.validate(&profile("claude-opus-5-5")), Ok(()));
+        models.set_shown(Shown::All);
+        assert_eq!(models.current().models.len(), 4);
     }
 
     #[test]

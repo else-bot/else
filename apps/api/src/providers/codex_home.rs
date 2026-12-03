@@ -24,10 +24,12 @@
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use super::access::{Gateway, KEY_ENV};
 use super::cli::files::{GRANT_ENV, link_login, replace_private};
 use super::host::{BotDirs, Host, LaunchSpec, Run};
 
@@ -79,9 +81,36 @@ pub fn sandbox_mode(host_tools: bool) -> &'static str {
     }
 }
 
+/// What a launch's Codex signs in with: the host's ChatGPT login, or a
+/// CLIProxyAPI gateway, which has no login file to fall back to.
+#[derive(Debug, Clone)]
+pub enum Login {
+    Host(PathBuf),
+    Proxy(Arc<Gateway>),
+}
+
+impl Login {
+    pub fn gateway(&self) -> Option<&Gateway> {
+        match self {
+            Self::Host(_) => None,
+            Self::Proxy(gateway) => Some(gateway),
+        }
+    }
+}
+
+/// The gateway's model provider ID in the configuration.
+const PROXY_PROVIDER: &str = "else-proxy";
+
+/// The fixed helper that hands Codex the gateway key from the launch's
+/// environment. Codex refreshes a gateway's model catalog only for a
+/// provider with an `auth` command, not for one with `env_key`; this one
+/// keeps the key out of argument lists and files.
+pub const KEY_HELPER: &str = "/usr/bin/printenv";
+
 /// The configuration for one launch. `host_tools` gives a turn Codex's own
-/// shell and file tools on the host; a summary runs without.
-pub fn config_toml(tool_url: Option<&str>, host_tools: bool) -> String {
+/// shell and file tools on the host; a summary runs without. A `gateway`
+/// sends every model request to it over the Responses API.
+pub fn config_toml(tool_url: Option<&str>, host_tools: bool, gateway: Option<&Gateway>) -> String {
     let mut features: serde_json::Map<String, Value> = DISABLED_FEATURES
         .iter()
         .map(|feature| ((*feature).to_owned(), false.into()))
@@ -104,6 +133,17 @@ pub fn config_toml(tool_url: Option<&str>, host_tools: bool) -> String {
         "features": features,
         "mcp_servers": {},
     });
+    if let Some(gateway) = gateway {
+        config["model_provider"] = json!(PROXY_PROVIDER);
+        config["model_providers"] = json!({ PROXY_PROVIDER: {
+            "name": "CLIProxyAPI",
+            "base_url": gateway.base.v1(),
+            "wire_api": "responses",
+            "requires_openai_auth": false,
+            "supports_websockets": false,
+            "auth": { "command": KEY_HELPER, "args": [KEY_ENV] },
+        }});
+    }
     if !host_tools {
         config["tools"] = json!({
             "update_plan": { "enabled": false },
@@ -269,24 +309,40 @@ fn export_run(launch: &LaunchSpec) -> Run {
     }
 }
 
-/// Prepare the bot's Codex home: rewrite the config and point `auth.json`
-/// at the host login (anything else at that path is replaced).
+/// Prepare the bot's Codex home and return the launch's environment:
+/// rewrite the config, and point `auth.json` at the host login (anything
+/// else at that path is replaced), or remove it behind a gateway.
 pub fn prepare(
     dirs: &BotDirs,
-    host_auth: &Path,
+    login: &Login,
     tool_url: Option<&str>,
     host_tools: bool,
-) -> std::io::Result<()> {
+) -> std::io::Result<Vec<(String, String)>> {
+    let home = &dirs.provider_home;
     replace_private(
-        &dirs.provider_home,
+        home,
         "config.toml",
-        config_toml(tool_url, host_tools).as_bytes(),
+        config_toml(tool_url, host_tools, login.gateway()).as_bytes(),
     )?;
-    let path = dirs.provider_home.join("auth.json");
+    let path = home.join("auth.json");
     if fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
         fs::remove_dir_all(&path)?;
     }
-    link_login(&dirs.provider_home, "auth.json", host_auth)
+    match login {
+        Login::Host(host_auth) => link_login(home, "auth.json", host_auth)?,
+        Login::Proxy(_) => match fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        },
+    }
+    Ok(env(home, login))
+}
+
+/// The environment of a launch on `home`.
+pub fn env(home: &Path, login: &Login) -> Vec<(String, String)> {
+    let mut env = vec![("CODEX_HOME".into(), home.to_string_lossy().into_owned())];
+    env.extend(login.gateway().map(Gateway::env));
+    env
 }
 
 #[cfg(test)]
@@ -296,7 +352,7 @@ mod tests {
     const URL: &str = "http://127.0.0.1:7878/tools/v1/mcp";
 
     fn config(tool_url: Option<&str>, host_tools: bool) -> Value {
-        let table: toml::Table = toml::from_str(&config_toml(tool_url, host_tools)).unwrap();
+        let table: toml::Table = toml::from_str(&config_toml(tool_url, host_tools, None)).unwrap();
         serde_json::to_value(table).unwrap()
     }
 
@@ -400,7 +456,7 @@ mod tests {
         };
         let login = dir.path().join("host-auth.json");
         fs::write(&login, "LOGIN").unwrap();
-        prepare(&dirs, &login, None, true).unwrap();
+        prepare(&dirs, &Login::Host(login.clone()), None, true).unwrap();
         assert_eq!(fs::read_to_string(&outside).unwrap(), "HOST FILE");
         assert!(
             fs::symlink_metadata(home.join("config.toml"))
@@ -409,7 +465,7 @@ mod tests {
         );
         assert_eq!(
             fs::read_to_string(home.join("config.toml")).unwrap(),
-            config_toml(None, true)
+            config_toml(None, true, None)
         );
         assert_eq!(fs::read_link(home.join("auth.json")).unwrap(), login);
         fs::write(home.join("auth.json"), "REFRESHED").unwrap();
@@ -456,6 +512,63 @@ mod tests {
         ] {
             assert!(no_native_catalog(bad.as_bytes(), "b").is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_gateway_launch_sends_every_request_to_it_with_the_fixed_key_helper() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("codex-home");
+        fs::create_dir(&home).unwrap();
+        let host_login = dir.path().join("host-auth.json");
+        fs::write(&host_login, "LOGIN").unwrap();
+        std::os::unix::fs::symlink(&host_login, home.join("auth.json")).unwrap();
+        let dirs = BotDirs {
+            root: dir.path().to_owned(),
+            project: dir.path().join("project"),
+            provider_home: home.clone(),
+        };
+        let login = Login::Proxy(Arc::new(Gateway {
+            base: super::super::access::BaseUrl::parse("https://proxy.example/v1").unwrap(),
+            key: "proxy-key-never-on-disk".to_owned().into(),
+        }));
+        let env = prepare(&dirs, &login, Some(URL), true).unwrap();
+        let text = fs::read_to_string(home.join("config.toml")).unwrap();
+        assert!(!text.contains("proxy-key-never-on-disk"));
+        let table: toml::Table = toml::from_str(&text).unwrap();
+        let config = serde_json::to_value(table).unwrap();
+        assert_eq!(config["model_provider"], "else-proxy");
+        assert_eq!(
+            config["model_providers"]["else-proxy"],
+            json!({
+                "name": "CLIProxyAPI",
+                "base_url": "https://proxy.example/v1",
+                "wire_api": "responses",
+                "requires_openai_auth": false,
+                "supports_websockets": false,
+                "auth": { "command": "/usr/bin/printenv", "args": ["ELSE_PROXY_KEY"] },
+            })
+        );
+        assert_eq!(config["features"]["hooks"], false);
+        assert_eq!(config["agents"]["enabled"], false);
+        assert_eq!(config["mcp_servers"]["elsebot"]["url"], URL);
+        assert!(
+            fs::symlink_metadata(home.join("auth.json")).is_err(),
+            "no ChatGPT login to fall back to"
+        );
+        assert_eq!(fs::read_to_string(&host_login).unwrap(), "LOGIN");
+        assert_eq!(
+            env,
+            [
+                ("CODEX_HOME".to_owned(), home.display().to_string()),
+                (
+                    "ELSE_PROXY_KEY".to_owned(),
+                    "proxy-key-never-on-disk".to_owned()
+                ),
+            ]
+        );
+        prepare(&dirs, &Login::Host(host_login.clone()), Some(URL), true).unwrap();
+        assert_eq!(fs::read_link(home.join("auth.json")).unwrap(), host_login);
+        assert!(!config_toml(Some(URL), true, None).contains("model_provider"));
     }
 
     #[test]

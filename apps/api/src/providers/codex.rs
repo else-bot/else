@@ -35,8 +35,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
 
+use super::access::Route;
 use super::cli::turn::{Adapter, Cli, ToolSet, Transport};
-use super::codex_home;
+use super::codex_home::{self, Login};
 use super::codex_rpc::AppServer;
 use super::definitions::Definition;
 use super::host::{Host, LaunchSpec, Run};
@@ -71,26 +72,36 @@ pub static DEFINITION: Definition = Definition {
     model_note: "",
     effort_note: " Ultra delegates to native sub-agents, which are disabled.",
     tier_note: "",
+    proxy: Some(super::definitions::ProxySupport {
+        family: super::access::openai,
+        family_hint: "OpenAI models: IDs starting with gpt-, chatgpt-, codex-, or o and a digit.",
+        url_hint: "The gateway's root, such as http://127.0.0.1:8317. Codex uses its Responses API at /v1.",
+    }),
     build,
 };
 
 /// The one Codex is both a provider and the memory summarizer.
 fn build<'w>(wiring: &'w super::Wiring<'_>) -> futures_util::future::BoxFuture<'w, super::Built> {
     let (host, bin) = (wiring.host.clone(), wiring.config.codex_bin.clone());
-    let probe: super::cli::turn::Probe<PathBuf> = Box::new(move || {
+    let probe: super::cli::turn::Probe<Login> = Box::new(move |route| {
         let (host, bin) = (host.clone(), bin.clone());
         Box::pin(async move {
-            let auth = codex_home::host_auth_file(
-                std::env::var("CODEX_HOME").ok().as_deref(),
-                std::env::var("HOME").ok().as_deref(),
-            );
             let program = super::executable(&host, bin.as_deref(), "codex").await;
-            ready(Some(host), program, auth).await
+            match route {
+                Route::Direct => {
+                    let auth = codex_home::host_auth_file(
+                        std::env::var("CODEX_HOME").ok().as_deref(),
+                        std::env::var("HOME").ok().as_deref(),
+                    );
+                    ready(Some(host), program, auth).await
+                }
+                Route::Proxy(gateway) => proxied(host, program, gateway).await,
+            }
         })
     });
     Box::pin(async move {
         let codex = std::sync::Arc::new(
-            Codex::probed(CodexServer, probe)
+            Codex::routed(CodexServer, probe, wiring.access.clone())
                 .await
                 .with_tools(wiring.tool_url.clone()),
         );
@@ -101,8 +112,8 @@ fn build<'w>(wiring: &'w super::Wiring<'_>) -> futures_util::future::BoxFuture<'
     })
 }
 
-/// A CLI that runs, with the host login file.
-type Ready = super::cli::turn::Ready<PathBuf>;
+/// A CLI that runs, with the host login file or the gateway.
+type Ready = super::cli::turn::Ready<Login>;
 
 pub struct CodexServer;
 
@@ -122,8 +133,17 @@ async fn ready(
     if !auth.is_file() {
         return Err("Codex is not logged in on the host (run `codex login`)".into());
     }
-    let version = host
-        .probe(program.path(), &["--version"], &[])
+    let version = version(&host, &program).await?;
+    Ok(Ready {
+        host,
+        program,
+        version,
+        login: Login::Host(auth),
+    })
+}
+
+async fn version(host: &Host, program: &super::Program) -> Result<String, String> {
+    host.probe(program.path(), &["--version"], &[])
         .await
         .map_err(|why| {
             format!(
@@ -131,12 +151,28 @@ async fn ready(
                  set ELSE_CODEX_BIN to the native codex binary",
                 program.path().display()
             )
-        })?;
+        })
+}
+
+/// A CLI that runs behind `gateway`. No host login is needed or used.
+async fn proxied(
+    host: Host,
+    program: Result<Option<super::Program>, String>,
+    gateway: std::sync::Arc<super::access::Gateway>,
+) -> Result<Ready, String> {
+    let program = program?.ok_or("the codex CLI was not found on the host")?;
+    if !super::is_executable(std::path::Path::new(codex_home::KEY_HELPER)) {
+        return Err(format!(
+            "Codex needs {} to pass the CLIProxyAPI key, and it is missing on the host",
+            codex_home::KEY_HELPER
+        ));
+    }
+    let version = version(&host, &program).await?;
     Ok(Ready {
         host,
         program,
         version,
-        login: auth,
+        login: Login::Proxy(gateway),
     })
 }
 
@@ -148,7 +184,7 @@ impl Codex {
     ) -> Self {
         Self::probed(
             CodexServer,
-            Box::new(move || {
+            Box::new(move |_| {
                 let (host, program, auth) = (host.clone(), program.clone(), auth.clone());
                 Box::pin(ready(host, Ok(program.map(Into::into)), auth))
             }),
@@ -187,12 +223,8 @@ impl Codex {
             .bot_dirs(input.bot_id, ID)
             .map_err(|e| unavailable(e.to_string()))?;
         let host_tools = input.delegation.host_tools();
-        codex_home::prepare(&dirs, &ready.login, self.tool_url.as_deref(), host_tools)
+        let env = codex_home::prepare(&dirs, &ready.login, self.tool_url.as_deref(), host_tools)
             .map_err(|e| unavailable(e.to_string()))?;
-        let env = vec![(
-            "CODEX_HOME".into(),
-            dirs.provider_home.to_string_lossy().into_owned(),
-        )];
         let mut spec = self
             .prepare_launch(ready, input, dirs, vec![OsString::from("app-server")], env)
             .await?;
@@ -262,7 +294,7 @@ impl Transport for CodexServer {
 
 #[async_trait]
 impl Adapter for CodexServer {
-    type Login = PathBuf;
+    type Login = Login;
 
     const DEFINITION: &'static Definition = &DEFINITION;
     const PRODUCT: &'static str = "Codex";
@@ -279,17 +311,60 @@ impl Adapter for CodexServer {
 
     async fn list_models(&self, ready: &Ready) -> Result<Vec<Listed>, String> {
         let program = ready.program.current().await?;
-        let run = Run {
+        let mut run = Run {
             limit: 16 * 1024 * 1024,
             timeout: super::models::ASK_TIMEOUT,
             ..Run::new(&program, &["debug", "models"])
         };
+        // Behind a gateway, list through a private home configured for it,
+        // whose catalog Codex refreshes from the gateway.
+        if let Some(gateway) = ready.login.gateway() {
+            let home = ready.host.gateway_dir(ID).map_err(|e| e.to_string())?;
+            let config = codex_home::config_toml(None, false, Some(gateway));
+            super::cli::files::replace_private(&home, "config.toml", config.as_bytes())
+                .map_err(|e| e.to_string())?;
+            run.env = codex_home::env(&home, &ready.login);
+        }
         let exported = ready
             .host
             .run(&run)
             .await
             .map_err(|why| format!("`codex debug models` failed: {why}"))?;
         codex_home::listed_models(&exported)
+    }
+
+    async fn try_gateway(&self, ready: &Ready, model: &str) -> Result<(), String> {
+        let gateway = ready
+            .login
+            .gateway()
+            .ok_or("Codex was not probed for a gateway")?;
+        let home = ready.host.gateway_dir(ID).map_err(|e| e.to_string())?;
+        let config = codex_home::config_toml(None, false, Some(gateway));
+        super::cli::files::replace_private(&home, "config.toml", config.as_bytes())
+            .map_err(|e| e.to_string())?;
+        let run = Run {
+            env: codex_home::env(&home, &ready.login),
+            timeout: super::access::TRY_TIMEOUT,
+            ..Run::new(
+                &ready.program.current().await?,
+                &[
+                    "exec",
+                    "--skip-git-repo-check",
+                    "--ephemeral",
+                    "--sandbox",
+                    "read-only",
+                    "--model",
+                    model,
+                    super::access::TRY_PROMPT,
+                ],
+            )
+        };
+        ready
+            .host
+            .run(&run)
+            .await
+            .map(drop)
+            .map_err(|e| e.to_string())
     }
 
     async fn checkpoint(

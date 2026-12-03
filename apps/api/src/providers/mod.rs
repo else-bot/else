@@ -1,3 +1,4 @@
+pub mod access;
 pub mod attachments;
 pub mod claude;
 pub mod claude_home;
@@ -35,6 +36,9 @@ pub struct Wiring<'a> {
     pub config: &'a Config,
     pub host: host::Host,
     pub tool_url: String,
+    /// Where each provider's access setting is read; every provider is
+    /// direct without it.
+    pub access: Option<access::Source>,
 }
 
 /// A constructed CLI provider, and the same instance as the memory
@@ -47,7 +51,10 @@ pub struct Built {
 /// The registry, one provider per [`definitions::DEFINITIONS`] entry in its
 /// order and then the optional synthetic one, and the no-tools summarizer
 /// for memory.
-pub async fn build(config: &Config) -> (Registry, Option<Arc<dyn Summarizer>>) {
+pub async fn build(
+    config: &Config,
+    access: Option<access::Source>,
+) -> (Registry, Option<Arc<dyn Summarizer>>) {
     let mut tool_addr = config.bind;
     if tool_addr.ip().is_unspecified() {
         tool_addr.set_ip(std::net::Ipv4Addr::LOCALHOST.into());
@@ -56,6 +63,7 @@ pub async fn build(config: &Config) -> (Registry, Option<Arc<dyn Summarizer>>) {
         config,
         host: host::Host::new(&config.data_dir, &config.bots_dir),
         tool_url: format!("http://{tool_addr}/tools/v1/mcp"),
+        access: access.clone(),
     };
     let mut providers: Vec<Arc<dyn Provider>> = Vec::new();
     let mut summarizer = None;
@@ -74,7 +82,11 @@ pub async fn build(config: &Config) -> (Registry, Option<Arc<dyn Summarizer>>) {
             std::time::Duration::from_millis(40),
         )));
     }
-    (Registry::new(providers), summarizer)
+    let registry = Registry::new(providers);
+    if let Some(access) = &access {
+        access.narrow_all(&registry).await;
+    }
+    (registry, summarizer)
 }
 
 /// How long a request waits for a provider recheck before answering with
@@ -185,7 +197,7 @@ mod registration_tests {
             ("ELSE_SYNTHETIC_PROVIDER", "true".into()),
         ]))
         .unwrap();
-        let (registry, summarizer) = build(&config).await;
+        let (registry, summarizer) = build(&config, None).await;
 
         let ids: Vec<&str> = registry.all().iter().map(|p| p.id()).collect();
         let mut expected: Vec<&str> = definitions::DEFINITIONS.iter().map(|d| d.id).collect();
@@ -260,7 +272,7 @@ mod registration_tests {
             ("ELSE_CURSOR_BIN", path("cursor-agent")),
         ]))
         .unwrap();
-        build(&config).await;
+        build(&config, None).await;
         let log = std::fs::read_to_string(&log).unwrap();
         let mut first: Vec<&str> = log.lines().take(2).collect();
         first.sort_unstable();

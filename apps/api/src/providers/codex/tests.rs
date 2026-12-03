@@ -16,7 +16,7 @@ impl Codex {
                 host: Host::new(std::path::Path::new("/data"), std::path::Path::new("/bots")),
                 program: PathBuf::new().into(),
                 version: "codex-cli 9.0.0".into(),
-                login: PathBuf::new(),
+                login: Login::Host(PathBuf::new()),
             }),
         );
         match tool_url {
@@ -369,7 +369,7 @@ async fn a_connector_event_launches_without_host_tools_but_keeps_elsebot_tools()
         let launched = std::fs::read_to_string(dir.path().join("launched-config.toml")).unwrap();
         assert_eq!(
             launched,
-            codex_home::config_toml(Some(TOOL_URL), host_tools),
+            codex_home::config_toml(Some(TOOL_URL), host_tools, None),
             "{origin:?}"
         );
         assert!(

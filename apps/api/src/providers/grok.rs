@@ -18,11 +18,13 @@ use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
 
+use super::access::Route;
 use super::cli::attempt::Ended;
 use super::cli::session::PreparedTurn;
 use super::cli::stream::{Prompt, StreamAttempt};
 use super::cli::turn::{self, Adapter, Cli, Delivery, Launch, Ready, Start, Stream, ToolSet};
 use super::definitions::Definition;
+use super::grok_home::Login;
 use super::host::{BotDirs, Host, Run};
 use super::models::Listed;
 use super::{grok_home, prompt};
@@ -44,21 +46,30 @@ pub static DEFINITION: Definition = Definition {
     model_note: "",
     effort_note: "",
     tier_note: " Choose grok-4.7-build-fast for its fast model.",
+    proxy: Some(super::definitions::ProxySupport {
+        family: super::access::xai,
+        family_hint: "xAI models: IDs starting with grok-.",
+        url_hint: "The gateway's root, such as http://127.0.0.1:8317. Grok CLI uses its Chat Completions API at /v1.",
+    }),
     build,
 };
 
 fn build<'w>(wiring: &'w super::Wiring<'_>) -> futures_util::future::BoxFuture<'w, super::Built> {
     let (host, bin) = (wiring.host.clone(), wiring.config.grok_bin.clone());
-    let probe: turn::Probe<PathBuf> = Box::new(move || {
+    let probe: turn::Probe<Login> = Box::new(move |route| {
         let (host, bin) = (host.clone(), bin.clone());
         Box::pin(async move {
             let home = grok_home::host_home();
             let program = lookup(&host, bin.as_deref(), home.as_deref()).await;
-            ready(Some(host), program, home).await
+            let login = match route {
+                Route::Direct => home.map(Login::Host),
+                Route::Proxy(gateway) => Some(Login::Proxy(gateway)),
+            };
+            ready(Some(host), program, login).await
         })
     });
     Box::pin(async move {
-        let grok = Grok::probed(GrokCli, probe)
+        let grok = Grok::routed(GrokCli, probe, wiring.access.clone())
             .await
             .with_tools(wiring.tool_url.clone());
         super::Built {
@@ -142,21 +153,25 @@ impl Grok {
     ) -> Self {
         Self::probed(
             GrokCli,
-            Box::new(move || {
+            Box::new(move |_| {
                 let (host, program, login) = (host.clone(), program.clone(), login.clone());
-                Box::pin(ready(host, Ok(program.map(Into::into)), login))
+                Box::pin(ready(
+                    host,
+                    Ok(program.map(Into::into)),
+                    login.map(Login::Host),
+                ))
             }),
         )
         .await
     }
 }
 
-/// A CLI that runs, and the host's Grok home, which holds its login.
+/// A CLI that runs, and what it signs in with.
 async fn ready(
     host: Option<Host>,
     program: Result<Option<super::Program>, String>,
-    login: Option<PathBuf>,
-) -> Result<Ready<PathBuf>, String> {
+    login: Option<Login>,
+) -> Result<Ready<Login>, String> {
     let host = host.ok_or("Grok CLI is not configured on this host.")?;
     let program = program?.ok_or("Grok CLI (`grok`) was not found on PATH.")?;
     let version = turn::version(&host, &program, &[], GrokCli::PRODUCT).await?;
@@ -171,14 +186,14 @@ async fn ready(
 
 #[async_trait]
 impl Adapter for GrokCli {
-    type Login = PathBuf;
+    type Login = Login;
 
     const DEFINITION: &'static Definition = &DEFINITION;
     const PRODUCT: &'static str = "Grok CLI";
     const PROMPT_VERSION: &'static str = PROMPT_VERSION;
 
-    fn unavailable(&self, ready: &Ready<PathBuf>) -> Option<String> {
-        grok_home::signed_out(&ready.login).then(|| SIGNED_OUT.into())
+    fn unavailable(&self, ready: &Ready<Login>) -> Option<String> {
+        ready.login.signed_out().then(|| SIGNED_OUT.into())
     }
 
     fn tool_tag(&self, tools: ToolSet) -> &'static str {
@@ -190,11 +205,53 @@ impl Adapter for GrokCli {
         }
     }
 
-    async fn list_models(&self, ready: &Ready<PathBuf>) -> Result<Vec<Listed>, String> {
+    async fn try_gateway(&self, ready: &Ready<Login>, model: &str) -> Result<(), String> {
+        let gateway = ready
+            .login
+            .gateway()
+            .ok_or("Grok CLI was not probed for a gateway")?;
+        let home = ready.host.gateway_dir(ID).map_err(|e| e.to_string())?;
+        let config = grok_home::trial_config(gateway, model).map_err(|e| e.to_string())?;
+        super::cli::files::replace_private(&home, "config.toml", config.as_bytes())
+            .map_err(|e| e.to_string())?;
         let run = Run {
+            env: ready.login.env(&home),
+            timeout: super::access::TRY_TIMEOUT,
+            ..Run::new(
+                &ready.program.current().await?,
+                &[
+                    "--single",
+                    super::access::TRY_PROMPT,
+                    "--model",
+                    model,
+                    "--output-format",
+                    "streaming-messages-json",
+                    "--tools",
+                    "",
+                    "--no-memory",
+                ],
+            )
+        };
+        ready
+            .host
+            .run(&run)
+            .await
+            .map(drop)
+            .map_err(|e| e.to_string())
+    }
+
+    async fn list_models(&self, ready: &Ready<Login>) -> Result<Vec<Listed>, String> {
+        let mut run = Run {
             timeout: super::models::ASK_TIMEOUT,
             ..Run::new(&ready.program.current().await?, &["models"])
         };
+        if let Some(gateway) = ready.login.gateway() {
+            let home = ready.host.gateway_dir(ID).map_err(|e| e.to_string())?;
+            let config = grok_home::listing_config(gateway).map_err(|e| e.to_string())?;
+            super::cli::files::replace_private(&home, "config.toml", config.as_bytes())
+                .map_err(|e| e.to_string())?;
+            run.env = grok_home::listing_env(&home, gateway);
+        }
         let printed = ready
             .host
             .run(&run)
@@ -209,26 +266,17 @@ impl Adapter for GrokCli {
 impl Stream for GrokCli {
     type Protocol = Tracker;
 
-    fn policy(&self, ready: &Ready<PathBuf>) -> Vec<String> {
-        vec![
-            "agents:disabled".into(),
-            grok_home::host_account(&ready.login),
-        ]
+    fn policy(&self, ready: &Ready<Login>) -> Vec<String> {
+        vec!["agents:disabled".into(), ready.login.account()]
     }
 
-    fn session_exists(
-        &self,
-        _: &Ready<PathBuf>,
-        dirs: &BotDirs,
-        workspace: &Path,
-        id: &str,
-    ) -> bool {
+    fn session_exists(&self, _: &Ready<Login>, dirs: &BotDirs, workspace: &Path, id: &str) -> bool {
         grok_home::session_exists(&dirs.provider_home, workspace, id)
     }
 
     async fn launch(
         &self,
-        ready: &Ready<PathBuf>,
+        ready: &Ready<Login>,
         start: Start<'_>,
     ) -> Result<Launch<Tracker>, String> {
         let Start {
@@ -297,7 +345,7 @@ impl Stream for GrokCli {
         }
         Ok(Launch {
             args,
-            env: grok_home::env(&dirs.provider_home),
+            env: ready.login.env(&dirs.provider_home),
             delivery: Delivery::Launch,
             protocol: Tracker::new(&profile.model, turn.native_id(), tools),
         })
@@ -319,7 +367,7 @@ impl Stream for GrokCli {
     /// before it acknowledges the prompt, so nothing of the turn ran.
     fn concluded(
         &self,
-        ready: &Ready<PathBuf>,
+        ready: &Ready<Login>,
         input: &TurnInput,
         accepted: bool,
         outcome: TurnOutcome,
@@ -332,7 +380,7 @@ impl Stream for GrokCli {
                     ..
                 } | TurnOutcome::Uncertain { .. }
             );
-        if unacknowledged && grok_home::signed_out(&ready.login) {
+        if unacknowledged && ready.login.signed_out() {
             tracing::info!(turn = %input.turn_id, ?outcome, "Grok failed for want of a login");
             return TurnOutcome::failed(FailureCode::ProviderUnavailable, SIGNED_OUT);
         }

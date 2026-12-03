@@ -50,6 +50,8 @@ pub struct Tracker {
     steers: HashSet<uuid::Uuid>,
     /// else.bot's own notices written to the CLI and not echoed yet.
     notices: HashSet<uuid::Uuid>,
+    /// The CLIProxyAPI root a proxied turn goes through.
+    gateway: Option<String>,
 }
 
 impl Tracker {
@@ -68,7 +70,31 @@ impl Tracker {
             activity: false,
             steers: HashSet::new(),
             notices: HashSet::new(),
+            gateway: None,
         }
+    }
+
+    /// Track a turn that goes through the CLIProxyAPI at `root`. The CLI
+    /// retries a refused key for minutes; the gateway's refusal ends the
+    /// turn at its first retry instead.
+    pub(super) fn through(mut self, root: Option<String>) -> Self {
+        self.gateway = root;
+        self
+    }
+
+    fn on_retry(&self, event: &Value) -> Result<(), Violation> {
+        let (Some(root), Some(status @ (401 | 403))) =
+            (&self.gateway, event["error_status"].as_i64())
+        else {
+            return Ok(());
+        };
+        Err(Violation {
+            code: FailureCode::ProviderFailed,
+            message: format!(
+                "The CLIProxyAPI gateway at {root} refused the credential (HTTP {status}). \
+                 Check it in Settings → Providers."
+            ),
+        })
     }
 
     fn reported_model(&self) -> &str {
@@ -354,6 +380,7 @@ impl Protocol for Tracker {
             {
                 "init" => self.on_init(event)?,
                 "compact_boundary" => events.push(Event::Compacted),
+                "api_retry" => self.on_retry(event)?,
                 "model_fallback" | "model_refusal_fallback" | "model_consent_fallback" => {
                     self.on_fallback(event, &mut events)?;
                 }

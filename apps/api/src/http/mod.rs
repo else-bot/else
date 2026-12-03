@@ -23,6 +23,7 @@ pub mod onboarding;
 pub mod outgoing_drafts;
 pub(crate) mod outgoing_tools;
 mod owner_tools;
+mod provider_access;
 pub mod questions;
 pub mod routines;
 pub mod rules;
@@ -156,6 +157,7 @@ pub fn router(config: &Config, state: Arc<AppState>) -> Router {
         connectors::routes(),
         socials::routes(),
         settings::routes(),
+        provider_access::routes(),
         backups::routes(),
         shared_mcp::routes(),
         skills::routes(),

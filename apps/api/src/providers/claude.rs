@@ -49,6 +49,7 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use super::access::Route;
 use super::cli::attempt::{self, Ended};
 use super::cli::session::PreparedTurn;
 use super::cli::stream::{Interrupt, Prompt, StreamAttempt};
@@ -77,32 +78,48 @@ pub static DEFINITION: Definition = Definition {
     ],
     efforts: &["low", "medium", "high", "xhigh", "max"],
     tiers: &["default"],
-    pinned: |model| model.starts_with("claude-") && !model.contains(char::is_whitespace),
+    // A pinned ID names a version; Claude Code's aliases (`opus`,
+    // `opus[1m]`) follow its default. Not only `claude-`: a gateway can
+    // offer another family's models on Claude Code.
+    pinned: |model| {
+        model.contains(|c: char| c.is_ascii_digit())
+            && !model.contains(|c: char| c.is_whitespace() || c == '[')
+    },
     model_note: " An alias would follow the CLI's floating default.",
     effort_note: "",
     tier_note: " Fast mode needs an SDK opt-in this adapter does not use.",
+    proxy: Some(super::definitions::ProxySupport {
+        family: super::access::anthropic,
+        family_hint: "Anthropic models: IDs starting with claude-.",
+        url_hint: "The gateway's root, such as http://127.0.0.1:8317. Claude Code uses its Messages API at /v1/messages.",
+    }),
     build,
 };
 
 fn build<'w>(wiring: &'w super::Wiring<'_>) -> futures_util::future::BoxFuture<'w, super::Built> {
     let (host, bin) = (wiring.host.clone(), wiring.config.claude_bin.clone());
-    let probe: turn::Probe<Login> = Box::new(move || {
+    let probe: turn::Probe<Login> = Box::new(move |route| {
         let (host, bin) = (host.clone(), bin.clone());
         Box::pin(async move {
-            let config_dir = std::env::var("CLAUDE_CONFIG_DIR").ok();
-            let home = std::env::var("HOME").ok();
             let program = super::executable(&host, bin.as_deref(), "claude").await;
-            ready(
-                Some(host),
-                program,
-                claude_home::host_config(config_dir.as_deref(), home.as_deref()),
-                claude_home::host_account(config_dir.as_deref(), home.as_deref()),
-            )
-            .await
+            match route {
+                Route::Direct => {
+                    let config_dir = std::env::var("CLAUDE_CONFIG_DIR").ok();
+                    let home = std::env::var("HOME").ok();
+                    ready(
+                        Some(host),
+                        program,
+                        claude_home::host_config(config_dir.as_deref(), home.as_deref()),
+                        claude_home::host_account(config_dir.as_deref(), home.as_deref()),
+                    )
+                    .await
+                }
+                Route::Proxy(gateway) => proxied(host, program, gateway).await,
+            }
         })
     });
     Box::pin(async move {
-        let claude = Claude::probed(ClaudeCode, probe)
+        let claude = Claude::routed(ClaudeCode, probe, wiring.access.clone())
             .await
             .with_tools(wiring.tool_url.clone());
         super::Built {
@@ -112,10 +129,55 @@ fn build<'w>(wiring: &'w super::Wiring<'_>) -> futures_util::future::BoxFuture<'
     })
 }
 
-/// The host login a running CLI uses.
+/// The configuration directory and account a running CLI uses: the host
+/// login's, or for a gateway an empty private directory, so there is no
+/// OAuth login to fall back to.
 pub struct Login {
     config: claude_home::HostConfig,
     account: String,
+    route: Route,
+}
+
+impl Login {
+    /// The launch environment: the configuration directory, and for a
+    /// gateway its URL and key.
+    fn env(&self) -> Vec<(String, String)> {
+        let mut env = self.config.env();
+        if let Some(gateway) = self.route.gateway() {
+            env.push(("ANTHROPIC_BASE_URL".into(), gateway.base.root().to_owned()));
+            env.push((
+                "ANTHROPIC_AUTH_TOKEN".into(),
+                gateway.key.as_str().to_owned(),
+            ));
+        }
+        env.push(("DISABLE_AUTOUPDATER".to_owned(), "1".to_owned()));
+        env
+    }
+}
+
+/// A CLI that runs behind `gateway`. No host login is needed or used.
+async fn proxied(
+    host: Host,
+    program: Result<Option<super::Program>, String>,
+    gateway: std::sync::Arc<super::access::Gateway>,
+) -> Result<Ready<Login>, String> {
+    let program = program?.ok_or("Claude Code (`claude`) was not found on PATH.")?;
+    let dir = host.gateway_dir(ID).map_err(|e| e.to_string())?;
+    let login = Login {
+        config: claude_home::HostConfig {
+            dir,
+            explicit: true,
+        },
+        account: gateway.account(),
+        route: Route::Proxy(gateway),
+    };
+    let version = turn::version(&host, &program, &login.env(), ClaudeCode::PRODUCT).await?;
+    Ok(Ready {
+        host,
+        program,
+        version,
+        login,
+    })
 }
 
 pub struct ClaudeCode;
@@ -136,7 +198,7 @@ impl Claude {
     ) -> Self {
         Self::probed(
             ClaudeCode,
-            Box::new(move || {
+            Box::new(move |_| {
                 let (host, program) = (host.clone(), program.clone());
                 let (config, account) = (config.clone(), account.clone());
                 Box::pin(ready(host, Ok(program.map(Into::into)), config, account))
@@ -179,8 +241,16 @@ async fn ready(
         host,
         program,
         version,
-        login: Login { config, account },
+        login: Login {
+            config,
+            account,
+            route: Route::Direct,
+        },
     })
+}
+
+fn gateway_root(login: &Login) -> Option<String> {
+    login.route.gateway().map(|g| g.base.root().to_owned())
 }
 
 fn offered_tools(tools: ToolSet) -> Vec<String> {
@@ -259,8 +329,7 @@ fn configure(
     if tool_url.is_some() {
         args.extend(["--mcp-config".into(), file(claude_home::MCP_FILE)]);
     }
-    let mut env = login.config.env();
-    env.push(("DISABLE_AUTOUPDATER".to_owned(), "1".to_owned()));
+    let mut env = login.env();
     // Otherwise the CLI may move a slow MCP call into a background task
     // and report task_started, which ends the turn as native agent
     // activity.
@@ -348,8 +417,7 @@ impl Adapter for ClaudeCode {
     }
 
     async fn list_models(&self, ready: &Ready<Login>) -> Result<Vec<Listed>, String> {
-        let mut env = ready.login.config.env();
-        env.push(("DISABLE_AUTOUPDATER".to_owned(), "1".to_owned()));
+        let env = ready.login.env();
         let request = format!("{}\n", protocol::initialize_request(MODELS_REQUEST));
         let run = Run {
             env,
@@ -381,6 +449,56 @@ impl Adapter for ClaudeCode {
             .map_err(|e| e.to_string())
             .and_then(|listed| listed)
             .map_err(|why| format!("Claude Code did not list its models: {why}"))
+    }
+
+    async fn try_gateway(&self, ready: &Ready<Login>, model: &str) -> Result<(), String> {
+        let root = gateway_root(&ready.login).ok_or("Claude Code was not probed for a gateway")?;
+        let run = Run {
+            env: ready.login.env(),
+            limit: protocol::MODELS_LIMIT,
+            timeout: super::access::TRY_TIMEOUT,
+            ..Run::new(
+                &ready.program.current().await?,
+                &[
+                    "-p",
+                    super::access::TRY_PROMPT,
+                    "--model",
+                    model,
+                    "--output-format",
+                    "stream-json",
+                    "--verbose",
+                    "--setting-sources",
+                    "",
+                    "--strict-mcp-config",
+                    "--tools",
+                    "",
+                    "--disable-slash-commands",
+                    "--no-session-persistence",
+                ],
+            )
+        };
+        // The CLI retries a refused key for minutes; its first retry says.
+        let answer = |line: &str| -> Option<Result<(), String>> {
+            let event: Value = serde_json::from_str(line).ok()?;
+            match (event["type"].as_str()?, event["subtype"].as_str()) {
+                ("system", Some("api_retry")) => {
+                    let status = event["error_status"].as_i64()?;
+                    matches!(status, 401 | 403)
+                        .then(|| Err(format!("{root} refused the credential (HTTP {status})")))
+                }
+                ("result", Some("success")) if event["is_error"] != true => Some(Ok(())),
+                ("result", _) => Some(Err(event["result"]
+                    .as_str()
+                    .unwrap_or("Claude Code reported an error")
+                    .to_owned())),
+                _ => None,
+            }
+        };
+        ready
+            .host
+            .ask(&run, answer)
+            .await
+            .map_err(|e| e.to_string())?
     }
 
     async fn checkpoint(
@@ -449,7 +567,8 @@ impl Stream for ClaudeCode {
                 offered_tools(start.tools),
                 &start.profile.model,
                 &message_uuid,
-            ),
+            )
+            .through(gateway_root(&ready.login)),
         })
     }
 
@@ -507,7 +626,8 @@ async fn checkpoint_once(
     )
     .map_err(|e| e.to_string())?;
     let uuid = Uuid::new_v4().to_string();
-    let mut tracker = Tracker::new(Vec::new(), &profile.model, &uuid);
+    let mut tracker =
+        Tracker::new(Vec::new(), &profile.model, &uuid).through(gateway_root(&ready.login));
     let exchange = async {
         let line = user_message(&uuid, Value::from(prompt_text));
         attempt.write(&line).await.map_err(|e| e.to_string())?;

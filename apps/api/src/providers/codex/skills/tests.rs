@@ -63,7 +63,7 @@ async fn only_bot_project_skills_reach_new_and_resumed_model_context() {
     install_skill(&dirs.project, "bot-project-fixture");
     let auth = dir.path().join("auth.json");
     std::fs::write(&auth, "{}").unwrap();
-    codex_home::prepare(&dirs, &auth, None, true).unwrap();
+    codex_home::prepare(&dirs, &codex_home::Login::Host(auth.clone()), None, true).unwrap();
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();

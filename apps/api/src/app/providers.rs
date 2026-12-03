@@ -754,6 +754,17 @@ pub trait Provider: Send + Sync {
         None
     }
     /// Ask the installed CLI which models it runs now.
+    /// Send one short no-tool request for `model` through `gateway`, with
+    /// the provider's real CLI and protocol.
+    async fn try_gateway(
+        &self,
+        gateway: crate::providers::access::Gateway,
+        model: &str,
+    ) -> Result<(), String> {
+        let _ = (gateway, model);
+        Err(format!("{} cannot use a CLIProxyAPI gateway", self.label()))
+    }
+
     async fn list_models(&self) -> Result<Vec<crate::providers::models::Listed>, String> {
         Err(format!("{} does not list its models", self.label()))
     }

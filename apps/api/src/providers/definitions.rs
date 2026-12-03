@@ -24,10 +24,22 @@ pub struct Definition {
     pub model_note: &'static str,
     pub effort_note: &'static str,
     pub tier_note: &'static str,
+    /// How the CLI runs through a CLIProxyAPI gateway; `None` when it
+    /// cannot.
+    pub proxy: Option<ProxySupport>,
     /// Construct the running adapter. Only [`super::build`] calls it;
     /// offline checks never do.
     pub build:
         for<'w, 'c> fn(&'w super::Wiring<'c>) -> futures_util::future::BoxFuture<'w, super::Built>,
+}
+
+/// What Settings → Providers says about a CLI behind a gateway, and which
+/// listed models are its own.
+#[derive(Debug)]
+pub struct ProxySupport {
+    pub family: fn(&str) -> bool,
+    pub family_hint: &'static str,
+    pub url_hint: &'static str,
 }
 
 /// Every provider CLI. Registration order is default-selection order.

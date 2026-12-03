@@ -120,7 +120,9 @@ async fn replace(
     ApiPath(name): ApiPath<String>,
     SecretJson(body): SecretJson<Body>,
 ) -> Result<(StatusCode, Json<SavedSecret>), ApiError> {
-    store(&state, &name, body, Mode::CreateOrReplace).await
+    let stored = store(&state, &name, body, Mode::CreateOrReplace).await?;
+    super::provider_access::vault_changed(&state, &name);
+    Ok(stored)
 }
 
 /// Create an entry; a name already taken is a conflict, never overwritten.
@@ -129,7 +131,9 @@ async fn create(
     ApiPath(name): ApiPath<String>,
     SecretJson(body): SecretJson<Body>,
 ) -> Result<(StatusCode, Json<SavedSecret>), ApiError> {
-    store(&state, &name, body, Mode::CreateOnly).await
+    let stored = store(&state, &name, body, Mode::CreateOnly).await?;
+    super::provider_access::vault_changed(&state, &name);
+    Ok(stored)
 }
 
 async fn store(
@@ -178,6 +182,7 @@ async fn edit(
     let entry = task_secrets::update(&state.db, Some(&*state.secret_key), &name, &patch)
         .await
         .map_err(error)?;
+    super::provider_access::vault_changed(&state, &name);
     Ok(Json(VaultEntry::from(&entry)))
 }
 
@@ -199,6 +204,7 @@ async fn remove(
     ApiPath(name): ApiPath<String>,
 ) -> Result<StatusCode, ApiError> {
     if task_secrets::delete(&state.db, &name).await? {
+        super::provider_access::vault_changed(&state, &name);
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(ApiError::not_found())

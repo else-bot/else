@@ -425,6 +425,19 @@ impl Host {
         Ok(dirs)
     }
 
+    /// Create (if missing) a server-wide private directory a provider
+    /// uses behind a CLIProxyAPI gateway, mode 0700.
+    pub fn gateway_dir(&self, provider: &str) -> Result<PathBuf, HostError> {
+        let dir = self.data_dir.join("provider-access").join(provider);
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)
+            .and_then(|()| fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)))
+            .map_err(|e| HostError::Io(dir.display().to_string(), e))?;
+        Ok(dir)
+    }
+
     /// Removes the marker files of a swept turn, or of every turn: no
     /// process of theirs is left to hold them.
     fn forget_markers(&self, turn_id: Option<Uuid>) {

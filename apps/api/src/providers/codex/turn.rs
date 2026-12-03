@@ -104,7 +104,7 @@ pub(super) fn turn_input(segments: &[prompt::Segment<'_>], project: &std::path::
 
 impl Codex {
     /// Verify the MCP servers and return the account's non-secret identity.
-    async fn preflight(&self, server: &AppServer) -> Result<String, TurnOutcome> {
+    async fn preflight(&self, ready: &Ready, server: &AppServer) -> Result<String, TurnOutcome> {
         let checked = match self.list_servers(server).await? {
             Err(Refusal::Unavailable(reason)) => {
                 tracing::info!(%reason, "else.bot's MCP server has no tools; listing once more");
@@ -124,6 +124,10 @@ impl Codex {
             Err(Refusal::Policy(reason)) => {
                 return Err(TurnOutcome::failed(FailureCode::PolicyViolation, reason));
             }
+        }
+        // A gateway has no ChatGPT account to read.
+        if let Some(gateway) = ready.login.gateway() {
+            return Ok(gateway.account());
         }
         // Codex looks up workspace routing on chatgpt.com here, under its own
         // 15-second timeout, and caches only a successful lookup.
@@ -236,7 +240,7 @@ impl Codex {
         server.initialize().await.map_err(|err| {
             TurnOutcome::failed(FailureCode::ProviderUnavailable, err.to_string())
         })?;
-        let account = self.preflight(server).await?;
+        let account = self.preflight(ready, server).await?;
         if !input.delegation.host_tools() {
             Self::check_catalog(server, &profile.model)
                 .await

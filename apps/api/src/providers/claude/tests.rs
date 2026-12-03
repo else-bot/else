@@ -19,6 +19,7 @@ impl Claude {
                     explicit: false,
                 },
                 account: account.into(),
+                route: Route::Direct,
             },
         };
         Self::new(ClaudeCode, Ok(ready)).with_tools("http://127.0.0.1:1/tools/v1/mcp".into())
@@ -1272,7 +1273,7 @@ fn gated_probe(
     entered: &std::sync::Arc<tokio::sync::Notify>,
 ) -> turn::Probe<Login> {
     let (probes, gate, entered) = (probes.clone(), gate.clone(), entered.clone());
-    Box::new(move || {
+    Box::new(move |_| {
         let (probes, gate, entered) = (probes.clone(), gate.clone(), entered.clone());
         Box::pin(async move {
             let n = probes.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
@@ -1428,4 +1429,106 @@ out({{"type": "result", "subtype": "success", "is_error": True, "result": failur
     })
     .await
     .expect("the failed turn rechecked the login");
+}
+
+fn proxied_login(dir: &std::path::Path) -> Login {
+    Login {
+        config: claude_home::HostConfig {
+            dir: dir.join("gateway-config"),
+            explicit: true,
+        },
+        account: "proxy:http://127.0.0.1:8317".into(),
+        route: Route::Proxy(std::sync::Arc::new(crate::providers::access::Gateway {
+            base: crate::providers::access::BaseUrl::parse("http://127.0.0.1:8317/v1").unwrap(),
+            key: "proxy-key".to_owned().into(),
+        })),
+    }
+}
+
+#[test]
+fn a_gateway_launch_adds_only_its_url_and_key_and_keeps_every_restriction() {
+    let root = tempfile::tempdir().unwrap();
+    let host = Host::new(&root.path().join("data"), &root.path().join("bots"));
+    let dirs = host.bot_dirs(Uuid::new_v4(), ID).unwrap();
+    let login = proxied_login(root.path());
+    let profile = Profile {
+        model: "claude-haiku-5-5".into(),
+        reasoning_effort: "low".into(),
+        service_tier: "default".into(),
+    };
+    let tools = ToolSet::HostAndElsebot;
+    let mut args = args(&profile, false, "s-1", "system", tools);
+    let direct = args.clone();
+    let env = configure(
+        &login,
+        &dirs,
+        &mut args,
+        Some("http://127.0.0.1:1/tools/v1/mcp"),
+        tools,
+    )
+    .unwrap();
+    let mut direct_args = direct;
+    configure(
+        &Login {
+            config: claude_home::HostConfig {
+                dir: root.path().join("host-config"),
+                explicit: true,
+            },
+            account: String::new(),
+            route: Route::Direct,
+        },
+        &dirs,
+        &mut direct_args,
+        Some("http://127.0.0.1:1/tools/v1/mcp"),
+        tools,
+    )
+    .unwrap();
+    assert_eq!(args, direct_args, "the same flags, settings, and MCP file");
+    for flag in ["--strict-mcp-config", "--disable-slash-commands"] {
+        assert!(args.iter().any(|a| a == flag), "{flag}");
+    }
+    let sources = args.iter().position(|a| a == "--setting-sources").unwrap();
+    assert_eq!(args[sources + 1], "");
+    assert!(
+        !args
+            .iter()
+            .any(|a| a.to_string_lossy().contains("proxy-key"))
+    );
+    let value = |name: &str| env.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str());
+    assert_eq!(value("ANTHROPIC_BASE_URL"), Some("http://127.0.0.1:8317"));
+    assert_eq!(value("ANTHROPIC_AUTH_TOKEN"), Some("proxy-key"));
+    assert_eq!(
+        value("CLAUDE_CONFIG_DIR").map(std::path::PathBuf::from),
+        Some(root.path().join("gateway-config")),
+        "a configuration directory without the host login"
+    );
+    assert_eq!(value("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"), Some("1"));
+}
+
+#[test]
+fn a_gateway_refusing_the_key_ends_the_turn_at_the_first_retry() {
+    let retry = |status: i64| {
+        json!({ "type": "system", "subtype": "api_retry", "attempt": 1, "max_retries": 10,
+                "error_status": status, "error": "authentication_failed" })
+    };
+    let mut proxied = tracker().through(Some("http://127.0.0.1:8317".into()));
+    let refused = proxied.on(&retry(401)).unwrap_err();
+    assert_eq!(refused.code, FailureCode::ProviderFailed);
+    assert_eq!(
+        refused.message,
+        "The CLIProxyAPI gateway at http://127.0.0.1:8317 refused the credential (HTTP 401). \
+         Check it in Settings → Providers."
+    );
+    assert!(
+        tracker()
+            .through(Some("http://127.0.0.1:8317".into()))
+            .on(&retry(529))
+            .unwrap()
+            .is_empty(),
+        "an overloaded gateway is retried"
+    );
+    assert!(
+        tracker().on(&retry(401)).unwrap().is_empty(),
+        "a direct login keeps the CLI's own retries"
+    );
 }
