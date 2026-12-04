@@ -343,6 +343,10 @@ impl View {
         let memory_percent = computer
             .memory_used_bytes
             .and_then(|used| ratio(used, computer.memory_limit_bytes));
+        let disk_percent = computer
+            .disk_used_bytes
+            .zip(computer.disk_size_bytes)
+            .and_then(|(used, size)| ratio(used, size));
         let disk = computer
             .disk_used_bytes
             .map(|used| match computer.disk_size_bytes {
@@ -361,11 +365,8 @@ impl View {
                 .child(meter(
                     "Disk",
                     disk,
-                    computer
-                        .disk_used_bytes
-                        .zip(computer.disk_size_bytes)
-                        .and_then(|(used, size)| ratio(used, size)),
-                    false,
+                    disk_percent,
+                    disk_percent.is_some_and(|percent| percent > 90.),
                     cx,
                 ))
                 .child(

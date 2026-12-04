@@ -105,6 +105,12 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build workspace tests
         run: cargo nextest run --workspace --locked --no-run
+      # The full-disk upgrade test mounts tmpfs in an unprivileged user namespace.
+      - name: Allow unprivileged user namespaces
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
       # Nextest runs tests from every binary in parallel; cargo test runs binaries one by one.
       - name: Run workspace tests
         run: cargo nextest run --workspace --locked --no-fail-fast
