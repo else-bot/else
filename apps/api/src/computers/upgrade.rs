@@ -882,28 +882,33 @@ mod tests {
         );
     }
 
-    /// INSPECT on a computer whose disk is full: every writable place it
-    /// could reach is a full tmpfs in a user and mount namespace, and the
-    /// guest's `id`, `apt-mark` and `jq` are shell functions defined ahead
-    /// of the script.
+    /// INSPECT with `/tmp`, `/var/tmp`, `/home` and `/dev/shm` on full
+    /// tmpfs mounts in a user and mount namespace. The guest's `id`,
+    /// `apt-mark` and `jq` are shell functions defined ahead of the script.
     #[test]
     fn inspect_reports_packages_on_a_full_disk() {
         let probe = std::process::Command::new("unshare")
             .args(["-rm", "mount", "-t", "tmpfs", "tmpfs", "/tmp"])
             .output();
         if !probe.is_ok_and(|out| out.status.success()) {
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "CI must allow unprivileged user and mount namespaces"
+            );
             eprintln!("SKIPPED: needs unprivileged user and mount namespaces");
             return;
         }
         let stubs = "id() { echo 1000; }\n\
              apt-mark() { printf 'zsh\\njq\\nripgrep\\njq\\n'; }\n\
              jq() { [ \"$1\" = -e ] || printf 'jq\\nzsh\\n'; }\n";
-        let fill = r#"for d in /tmp /var/tmp /home /dev/shm; do
+        let fill = r#"set -e
+for d in /tmp /var/tmp /home /dev/shm; do
     mount -t tmpfs -o size=64k tmpfs "$d"
 done
 mkdir /home/elsebot
 for d in /tmp /var/tmp /home/elsebot /dev/shm; do
-    cat /dev/zero > "$d/fill" 2>/dev/null || true
+    head -c 1048576 /dev/zero > "$d/fill" 2>/dev/null || true
+    [ "$(df -Pk "$d" | awk 'NR == 2 {print $4}')" = 0 ] || { echo "$d is not full" >&2; exit 90; }
 done
 exec /bin/bash -c "$2$1""#;
         let out = std::process::Command::new("unshare")
