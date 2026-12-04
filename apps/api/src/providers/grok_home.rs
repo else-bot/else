@@ -23,6 +23,29 @@ pub const HOST_TOOLS: &[(&str, &str)] = &[
 /// The turn's packet, given as Grok's prompt file.
 pub const PROMPT_FILE: &str = "prompt.txt";
 pub const MCP_TOOLS: &[&str] = &["search_tool", "use_tool"];
+/// The first Grok CLI that reads `supports_tool_schema_root_union`, which
+/// [`prepare`] sets so use_tool names its target in every call. Older ones
+/// ignore it and offer use_tool's `{"file": path}` form.
+pub const MIN_VERSION: &str = "1.0.88";
+
+/// The release `grok --version` reports: `1.0.88` for
+/// `grok 1.0.88 (2fe3608f7398) [stable]`.
+pub fn release(version: &str) -> &str {
+    let mut words = version.split_whitespace();
+    match (words.next(), words.next()) {
+        (Some("grok"), Some(release)) => release,
+        _ => version.trim(),
+    }
+}
+
+/// Whether `release` is at least [`MIN_VERSION`].
+pub fn supported(release: &str) -> bool {
+    let numbers = |release: &str| {
+        let parts: Result<Vec<u32>, _> = release.split('.').map(str::parse).collect();
+        parts.ok().filter(|parts| parts.len() == 3)
+    };
+    numbers(release).is_some_and(|parts| Some(parts) >= numbers(MIN_VERSION))
+}
 
 /// What a launch's Grok signs in with: the host's Grok home, which holds
 /// its login, or a CLIProxyAPI gateway, which leaves no session token or

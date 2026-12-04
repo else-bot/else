@@ -166,7 +166,7 @@ impl Grok {
     }
 }
 
-/// A CLI that runs, and what it signs in with.
+/// A CLI that runs and is new enough, and what it signs in with.
 async fn ready(
     host: Option<Host>,
     program: Result<Option<super::Program>, String>,
@@ -175,6 +175,13 @@ async fn ready(
     let host = host.ok_or("Grok CLI is not configured on this host.")?;
     let program = program?.ok_or("Grok CLI (`grok`) was not found on PATH.")?;
     let version = turn::version(&host, &program, &[], GrokCli::PRODUCT).await?;
+    let release = grok_home::release(&version);
+    if !grok_home::supported(release) {
+        return Err(format!(
+            "Grok CLI {release} is older than {}. Run `grok update` on this server.",
+            grok_home::MIN_VERSION
+        ));
+    }
     let login = login.ok_or("Grok CLI's home directory is unknown on the host.")?;
     Ok(Ready {
         host,
