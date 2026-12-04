@@ -878,6 +878,78 @@ mod tests {
         );
     }
 
+    /// INSPECT on a computer whose disk is full: every writable place it
+    /// could reach is a full tmpfs in a user and mount namespace, and the
+    /// guest's `id`, `apt-mark` and `jq` are shell functions defined ahead
+    /// of the script.
+    #[test]
+    fn inspect_reports_packages_on_a_full_disk() {
+        let probe = std::process::Command::new("unshare")
+            .args(["-rm", "mount", "-t", "tmpfs", "tmpfs", "/tmp"])
+            .output();
+        if !probe.is_ok_and(|out| out.status.success()) {
+            eprintln!("SKIPPED: needs unprivileged user and mount namespaces");
+            return;
+        }
+        let stubs = "id() { echo 1000; }\n\
+             apt-mark() { printf 'zsh\\njq\\nripgrep\\njq\\n'; }\n\
+             jq() { [ \"$1\" = -e ] || printf 'jq\\nzsh\\n'; }\n";
+        let fill = r#"for d in /tmp /var/tmp /home /dev/shm; do
+    mount -t tmpfs -o size=64k tmpfs "$d"
+done
+mkdir /home/elsebot
+for d in /tmp /var/tmp /home/elsebot /dev/shm; do
+    cat /dev/zero > "$d/fill" 2>/dev/null || true
+done
+exec /bin/bash -c "$2$1""#;
+        let out = std::process::Command::new("unshare")
+            .args(["-rm", "/bin/sh", "-c", fill, "sh", INSPECT, stubs])
+            .output()
+            .unwrap();
+        assert_eq!(
+            (
+                out.status.code(),
+                String::from_utf8_lossy(&out.stdout).as_ref(),
+                String::from_utf8_lossy(&out.stderr).as_ref(),
+            ),
+            (Some(0), "1000\nripgrep\n", "")
+        );
+    }
+
+    /// When the bot's files do not fit the new computer's disk, the refusal
+    /// says how much to free. `df` reports 100 MiB free; the archive is
+    /// 1 GiB, and unpacking keeps 64 MiB spare.
+    #[test]
+    fn unpack_says_how_much_disk_to_free() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = dir.path().join("env");
+        std::fs::write(
+            &env,
+            "id() { echo none; }\n\
+             df() { echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; \
+             echo 'overlay 4054720 3952320 102400 98% /'; }\n",
+        )
+        .unwrap();
+        let out = std::process::Command::new("/bin/bash")
+            .args(["-c", UNPACK, "bash", &"0".repeat(64), "1073741824", "none"])
+            .env("BASH_ENV", &env)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(
+            (
+                out.status.code(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+            (
+                Some(5),
+                "the new computer's disk is too small for the bot's files: free at least 988 MiB \
+                 in /home/elsebot, /usr/local, or /opt on the old computer, then upgrade again \
+                 (1114112 KiB needed, 102400 KiB free)"
+            )
+        );
+    }
+
     /// A step that fails without printing anything, here `df` replaced by a
     /// shell function through `BASH_ENV`, still leaves a reason. It fails
     /// before either tar runs, so nothing is extracted.
