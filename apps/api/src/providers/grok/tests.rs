@@ -561,6 +561,43 @@ fn use_tool_offers_only_the_inline_form_that_names_its_target() {
     );
 }
 
+#[tokio::test]
+async fn a_grok_that_ignores_the_inline_only_use_tool_setting_is_refused() {
+    let root = tempfile::tempdir().unwrap();
+    let login = root.path().join("login");
+    std::fs::create_dir(&login).unwrap();
+    std::fs::write(login.join("auth.json"), r#"{"https://auth.x.ai::id": {}}"#).unwrap();
+    let host = Host::new(&root.path().join("data"), &root.path().join("bots"));
+    let availability = |version: &str| {
+        let grok = root.path().join(format!("grok-{version}"));
+        std::fs::write(
+            &grok,
+            format!("#!/bin/sh\necho 'grok {version} (50ca579fa996) [stable]'\n"),
+        )
+        .unwrap();
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(&grok, mode).unwrap();
+        let (host, login) = (host.clone(), login.clone());
+        async move {
+            Grok::detect(Some(host), Some(grok), Some(login))
+                .await
+                .availability()
+        }
+    };
+    assert_eq!(
+        availability("1.0.77").await,
+        Availability::Unavailable(
+            "Grok CLI 1.0.77 is older than 1.0.88. Run `grok update` on this server.".into()
+        )
+    );
+    assert_eq!(availability("1.0.88").await, Availability::Available);
+    assert_eq!(availability("1.0.100").await, Availability::Available);
+    assert_eq!(
+        availability("1.0.100-alpha.2").await,
+        Availability::Available
+    );
+}
+
 #[test]
 fn provider_homes_link_login_and_keep_grants_out_of_config() {
     use std::os::unix::fs::PermissionsExt;

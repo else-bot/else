@@ -49,6 +49,8 @@ Bots run on a provider CLI installed on the server. Install at least one and sig
 
 The installer checks for these CLIs but does not install them. Provider CLIs run as your user and can read your host files. Bot computers are isolated VMs.
 
+Bots on Grok need Grok Build 1.0.88 or newer. Run `grok update` to upgrade an older copy.
+
 ### Cursor
 
 Install the Cursor CLI with `curl https://cursor.com/install -fsS | bash`, then run `cursor-agent login`. else.bot needs version 2026.08.11 or newer, and finds it in `~/.local/bin`, where its installer puts it, or on `PATH`. Set `ELSE_CURSOR_BIN` to use another copy.
