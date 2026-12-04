@@ -49,7 +49,7 @@ Bots run on a provider CLI installed on the server. Install at least one and sig
 
 The installer checks for these CLIs but does not install them. Provider CLIs run as your user and can read your host files. Bot computers are isolated VMs.
 
-else.bot needs Grok Build 1.0.88 or newer. Run `grok update` to upgrade an older copy.
+Bots on Grok need Grok Build 1.0.88 or newer. Run `grok update` to upgrade an older copy.
 
 ### Cursor
 

@@ -592,6 +592,10 @@ async fn a_grok_that_ignores_the_inline_only_use_tool_setting_is_refused() {
     );
     assert_eq!(availability("1.0.88").await, Availability::Available);
     assert_eq!(availability("1.0.100").await, Availability::Available);
+    assert_eq!(
+        availability("1.0.100-alpha.2").await,
+        Availability::Available
+    );
 }
 
 #[test]
