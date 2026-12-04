@@ -1,5 +1,6 @@
 pub mod args;
 pub mod bots;
+pub mod host_command;
 pub mod memory_tree;
 pub mod messages;
 pub mod outgoing;

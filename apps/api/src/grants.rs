@@ -12,6 +12,8 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use crate::actor::Actor;
+use crate::app::host_command::{Danger, approves};
+use crate::db::owner_questions::Approver;
 
 pub mod policy;
 
@@ -111,7 +113,15 @@ pub struct Grants {
 struct State {
     by_digest: HashMap<[u8; 32], Grant>,
     parked: std::collections::HashSet<Uuid>,
+    /// Host actions approved through `ask_permission` in each running
+    /// turn, not yet spent by the host shell hook.
+    approved_host: HashMap<Uuid, Vec<(String, Approver)>>,
+    /// Cards whose approved host command the hook let run, per turn.
+    spent_cards: HashMap<Uuid, std::collections::HashSet<Uuid>>,
 }
+
+/// Approved host actions kept per turn; the oldest is dropped past this.
+const MAX_APPROVED_HOST: usize = 32;
 
 fn digest(token: &str) -> [u8; 32] {
     Sha256::digest(token.as_bytes()).into()
@@ -210,18 +220,79 @@ impl Grants {
             .await
     }
 
+    /// Record that `by` approved this host action in `turn_id`.
+    pub async fn approve_host(&self, turn_id: Uuid, action: &str, by: Approver) {
+        let action = action.to_owned();
+        self.state
+            .call(move |state| {
+                let approved = state.approved_host.entry(turn_id).or_default();
+                if approved.len() == MAX_APPROVED_HOST {
+                    approved.remove(0);
+                }
+                approved.push((action, by));
+            })
+            .await;
+    }
+
+    /// Spend an approval recorded for exactly `command` in `turn_id`, unless
+    /// its attempt is parked. A disk change is never covered by the owner's
+    /// quoted words alone.
+    pub async fn take_host_approval(&self, turn_id: Uuid, command: &str, danger: Danger) -> bool {
+        let command = command.to_owned();
+        self.state
+            .call(move |state| {
+                if state.parked.contains(&turn_id) {
+                    return false;
+                }
+                let Some(approved) = state.approved_host.get_mut(&turn_id) else {
+                    return false;
+                };
+                let found = approved.iter().position(|(action, by)| {
+                    approves(action, &command)
+                        && !(danger == Danger::Disk && *by == Approver::OwnerMessage)
+                });
+                found.map(|i| approved.remove(i)).is_some()
+            })
+            .await
+    }
+
+    /// Spend the first of these approving cards not yet spent in `turn_id`,
+    /// unless its attempt is parked.
+    pub async fn spend_card(&self, turn_id: Uuid, cards: Vec<Uuid>) -> bool {
+        self.state
+            .call(move |state| {
+                if state.parked.contains(&turn_id) {
+                    return false;
+                }
+                let spent = state.spent_cards.entry(turn_id).or_default();
+                cards.into_iter().any(|card| spent.insert(card))
+            })
+            .await
+    }
+
     pub async fn revoke_turn(&self, turn_id: Uuid) {
         self.state
             .call(move |state| {
                 state.by_digest.retain(|_, grant| grant.turn_id != turn_id);
                 state.parked.remove(&turn_id);
+                state.approved_host.remove(&turn_id);
+                state.spent_cards.remove(&turn_id);
             })
             .await;
     }
 
     pub async fn revoke_bot(&self, bot_id: Uuid) {
         self.state
-            .call(move |state| state.by_digest.retain(|_, grant| grant.bot_id != bot_id))
+            .call(move |state| {
+                state.by_digest.retain(|_, grant| grant.bot_id != bot_id);
+                let live: std::collections::HashSet<Uuid> = state
+                    .by_digest
+                    .values()
+                    .map(|grant| grant.turn_id)
+                    .collect();
+                state.approved_host.retain(|turn, _| live.contains(turn));
+                state.spent_cards.retain(|turn, _| live.contains(turn));
+            })
             .await;
     }
 }
@@ -251,5 +322,52 @@ mod tests {
 
         let token = grants.issue(bot, conv, turn, vec![], Duration::ZERO).await;
         assert!(grants.resolve(&token).await.is_none(), "expired");
+    }
+
+    #[tokio::test]
+    async fn an_approved_host_command_runs_once_and_quotes_never_cover_a_disk() {
+        let grants = Grants::default();
+        let (turn, other) = (Uuid::new_v4(), Uuid::new_v4());
+        let format = "ssh pc sudo mkfs.vfat /dev/sdb1";
+        let saved = Approver::Saved(crate::app::questions::Standing::Bot);
+        grants
+            .approve_host(turn, &format!("```\n{format}\n```"), saved)
+            .await;
+        assert!(!grants.take_host_approval(other, format, Danger::Disk).await);
+        assert!(grants.take_host_approval(turn, format, Danger::Disk).await);
+        assert!(
+            !grants.take_host_approval(turn, format, Danger::Disk).await,
+            "spent"
+        );
+
+        grants
+            .approve_host(turn, format, Approver::OwnerMessage)
+            .await;
+        assert!(!grants.take_host_approval(turn, format, Danger::Disk).await);
+        let card = Uuid::new_v4();
+        assert!(grants.spend_card(turn, vec![card]).await);
+        assert!(
+            !grants.spend_card(turn, vec![card]).await,
+            "a card runs once"
+        );
+        grants.park(turn).await;
+        grants.approve_host(turn, format, saved).await;
+        assert!(
+            !grants.take_host_approval(turn, format, Danger::Disk).await,
+            "parked"
+        );
+        assert!(
+            !grants.spend_card(turn, vec![Uuid::new_v4()]).await,
+            "parked"
+        );
+        grants
+            .approve_host(turn, "rm -rf ~/old", Approver::OwnerMessage)
+            .await;
+        grants.revoke_turn(turn).await;
+        assert!(
+            !grants
+                .take_host_approval(turn, "rm -rf ~/old", Danger::Delete)
+                .await
+        );
     }
 }

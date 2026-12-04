@@ -3,7 +3,7 @@ use uuid::Uuid;
 
 use super::AppState;
 use crate::app::questions::{Spec, Standing};
-use crate::db::owner_questions::{self, Gate, RequestError};
+use crate::db::owner_questions::{self, Approver, Gate, RequestError};
 use crate::grants::Grant;
 use crate::http::tool_result::{Done, Refusal, ToolResult};
 
@@ -471,30 +471,81 @@ pub(super) async fn ask_owner(state: &AppState, grant: &Grant, args: &Value) -> 
 }
 
 pub(super) async fn ask_permission(state: &AppState, grant: &Grant, args: &Value) -> ToolResult {
-    use crate::app::questions::permission_authorization;
+    use crate::app::host_command::names_disk_change;
+    use crate::app::questions::{Action, permission_authorization};
     let (spec, authorization) =
         match Spec::permission(args).and_then(|spec| Ok((spec, permission_authorization(args)?))) {
             Ok(parsed) => parsed,
             Err(message) => return Err(Refusal::text(format!("INVALID_REQUEST: {message}"))),
         };
+    let Some(Action::Host { host: action, .. }) = spec.approval().map(|a| &a.action) else {
+        return Err(Refusal::text("INVALID_REQUEST: action is required"));
+    };
+    // The owner's words can ask for a task without seeing which disk it
+    // erases, so a disk change always needs a card or a saved permission
+    // for destructive actions.
+    let disk = names_disk_change(action);
+    if disk && spec.kind() != crate::app::questions::Kind::Destructive {
+        return Err(Refusal::text(
+            "INVALID_REQUEST: changing a disk is destructive; ask with kind destructive.",
+        ));
+    }
+    let authorization = authorization.filter(|_| !disk);
     let card = Card::approval(
         "Tell the owner briefly what this will do and why, then end this attempt now. Do not \
          act, wait, poll, or call more tools. The decision arrives in a continuation: approved \
          means exactly this action, once; otherwise do not do it.",
     )
     .quoting(authorization);
-    let declined = Declined::Status("The owner denied this action. Do not do it or an equivalent.");
-    let standing = ask(state, grant, &spec, card, declined).await?;
-    Ok(Done::json(json!({ "status": "approved", "standing": standing.is_some(),
-                "scope": standing, "next": match standing {
-                    Some(Standing::Routine) => "Standing permission for destructive actions in \
-                        this routine's runs applies. Do exactly this host action now, then \
-                        report what you did.",
-                    Some(Standing::Task) => "Saved permission for this task category, target and effect applies. \
-                        Do exactly this host action now, then report what you did. Keep future \
-                        actions within the saved scope and declare their effect honestly.",
-                    _ => "Do exactly this host action now, once, then report what you did.",
-                } })).logged(format!("approved host action: {:?}", spec.context)))
+    let by = match consult(state, grant, &spec, card).await? {
+        Answer::Approved(by) => by,
+        Answer::Declined(question) => {
+            return Err(
+                Refusal::declined(json!({ "status": "denied", "question_id": question,
+                "next": "The owner denied this action. Do not do it or an equivalent." }))
+                .logged(format!("denied {question} by the owner")),
+            );
+        }
+    };
+    // A card is spent from the database by the hook, once.
+    if !matches!(by, Approver::Card { .. }) {
+        state.grants.approve_host(grant.turn_id, action, by).await;
+    }
+    let standing = by.standing();
+    let (approved_by, said) = match by {
+        Approver::Card { .. } => ("card", None),
+        Approver::Saved(Standing::Routine) => (
+            "routine_permission",
+            Some("this routine's saved permission"),
+        ),
+        Approver::Saved(_) => ("saved_permission", Some("a saved permission")),
+        Approver::OwnerMessage => (
+            "owner_message",
+            Some("the words of their message you quoted"),
+        ),
+    };
+    let act = match standing {
+        Some(Standing::Routine) => "Standing permission for destructive actions in this \
+            routine's runs applies. Do exactly this host action now, then report what you did."
+            .to_owned(),
+        Some(Standing::Task) => "Saved permission for this task category, target and effect \
+            applies. Do exactly this host action now, then report what you did. Keep future \
+            actions within the saved scope and declare their effect honestly."
+            .to_owned(),
+        _ => "Do exactly this host action now, once, then report what you did.".to_owned(),
+    };
+    let next = match said {
+        Some(said) => format!("{act} No card was shown: tell the owner it was approved by {said}."),
+        None => act,
+    };
+    Ok(
+        Done::json(json!({ "status": "approved", "approved_by": approved_by,
+                "standing": standing.is_some(), "scope": standing, "next": next }))
+        .logged(format!(
+            "approved host action by {approved_by}: {:?}",
+            spec.context
+        )),
+    )
 }
 
 /// What a gated tool tells the bot while the owner decides, and how it
@@ -539,7 +590,7 @@ pub(crate) enum Declined<'a> {
 
 /// The owner's answer to a card [`consult`] did not refuse.
 pub(crate) enum Answer {
-    Approved(Option<Standing>),
+    Approved(Approver),
     /// The owner declined the card with this question ID.
     Declined(Uuid),
 }
@@ -595,7 +646,7 @@ pub(crate) async fn ask(
     declined: Declined<'_>,
 ) -> Result<Option<Standing>, Refusal> {
     let question = match consult(state, grant, spec, card).await? {
-        Answer::Approved(standing) => return Ok(standing),
+        Answer::Approved(by) => return Ok(by.standing()),
         Answer::Declined(question) => question,
     };
     let log = format!("denied {question} by the owner");
@@ -623,7 +674,7 @@ pub(crate) async fn consult(
 ) -> Result<Answer, Refusal> {
     let gate = owner_questions::gate(&state.db, grant.turn_id, spec, card.authorization).await;
     let question = match (gate, card.refused) {
-        (Ok(Gate::Run { standing }), _) => return Ok(Answer::Approved(standing)),
+        (Ok(Gate::Run { by }), _) => return Ok(Answer::Approved(by)),
         (Ok(Gate::Denied(question)), _) => return Ok(Answer::Declined(question.id)),
         (Ok(Gate::Pending(question)), _) => question,
         (Err(_), Refused::Always(refusal))

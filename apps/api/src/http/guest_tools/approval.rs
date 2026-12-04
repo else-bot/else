@@ -78,6 +78,17 @@ fn declared_effect(
             return Err("effect is local, destructive, or external. Nothing was done.".into());
         }
     };
+    if effect != Effect::Destructive
+        && args["command"]
+            .as_str()
+            .is_some_and(crate::app::host_command::names_disk_change)
+    {
+        return Err(
+            "EFFECT_DESTRUCTIVE: this command formats, partitions or wipes a disk. \
+             Declare effect destructive with the exact command in context. Nothing was done."
+                .into(),
+        );
+    }
     checked_purpose(tool, args)?;
     match args.get("context") {
         None | Some(Value::Null) => {}
@@ -438,6 +449,24 @@ mod tests {
                 .is_some();
             assert_eq!(effect.declared(), declared, "{}", tool.name);
         }
+    }
+
+    #[test]
+    fn a_disk_change_cannot_be_declared_local() {
+        let run = |effect: &str| {
+            declared_effect(
+                "computer_run",
+                &json!({ "command": "ssh pc sudo mkfs.vfat /dev/sdb1", "effect": effect,
+                         "purpose": "Format the stick" }),
+            )
+        };
+        assert!(run("local").unwrap_err().starts_with("EFFECT_DESTRUCTIVE"));
+        assert!(
+            run("external")
+                .unwrap_err()
+                .starts_with("EFFECT_DESTRUCTIVE")
+        );
+        assert_eq!(run("destructive"), Ok(Some(Effect::Destructive)));
     }
 
     #[test]

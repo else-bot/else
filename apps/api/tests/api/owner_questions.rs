@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 mod approvals;
 mod delegated;
+mod host_hook;
 mod questions;
 mod settling;
 
