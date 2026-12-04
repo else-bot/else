@@ -418,13 +418,34 @@ pub(crate) async fn grant_reach(
 /// What a gated computer tool call may do now.
 #[derive(Debug)]
 pub enum Gate {
-    /// Run it: the owner approved exactly this call (consumed here), or a
-    /// standing grant of this scope applies.
-    Run { standing: Option<Standing> },
+    /// Run it, approved as `by` says.
+    Run { by: Approver },
     /// The owner has not answered yet; the attempt must end.
     Pending(QuestionInfo),
     /// The owner declined this call in this request.
     Denied(QuestionInfo),
+}
+
+/// What approved a gated call to run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Approver {
+    /// The owner approved exactly this call on a card, consumed here; with
+    /// `saved` when they also saved a permission that covers it.
+    Card { saved: Option<Standing> },
+    /// A saved permission of this scope covers it; no card was shown.
+    Saved(Standing),
+    /// The owner's message of this request quotes it; no card was shown.
+    OwnerMessage,
+}
+
+impl Approver {
+    pub fn standing(self) -> Option<Standing> {
+        match self {
+            Self::Card { saved } => saved,
+            Self::Saved(standing) => Some(standing),
+            Self::OwnerMessage => None,
+        }
+    }
 }
 
 /// Whether the owner's chat message of `turn_id`, or one the provider took
@@ -533,15 +554,22 @@ async fn decide(
             }
             _ => None,
         };
-        if standing.is_some() {
+        if let Some(standing) = standing {
             // The card approved with a broad grant still shows that its call ran.
             if let Some(found) = find_same(&mut tx, turn_id, spec).await?
                 && found.approved()
                 && consume(&mut tx, &found, caller.attempt).await?
             {
                 tx.commit().await?;
+                return Ok(Gate::Run {
+                    by: Approver::Card {
+                        saved: Some(standing),
+                    },
+                });
             }
-            return Ok(Gate::Run { standing });
+            return Ok(Gate::Run {
+                by: Approver::Saved(standing),
+            });
         }
     }
     if let Some(found) = find_same(&mut tx, turn_id, spec).await? {
@@ -550,15 +578,19 @@ async fn decide(
             Status::Answered if found.approved() => {
                 if consume(&mut tx, &found, caller.attempt).await? {
                     tx.commit().await?;
-                    return Ok(Gate::Run { standing: granted });
+                    return Ok(Gate::Run {
+                        by: Approver::Card { saved: granted },
+                    });
                 }
             }
             Status::Answered => return Ok(Gate::Denied(found)),
             Status::Skipped | Status::Cancelled => {}
         }
     }
-    if granted.is_some() {
-        return Ok(Gate::Run { standing: granted });
+    if let Some(standing) = granted {
+        return Ok(Gate::Run {
+            by: Approver::Saved(standing),
+        });
     }
     let host = matches!(
         spec.approval().map(|a| &a.action),
@@ -572,7 +604,9 @@ async fn decide(
         if turns::attempt_parked(&mut tx, turn_id, caller.attempt).await? {
             return Err(RequestError::AttemptParked);
         }
-        return Ok(Gate::Run { standing: None });
+        return Ok(Gate::Run {
+            by: Approver::OwnerMessage,
+        });
     }
     let offer = match (scope, &target) {
         _ if !standing_allowed => None,
@@ -598,6 +632,40 @@ async fn decide(
     events::turn_changed(&mut tx, caller.bot_id, turn_id).await?;
     tx.commit().await?;
     Ok(Gate::Pending(question))
+}
+
+/// The cards on which the owner approved exactly `command` that were
+/// delivered to the running attempt of `turn_id`, oldest first.
+pub async fn host_cards_approving(
+    pool: &SqlitePool,
+    turn_id: Uuid,
+    command: &str,
+) -> Result<Vec<Uuid>, sqlx::Error> {
+    let mut conn = pool.acquire().await?;
+    let Some(caller) = turns::asking_caller(&mut conn, turn_id).await? else {
+        return Ok(Vec::new());
+    };
+    let cards: Vec<(Uuid, Json<Action>)> = sqlx::query_as(
+        "SELECT id, action FROM owner_questions
+         WHERE turn_id = ?1 AND consumed_attempt = ?2
+           AND json_type(action, '$.host') = 'text'
+           AND answer IN ('approve', 'approve_forever', 'approve_routine', 'approve_tool',
+                          'approve_task')
+         ORDER BY created_at, id",
+    )
+    .bind(turn_id)
+    .bind(caller.attempt)
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(cards
+        .into_iter()
+        .filter_map(|(id, Json(action))| match action {
+            Action::Host { host, .. } if crate::app::host_command::approves(&host, command) => {
+                Some(id)
+            }
+            _ => None,
+        })
+        .collect())
 }
 
 /// Every question of these turns, oldest first per turn.

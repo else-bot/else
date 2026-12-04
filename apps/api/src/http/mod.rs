@@ -12,6 +12,7 @@ mod delegation_tools;
 mod desktop_stream;
 pub mod error;
 pub mod guest_tools;
+pub mod host_hook;
 mod mail_attachments;
 pub mod maintenance;
 pub mod mcp;
@@ -195,6 +196,10 @@ pub fn router(config: &Config, state: Arc<AppState>) -> Router {
     Router::new()
         .route("/healthz", get(liveness))
         .route("/readyz", get(readiness))
+        .route(
+            "/hooks/v1/pre-tool-use",
+            axum::routing::post(host_hook::pre_tool_use),
+        )
         .nest("/v1", v1)
         .nest(
             "/tools/v1",

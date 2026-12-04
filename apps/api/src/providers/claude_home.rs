@@ -21,6 +21,20 @@ use super::cli::files::{GRANT_ENV, replace_private};
 use super::host::BotDirs;
 
 pub const SETTINGS_FILE: &str = "else-settings.json";
+/// The first Claude Code whose HTTP hooks take `onFailure: "block"`, so the
+/// host shell hook refuses a command when the API cannot answer.
+pub const MIN_VERSION: &str = "2.1.295";
+
+/// Whether `claude --version` (`2.1.336 (Claude Code)`) reports at least
+/// [`MIN_VERSION`].
+pub fn supported(version: &str) -> bool {
+    let numbers = |release: &str| {
+        let core = release.split(['-', '+', ' ']).next().unwrap_or_default();
+        let parts: Result<Vec<u32>, _> = core.split('.').map(str::parse).collect();
+        parts.ok().filter(|parts| parts.len() == 3)
+    };
+    numbers(version.trim()).is_some_and(|parts| Some(parts) >= numbers(MIN_VERSION))
+}
 pub const MCP_FILE: &str = "elsebot-mcp.json";
 
 /// The host's Claude Code configuration directory.
@@ -90,16 +104,22 @@ pub fn host_account(config_dir: Option<&str>, home: Option<&str>) -> String {
     )
 }
 
-/// Settings forced for every session: no hooks, no auto-memory, no
-/// co-author trailers, and native agents, web, and skills denied even if the
-/// tool set were widened; the host tools too unless `host_tools`.
-pub fn settings_json(host_tools: bool) -> String {
+/// Settings forced for every session: no auto-memory, no co-author
+/// trailers, and native agents, web, and skills denied even if the tool set
+/// were widened; the host tools too unless `host_tools`. The only hook is
+/// else.bot's own on the host shell, when the turn has the host tools and
+/// else.bot's tools at `tool_url`; see [`crate::http::host_hook`].
+pub fn settings_json(host_tools: bool, tool_url: Option<&str>) -> String {
     let mut deny = DENIED_TOOLS.to_vec();
     if !host_tools {
         deny.extend(HOST_TOOLS);
     }
-    json!({
-        "disableAllHooks": true,
+    let hook = tool_url
+        .filter(|_| host_tools)
+        .and_then(|url| url.strip_suffix("/tools/v1/mcp"))
+        .map(|base| format!("{base}/hooks/v1/pre-tool-use"));
+    let mut settings = json!({
+        "disableAllHooks": hook.is_none(),
         "autoMemoryEnabled": false,
         "includeCoAuthoredBy": false,
         "enableAllProjectMcpServers": false,
@@ -107,8 +127,23 @@ pub fn settings_json(host_tools: bool) -> String {
             "defaultMode": "dontAsk",
             "deny": deny,
         },
-    })
-    .to_string()
+    });
+    if let Some(url) = hook {
+        settings["hooks"] = json!({
+            "PreToolUse": [{
+                "matcher": "Bash",
+                "hooks": [{
+                    "type": "http",
+                    "url": url,
+                    "headers": { "Authorization": format!("Bearer ${{{GRANT_ENV}}}") },
+                    "allowedEnvVars": [GRANT_ENV],
+                    "timeout": 30,
+                    "onFailure": "block",
+                }],
+            }],
+        });
+    }
+    settings.to_string()
 }
 
 /// Claude Code's built-in shell and file tools, offered to a turn so the bot
@@ -167,7 +202,7 @@ pub fn prepare(dirs: &BotDirs, tool_url: Option<&str>, host_tools: bool) -> std:
     replace_private(
         &dirs.provider_home,
         SETTINGS_FILE,
-        settings_json(host_tools).as_bytes(),
+        settings_json(host_tools, tool_url).as_bytes(),
     )?;
     match tool_url {
         Some(url) => replace_private(&dirs.provider_home, MCP_FILE, mcp_json(url).as_bytes())?,
@@ -222,7 +257,7 @@ mod tests {
 
     #[test]
     fn settings_deny_native_agents_and_host_tools_unless_offered() {
-        let value: serde_json::Value = serde_json::from_str(&settings_json(true)).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&settings_json(true, None)).unwrap();
         let deny: Vec<&str> = value["permissions"]["deny"]
             .as_array()
             .unwrap()
@@ -235,7 +270,7 @@ mod tests {
         for tool in HOST_TOOLS {
             assert!(!deny.contains(tool), "{tool}");
         }
-        let value: serde_json::Value = serde_json::from_str(&settings_json(false)).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&settings_json(false, None)).unwrap();
         let deny: Vec<&str> = value["permissions"]["deny"]
             .as_array()
             .unwrap()
@@ -246,6 +281,40 @@ mod tests {
             assert!(deny.contains(&tool), "{tool}");
         }
         assert_eq!(value["disableAllHooks"], true);
+    }
+
+    #[test]
+    fn versions_before_blocking_hooks_are_unsupported() {
+        assert!(supported("2.1.336 (Claude Code)"));
+        assert!(supported("2.1.295 (Claude Code)"));
+        assert!(!supported("2.1.294 (Claude Code)"));
+        assert!(!supported("1.0.68 (Claude Code)"));
+        assert!(!supported("garbage"));
+    }
+
+    #[test]
+    fn host_shell_calls_go_through_the_api_hook_and_fail_closed() {
+        let url = Some("http://127.0.0.1:7878/tools/v1/mcp");
+        let value: serde_json::Value = serde_json::from_str(&settings_json(true, url)).unwrap();
+        assert_eq!(value["disableAllHooks"], false);
+        let entry = &value["hooks"]["PreToolUse"][0];
+        assert_eq!(entry["matcher"], "Bash");
+        let hook = &entry["hooks"][0];
+        assert_eq!(hook["type"], "http");
+        assert_eq!(hook["url"], "http://127.0.0.1:7878/hooks/v1/pre-tool-use");
+        assert_eq!(
+            hook["headers"]["Authorization"],
+            "Bearer ${ELSE_TASK_GRANT}"
+        );
+        assert_eq!(
+            hook["allowedEnvVars"],
+            serde_json::json!(["ELSE_TASK_GRANT"])
+        );
+        assert_eq!(hook["onFailure"], "block");
+
+        let value: serde_json::Value = serde_json::from_str(&settings_json(false, url)).unwrap();
+        assert_eq!(value["disableAllHooks"], true);
+        assert!(value.get("hooks").is_none());
     }
 
     #[test]
@@ -271,7 +340,7 @@ mod tests {
         );
         assert_eq!(
             fs::read_to_string(home.join(SETTINGS_FILE)).unwrap(),
-            settings_json(true)
+            settings_json(true, None)
         );
     }
 

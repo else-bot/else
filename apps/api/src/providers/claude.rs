@@ -171,13 +171,30 @@ async fn proxied(
         account: gateway.account(),
         route: Route::Proxy(gateway),
     };
-    let version = turn::version(&host, &program, &login.env(), ClaudeCode::PRODUCT).await?;
+    let version = supported_version(&host, &program, &login.env()).await?;
     Ok(Ready {
         host,
         program,
         version,
         login,
     })
+}
+
+/// `claude --version`, refused when older than [`claude_home::MIN_VERSION`].
+async fn supported_version(
+    host: &Host,
+    program: &super::Program,
+    env: &[(String, String)],
+) -> Result<String, String> {
+    let version = turn::version(host, program, env, ClaudeCode::PRODUCT).await?;
+    if !claude_home::supported(&version) {
+        return Err(format!(
+            "Claude Code {} is older than {}. Run `claude update` on this server.",
+            version.trim(),
+            claude_home::MIN_VERSION
+        ));
+    }
+    Ok(version)
 }
 
 pub struct ClaudeCode;
@@ -220,7 +237,7 @@ async fn ready(
         .as_ref()
         .map(claude_home::HostConfig::env)
         .unwrap_or_default();
-    let version = turn::version(&host, &program, &env, ClaudeCode::PRODUCT).await?;
+    let version = supported_version(&host, &program, &env).await?;
     let not_logged_in = "Claude Code is not logged in on the host (run `claude` and log in).";
     let config = config.ok_or(not_logged_in)?;
     // A logged-out CLI exits with failure; a check that never answered,
