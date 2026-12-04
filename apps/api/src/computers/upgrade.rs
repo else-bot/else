@@ -56,16 +56,15 @@ use super::{
 const COPY_TIMEOUT: Duration = Duration::from_secs(1800);
 
 /// Reports the old computer's `elsebot` user ID, then the APT packages
-/// marked manual beyond the image's own list.
+/// marked manual beyond the image's own list. It writes nothing to the
+/// guest's disk, which may be full: the lists meet through pipes.
 const INSPECT: &str = r#"set -e
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 cd /
 [ -e home/elsebot ] || [ -e var/lib/elsebot ] || { echo "no user data to copy" >&2; exit 3; }
 id -u elsebot 2>/dev/null || echo none
 if command -v jq >/dev/null && jq -e '.manual' /etc/elsebot/image.json >/dev/null 2>&1; then
-    jq -r '.manual[]' /etc/elsebot/image.json | sort -u > /var/tmp/else-image-packages
-    apt-mark showmanual | sort -u | comm -23 - /var/tmp/else-image-packages
-    rm -f /var/tmp/else-image-packages
+    apt-mark showmanual | sort -u | comm -23 - <(jq -r '.manual[]' /etc/elsebot/image.json | sort -u)
 fi"#;
 
 /// Writes the archive to standard output and its SHA-256 as the last line
@@ -121,7 +120,7 @@ cd /
 [ "$(id -u elsebot 2>/dev/null || echo none)" = "$3" ] || { echo "the new image's elsebot user ID is not $3" >&2; exit 4; }
 need=$(( $2 / 1024 + 65536 ))
 free=$(df -Pk / | awk 'NR == 2 {print $4}')
-[ "$free" -ge "$need" ] || { echo "not enough free disk to unpack: ${need} KiB needed, ${free} KiB free" >&2; exit 5; }
+[ "$free" -ge "$need" ] || { echo "the new computer's disk is too small for the bot's files: free at least $(( (need - free + 1023) / 1024 )) MiB in /home/elsebot, /usr/local, or /opt on the old computer, then upgrade again (${need} KiB needed, ${free} KiB free)" >&2; exit 5; }
 fifo=$(mktemp -d)
 trap 'rm -rf "$fifo"' EXIT
 mkfifo "$fifo/system"
@@ -676,7 +675,12 @@ impl ComputerManager {
         self.runtime.start(&row.runtime_name).await?;
         let out = self
             .runtime
-            .exec(&row.runtime_name, "/bin/sh", &["-c", INSPECT], COPY_TIMEOUT)
+            .exec(
+                &row.runtime_name,
+                "/bin/bash",
+                &["-c", INSPECT],
+                COPY_TIMEOUT,
+            )
             .await?;
         if out.status != Some(0) {
             return Err(failed("inspecting the old computer", &out));

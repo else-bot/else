@@ -329,7 +329,7 @@ impl ComputerRuntime for Fake {
                 String::new()
             }
             "read" => files.get(args[0]).cloned().unwrap_or_default(),
-            "/bin/sh" if args[1].contains("apt-mark showmanual") => {
+            "/bin/bash" if args[1].contains("apt-mark showmanual") => {
                 let mut report = "1000\n".to_owned();
                 for package in self.packages.lock().unwrap().iter() {
                     report += &format!("{package}\n");
