@@ -7,7 +7,7 @@ use axum::http::StatusCode;
 use common::recorder::{self, GATE, GATE_AFTER_OPENING};
 use common::{ApiProcess, TestApp, TestDb};
 use reqwest::Method;
-use serde_json::json;
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 async fn stop(app: &TestApp, bot: &str, request: Uuid) -> common::Reply {
@@ -106,6 +106,52 @@ async fn stop_work_cancels_through_its_boundary_only() {
         stop(app, &other, request).await.status,
         StatusCode::CONFLICT
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_from_another_bot_replaces_the_stopped_status() {
+    let h = recorder::harness(TestApp::builder()).await;
+    let app = &h.app;
+    let worker = app.create_bot("Worker").await;
+    let (stopped, _) = h.running(&worker, GATE).await;
+    let request = Uuid::new_v4();
+    stop(app, &worker, request).await;
+    wait_receipt(app, &worker, request).await;
+    app.wait_turn(stopped, &["interrupted"]).await;
+    let sidebar = || async {
+        app.owner("GET", &format!("/v1/bots/{worker}"), None)
+            .await
+            .body["bot"]["sidebar_status"]
+            .clone()
+    };
+    assert_eq!(sidebar().await, json!({ "kind": "stopped" }));
+
+    let main = app.main_bot().await;
+    let (root, token) = h.running(&main, GATE).await;
+    let reply = recorder::tool(
+        app,
+        &token,
+        "delegate",
+        json!({ "target_bot_id": worker, "task": "Summarize the notes." }),
+    )
+    .await;
+    let task: Uuid = reply.result["task_id"].as_str().unwrap().parse().unwrap();
+    h.release(root).await;
+    let child: Uuid = common::until(
+        "the delegated task to start a turn",
+        common::poll(|| async {
+            sqlx::query_scalar::<_, Option<Uuid>>(
+                "SELECT child_turn_id FROM delegations WHERE id = ?1",
+            )
+            .bind(task)
+            .fetch_one(&app.db.pool)
+            .await
+            .unwrap()
+        }),
+    )
+    .await;
+    app.wait_turn(child, &["completed"]).await;
+    assert_eq!(sidebar().await, Value::Null);
 }
 
 #[tokio::test(flavor = "multi_thread")]
