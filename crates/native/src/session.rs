@@ -487,18 +487,22 @@ pub fn refresh_bots() -> Spawned<()> {
 }
 
 fn refresh(server: Rc<Server>) -> Spawned<()> {
-    spawn(async move {
-        let result = server.client.clone().bots().await;
-        // The owner may have switched servers meanwhile.
-        if !is_current(&server) {
-            return;
-        }
-        match result {
-            Ok(list) => bots().set(Bots::of(list)),
-            Err(ClientError::Unauthorized) => live_state().set(LiveState::Unauthorized),
-            Err(err) => live_state().set(LiveState::Offline(server.redact(err.to_string()))),
-        }
-    })
+    spawn(load_bots(server))
+}
+
+/// Fetches `server`'s bot list into the shared state, unless another
+/// server is in use by then.
+async fn load_bots(server: Rc<Server>) {
+    let result = server.client.clone().bots().await;
+    // The owner may have switched servers meanwhile.
+    if !is_current(&server) {
+        return;
+    }
+    match result {
+        Ok(list) => bots().set(Bots::of(list)),
+        Err(ClientError::Unauthorized) => live_state().set(LiveState::Unauthorized),
+        Err(err) => live_state().set(LiveState::Offline(server.redact(err.to_string()))),
+    }
 }
 
 /// Opens `bot`'s chat: loads its newest page and follows it live until
@@ -625,11 +629,24 @@ pub fn load_older(bot: Uuid, chat: Signal<Chat>) {
 /// chosen by the client that uploads, so two servers can hold the same ID
 /// with different bytes: each server has its own folder.
 pub fn files_dir(origin: &str) -> std::path::PathBuf {
-    let name: String = origin
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-        .collect();
-    std::env::temp_dir().join("else-files").join(name)
+    std::env::temp_dir()
+        .join("else-files")
+        .join(folder_name(origin))
+}
+
+/// `origin` as one folder name, different for each origin: letters and
+/// digits stay, any other character is `_` and its code in hex.
+fn folder_name(origin: &str) -> String {
+    use std::fmt::Write as _;
+    let mut name = String::with_capacity(origin.len());
+    for c in origin.chars() {
+        if c.is_ascii_alphanumeric() {
+            name.push(c);
+        } else {
+            let _ = write!(name, "_{:x}_", u32::from(c));
+        }
+    }
+    name
 }
 
 /// The server in use, or why there is none.
@@ -681,11 +698,12 @@ pub async fn set_read(bot: Uuid, read: bool) -> Result<(), String> {
     result.map_err(|err| server.redact(err.to_string()))
 }
 
-/// Loads the bot list again under the server's own owner; resolves when it
-/// has loaded or failed.
-pub fn refresh_bots_held() -> Result<Spawned<()>, String> {
-    let server = current()?;
-    Ok(held().get_untracked().0.run(|| refresh(server)))
+/// Loads the bot list again; resolves when it has loaded or failed. It runs
+/// in the caller's task, not under the server's owner, so a switch meanwhile
+/// cannot leave the caller waiting: the answer is then dropped.
+pub async fn refresh_bots_now() -> Result<(), String> {
+    load_bots(current()?).await;
+    Ok(())
 }
 
 /// Mutes or unmutes `bot`.
@@ -723,6 +741,18 @@ mod tests {
     use super::*;
     use crate::bots::Reading;
     use else_wire::bots::ReplyPosition;
+
+    #[test]
+    fn each_origin_keeps_its_files_apart() {
+        assert_eq!(
+            folder_name("https://home.a.example"),
+            "https_3a__2f__2f_home_2e_a_2e_example"
+        );
+        assert_ne!(
+            folder_name("https://home-a.example"),
+            folder_name("https://home.a.example")
+        );
+    }
 
     #[test]
     fn marking_read_goes_through_the_newest_reply_and_unread_needs_none() {

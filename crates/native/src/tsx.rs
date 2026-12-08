@@ -236,8 +236,7 @@ impl Session {
 
     /// Loads the bot list again; resolves once it has loaded or failed.
     pub async fn refresh() -> Result<(), String> {
-        session::refresh_bots_held()?.await;
-        Ok(())
+        session::refresh_bots_now().await
     }
 
     /// The server in use and its live connection, live.

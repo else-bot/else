@@ -9,11 +9,12 @@ export function Connect(props: { first: boolean }) {
   const form = connectForm();
   return (
     <NavPage title={props.first ? "else.bot" : "Add Server"} headerVisible={!props.first}>
+      {/* UIKit insets the scroll view around the focused field. */}
       <Scroll
         keyboardDismissMode="interactive"
         keyboardShouldPersistTaps="handled"
         class="flex-1 bg-background"
-        contentClass="gap-6 px-4 pt-16 pb-[max(env(safe-area-inset-bottom),env(keyboard-inset-height))]"
+        contentClass="gap-6 px-4 pt-16 pb-[env(safe-area-inset-bottom)]"
       >
         <View class="items-center gap-4">
           <View class="size-24 items-center justify-center rounded-3xl bg-primary">

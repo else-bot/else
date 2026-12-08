@@ -101,19 +101,24 @@ function Line(props: { line: BotLine }) {
 function BotRow(props: { bot: BotItem }) {
   const bot = () => props.bot;
   const items = () => [
+    // Each action's id says what it does: an open menu keeps its items
+    // while a live update changes the bot.
     {
-      id: "read",
+      id: bot().read ? "mark-unread" : "mark-read",
       label: bot().read ? "Mark as Unread" : "Mark as Read",
       icon: bot().read ? "envelope.badge" : "envelope.open",
     },
-    { id: "mute", label: bot().muted ? "Unmute" : "Mute", icon: bot().muted ? "bell" : "bell.slash" },
+    { id: bot().muted ? "unmute" : "mute", label: bot().muted ? "Unmute" : "Mute", icon: bot().muted ? "bell" : "bell.slash" },
     ...(bot().main ? [] : [{ id: "delete", label: "Delete", icon: "trash", destructive: true }]),
   ];
   const act = ({ id }: { id: string }) => {
-    // What the menu offered when it opened, not what a live update says now.
-    const { id: botId, muted, name, read } = bot();
-    if (id === "read") Session.setRead(botId, !read).then(() => Haptics.selection(), showError("Couldn't mark it"));
-    if (id === "mute") Session.setMuted(botId, !muted).then(() => Haptics.selection(), showError("Couldn't mute it"));
+    const { id: botId, name } = bot();
+    if (id === "mark-read" || id === "mark-unread") {
+      Session.setRead(botId, id === "mark-read").then(() => Haptics.selection(), showError("Couldn't mark it"));
+    }
+    if (id === "mute" || id === "unmute") {
+      Session.setMuted(botId, id === "mute").then(() => Haptics.selection(), showError("Couldn't mute it"));
+    }
     if (id === "delete") confirmDelete(botId, name);
   };
   return (
