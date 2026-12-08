@@ -9,8 +9,10 @@ pub use else_native::session::*;
 /// phone, then opens the next saved server, or the connect screen when
 /// none is left.
 pub fn disconnect() {
-    let origin = else_native::session::disconnect();
+    // The files first: once the server is forgotten nothing would find them.
+    let origin = server().profile.origin.as_str().to_owned();
     let _ = std::fs::remove_dir_all(super::files::server_dir(&origin));
+    else_native::session::disconnect();
 }
 
 /// Closes every screen of `bot`: its chat and what was opened from it.

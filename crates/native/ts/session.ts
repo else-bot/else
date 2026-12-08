@@ -1,7 +1,7 @@
 // The connected server's state and the connect form's logic, for both
 // apps' TSX screens. The state lives in Rust (`src/session.rs`); these are
 // its accessors and the calls that change it.
-import { type Accessor, computed, signal } from "nsh";
+import { type Accessor, cleanup, computed, signal } from "nsh";
 import { type BotItem, type LinkState, Session } from "else-native";
 
 /** The server in use and its live connection, live. */
@@ -19,9 +19,14 @@ export type ConnectStep =
 /**
  * A form that adds a server: its address and owner key, checked against the
  * server before they are saved. Once it is saved, `link().origin` is that
- * server and the app shows it.
+ * server and the app shows it. A form closed during the check saves
+ * nothing.
  */
 export function connectForm() {
+  let open = true;
+  cleanup(() => {
+    open = false;
+  });
   const address = signal("");
   const key = signal("");
   const step = signal<ConnectStep>({ kind: "editing" });
@@ -38,9 +43,12 @@ export function connectForm() {
     if (!ready()) return;
     step.set({ kind: "checking" });
     try {
-      await Session.addServer(address(), key());
+      await Session.checkServer(address(), key());
+      if (!open) return;
+      await Session.useServer(address(), key());
       step.set({ kind: "editing" });
     } catch (error) {
+      if (!open) return;
       const message = error instanceof Error ? error.message : String(error);
       step.set({ kind: "failed", message });
     }

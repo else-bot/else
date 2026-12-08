@@ -86,14 +86,16 @@ fn wire_name(value: &impl serde::Serialize) -> String {
 }
 
 /// The connection to an else.bot server: saved servers, the live
-/// connection, and the bot list.
+/// connection, and the bot list. The server in use keeps its live
+/// connection until another one is used or it is removed.
 #[module]
 pub struct Session;
 
 #[module]
 impl Session {
     /// The servers saved on this device.
-    pub fn servers() -> Servers {
+    pub fn servers(cx: &mut ModuleCx) -> Servers {
+        let _ = cx;
         let saved = Profile::list();
         Servers {
             origins: saved.origins,
@@ -110,10 +112,17 @@ impl Session {
         }
     }
 
-    /// Checks an address and owner key against the server, then saves the
-    /// server and switches to it; rejects with what is wrong.
-    pub async fn add_server(address: String, key: String) -> Result<(), String> {
-        session::add_server(&address, &key).await
+    /// Checks an address and owner key against the server without saving
+    /// anything; rejects with what is wrong. Then `useServer` saves it.
+    pub async fn check_server(address: String, key: String) -> Result<(), String> {
+        session::check_server(&address, &key).await.map(drop)
+    }
+
+    /// Saves a server `checkServer` accepted and switches to it; its live
+    /// connection starts, and the previous server's ends.
+    pub fn use_server(address: String, key: String, cx: &mut ModuleCx) -> Result<(), String> {
+        let _ = cx;
+        session::connect(Profile::parse(&address, &key)?)
     }
 
     /// Switches to another saved server.
@@ -123,21 +132,12 @@ impl Session {
     }
 
     /// Removes the server in use and its key, then opens the next saved
-    /// server, if any; the removed server's origin.
+    /// server, if any; the removed server's origin. Delete what the app
+    /// kept for the server first.
     pub fn disconnect(cx: &mut ModuleCx) -> Result<String, String> {
         let _ = cx;
         connected()?;
         Ok(session::disconnect())
-    }
-
-    /// Starts the live connection and loads the bot list; both stop when
-    /// the function it resolves to is called, or when the component that
-    /// called this goes. Call it again after switching servers.
-    pub fn follow(cx: &mut ModuleCx) -> Result<Stop, String> {
-        let _ = cx;
-        connected()?;
-        let (owner, ()) = nsh_core::element::create_root(session::start);
-        Ok(Stop::new(move || owner.dispose()))
     }
 
     /// Loads the bot list again.
@@ -170,13 +170,15 @@ impl Session {
         })
     }
 
-    /// The bots in the server's order, live.
+    /// The bots in the server's order, live; a bot being deleted is left
+    /// out.
     pub fn bots(cx: &mut ModuleCx) -> Memo<Vec<BotItem>> {
         let _ = cx;
         computed(|| {
             session::bots().with(|bots| {
                 bots.list
                     .iter()
+                    .filter(|bot| bot.is_active())
                     .map(|bot| BotItem::of(&BotRow::of(bot)))
                     .collect()
             })

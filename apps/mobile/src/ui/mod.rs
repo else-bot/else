@@ -97,7 +97,6 @@ pub fn App() -> impl IntoElement {
 
 fn connected_stack() -> impl IntoElement {
     routes().set(Routes::default());
-    session::start();
     let pushed = each(
         move || routes().with(|r| r.0.clone()),
         |route: &Route| route.key.clone(),

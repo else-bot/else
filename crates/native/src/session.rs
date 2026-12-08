@@ -79,21 +79,32 @@ pub fn server() -> Rc<Server> {
 
 /// Checks a server's address and owner key against the server, then saves
 /// it and switches to it. The key is saved only once the server took it.
+/// Run it under the form that asked, so closing the form drops it.
 pub async fn add_server(address: &str, key: &str) -> Result<(), String> {
+    let profile = check_server(address, key).await?;
+    connect(profile)
+}
+
+/// Checks a server's address and owner key against the server, without
+/// saving anything; the checked server.
+pub async fn check_server(address: &str, key: &str) -> Result<Profile, String> {
     let profile = Profile::parse(address, key)?;
     let client = crate::api::connect(&profile)?;
     match client.bots().await {
-        Ok(_) => connect(profile),
+        Ok(_) => Ok(profile),
         Err(ClientError::Unauthorized) => Err(
             "The server rejected this owner key. Copy it again from ~/.else/data/owner-token."
                 .into(),
         ),
-        Err(err) => Err(err.to_string()),
+        // A server's error may quote the request; the key never shows.
+        Err(err) => Err(err
+            .to_string()
+            .replace(profile.token.expose(), "<owner key>")),
     }
 }
 
 /// Saves a server already checked against it and switches to it.
-fn connect(profile: Profile) -> Result<(), String> {
+pub fn connect(profile: Profile) -> Result<(), String> {
     let client = crate::api::connect(&profile)?;
     profile.save()?;
     use_server(profile, client);
@@ -118,7 +129,12 @@ pub fn resume(profile: Profile) -> Result<(), String> {
     Ok(())
 }
 
+/// Makes `profile` the server in use. The previous server's live
+/// connection and requests end first, so nothing of it reaches the new
+/// one's state; the new one's start under an owner of their own that
+/// ends with it.
 fn use_server(profile: Profile, client: Arc<Client>) {
+    end_server();
     batch(|| {
         bots().set(Bots::default());
         live_state().set(LiveState::Connecting);
@@ -129,11 +145,19 @@ fn use_server(profile: Profile, client: Arc<Client>) {
             live: RefCell::default(),
         })));
     });
+    // No parent: a switch made from a screen of the old server (a menu)
+    // would otherwise end the new server's connection with that screen.
+    Owner::detached().run(|| nsh_core::element::create_root(start));
+}
+
+/// Ends the server in use's live connection and the requests it holds.
+fn end_server() {
+    held().get_untracked().0.dispose();
 }
 
 /// Removes the server in use and its key from the phone, then opens the
-/// next saved server, or none when none is left. Returns the removed
-/// server's origin, so the app can delete what it kept for it.
+/// next saved server, or none when none is left; the removed server's
+/// origin. Delete what the app kept for the server before calling it.
 pub fn disconnect() -> String {
     let origin = server().profile.origin.as_str().to_owned();
     match Profile::forget(&origin).map(resume) {
@@ -148,6 +172,7 @@ pub fn disconnect() -> String {
 }
 
 fn clear() {
+    end_server();
     batch(|| {
         bots().set(Bots::default());
         live_state().set(LiveState::Connecting);
@@ -323,9 +348,9 @@ impl Chat {
     }
 }
 
-/// Starts the live connection and the first bot list; both end with the
-/// caller's owner (the connected screen).
-pub fn start() {
+/// Starts the live connection and the first bot list, under the server's
+/// own owner ([`use_server`]); both end with the server.
+fn start() {
     held().set(Held(Owner::current()));
     cleanup(|| held().set(Held::default()));
     let server = server();
@@ -351,7 +376,15 @@ pub fn start() {
     });
 }
 
+/// Whether `server` is still the one in use.
+fn is_current(server: &Rc<Server>) -> bool {
+    matches!(link().get_untracked(), Link::Connected(current) if Rc::ptr_eq(&current, server))
+}
+
 fn handle(server: &Rc<Server>, event: LiveEvent) {
+    if !is_current(server) {
+        return;
+    }
     match event {
         LiveEvent::Connected => live_state().set(LiveState::Live),
         LiveEvent::Disconnected(reason) => live_state().set(LiveState::Offline(reason)),
@@ -425,9 +458,14 @@ pub fn question_pending(bot: Uuid, id: Uuid) -> Option<bool> {
 
 /// Loads the bot list again.
 pub fn refresh_bots() -> Spawned<()> {
-    let client = server().client.clone();
+    let server = server();
     spawn(async move {
-        match client.bots().await {
+        let result = server.client.clone().bots().await;
+        // The owner may have switched servers meanwhile.
+        if !is_current(&server) {
+            return;
+        }
+        match result {
             Ok(list) => bots().set(Bots::of(list)),
             Err(ClientError::Unauthorized) => live_state().set(LiveState::Unauthorized),
             Err(err) => live_state().set(LiveState::Offline(err.to_string())),
