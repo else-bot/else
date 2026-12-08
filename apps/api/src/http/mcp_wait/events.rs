@@ -1,12 +1,10 @@
 //! An event wait's subscription. Push comes first; polling takes over when
-//! the event offers only that, or push keeps failing or is refused. A wait
-//! counts as live only while a saved cursor lets a reconnect replay what it
-//! misses; at every other moment its status calls check the job.
+//! the event offers only that, or push keeps failing or is refused. The
+//! wait's status calls run on schedule meanwhile, so an event that never
+//! arrives leaves the wait to them.
 
 use std::sync::Arc;
 use std::time::Duration;
-
-use tokio::sync::mpsc;
 
 use super::super::AppState;
 use crate::db::mcp_waits::{self, EventChange, EventSpec, Watched};
@@ -30,13 +28,6 @@ const PUSH_ATTEMPTS: u32 = 3;
 /// Task secrets change without closing the package's session, so a stream
 /// reopens this often to pick them up.
 const STREAM_LIFETIME: Duration = Duration::from_secs(10 * 60);
-
-/// Whether subscription task `task` can replay every event it misses, so its
-/// wait's status calls can pause.
-pub(super) struct Liveness {
-    pub task: tokio::task::Id,
-    pub live: bool,
-}
 
 fn subscription(event: &EventSpec) -> Subscription {
     Subscription {
@@ -174,24 +165,12 @@ enum Ended {
 struct Watch {
     state: Arc<AppState>,
     wait: Watched,
-    report: mpsc::Sender<Liveness>,
     push_failures: u32,
     /// The server refused the last token, so the next one is refreshed.
     rejected: bool,
 }
 
 impl Watch {
-    async fn report(&self, live: bool) {
-        let task = tokio::task::id();
-        let _ = self.report.send(Liveness { task, live }).await;
-    }
-
-    async fn report_live(&self) {
-        if self.wait.cursor.is_some() {
-            self.report(true).await;
-        }
-    }
-
     fn ended(&mut self, failure: Failure, held: bool) -> Ended {
         match failure {
             Failure::Unsupported(reason) | Failure::Rejected(reason) => Ended::Refused(reason),
@@ -405,13 +384,10 @@ impl Watch {
         };
         match ended {
             Ended::Refused(reason) => self.refuse(&endpoint, reason).await,
-            Ended::Restart => {
-                self.report(false).await;
-                match self.restart(&endpoint).await {
-                    Ended::Refused(reason) => self.refuse(&endpoint, reason).await,
-                    ended => ended,
-                }
-            }
+            Ended::Restart => match self.restart(&endpoint).await {
+                Ended::Refused(reason) => self.refuse(&endpoint, reason).await,
+                ended => ended,
+            },
             ended => ended,
         }
     }
@@ -470,15 +446,11 @@ impl Watch {
                     heartbeat: granted,
                 } => {
                     heartbeat = granted;
-                    let saved = if truncated {
+                    if truncated {
                         self.gap(cursor, endpoint).await
                     } else {
                         self.advance(cursor, endpoint).await
-                    };
-                    if saved.is_ok() {
-                        self.report_live().await;
                     }
-                    saved
                 }
                 Pushed::Event(event) => self.offer(event, endpoint).await,
                 Pushed::Heartbeat { cursor } => self.advance(cursor, endpoint).await,
@@ -527,10 +499,7 @@ impl Watch {
             if let Err(ended) = saved {
                 return ended;
             }
-            if !held {
-                held = true;
-                self.report_live().await;
-            }
+            held = true;
             if !polled.has_more {
                 tokio::select! {
                     biased;
@@ -545,11 +514,10 @@ impl Watch {
 /// Keep `wait`'s event subscription until the wait settles, stops watching,
 /// or the server refuses the subscription for good, which drops the event
 /// and leaves the wait to its status calls.
-pub(super) async fn watch(state: Arc<AppState>, wait: Watched, report: mpsc::Sender<Liveness>) {
+pub(super) async fn watch(state: Arc<AppState>, wait: Watched) {
     let mut watch = Watch {
         state,
         wait,
-        report,
         push_failures: 0,
         rejected: false,
     };
@@ -557,7 +525,6 @@ pub(super) async fn watch(state: Arc<AppState>, wait: Watched, report: mpsc::Sen
     let mut backoff = MIN_BACKOFF;
     loop {
         let ended = watch.subscribe().await;
-        watch.report(false).await;
         match ended {
             Ended::Done => return,
             Ended::Refused(reason) => {

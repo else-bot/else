@@ -1,5 +1,5 @@
-//! Waits that wake on an MCP event (SEP-3415) instead of status calls, and
-//! fall back to status calls whenever the event cannot be watched.
+//! Waits that wake on an MCP event (SEP-3415) before their next status call,
+//! which runs on schedule whether or not the event can be watched.
 
 use super::*;
 
@@ -353,7 +353,63 @@ async fn parked(server: &Arc<Server>) -> (common::recorder::Harness, String, Uui
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_event_wait_settles_when_its_event_arrives_without_status_calls() {
+async fn a_job_whose_event_never_arrives_settles_on_the_next_status_check() {
+    let server = Server::new(true, &["push", "poll"]);
+    let (h, _, turn, parked, _) = parked(&server).await;
+    let app = &h.app;
+    assert_eq!(parked["event"]["status"], "watching", "{parked}");
+    until_count("the push stream opens", &server.streams_opened, 1).await;
+    server.publish("t2");
+    common::until(
+        "the stream saves a cursor and counts as live",
+        common::poll(|| async {
+            (event_row(app, turn).await.2.as_deref() == Some("1")).then_some(())
+        }),
+    )
+    .await;
+
+    *server.job.lock().unwrap() = "result_available";
+    check_now(app).await;
+    app.wait_turn(turn, &["completed"]).await;
+    let (status, delivered, _) = wait_row(app, turn).await;
+    assert_eq!((status.as_str(), delivered), ("finished", Some(2)));
+    let packet = h.packets().await.last().unwrap().clone();
+    assert!(
+        packet.contains("result_available") && !packet.contains("run-"),
+        "the status call, not an event, is the result: {packet}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_status_outage_does_not_end_a_wait_whose_event_still_watches() {
+    let server = Server::new(true, &["push", "poll"]);
+    let (h, _, turn, parked, _) = parked(&server).await;
+    let app = &h.app;
+    assert_eq!(
+        parked["event"]["next"],
+        "else.bot also checks the status tool every 15 seconds, in case the event never \
+         arrives; nothing else to do.",
+        "{parked}"
+    );
+    server.fail_status.store(true, Ordering::SeqCst);
+    for check in 2..=5 {
+        check_now(app).await;
+        until_count("a failed status call", &server.status_calls, check).await;
+    }
+    common::until(
+        "the fourth failed check is recorded",
+        common::poll(|| async { (wait_row(app, turn).await.2 >= 4).then_some(()) }),
+    )
+    .await;
+    assert_eq!(wait_row(app, turn).await.0, "pending");
+
+    server.publish("t1");
+    app.wait_turn(turn, &["completed"]).await;
+    assert_eq!(wait_row(app, turn).await.0, "finished");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_event_wait_settles_when_its_event_arrives() {
     let server = Server::new(true, &["webhook", "push", "poll"]);
     let (h, _, turn, parked, listed) = parked(&server).await;
     let app = &h.app;
@@ -374,23 +430,11 @@ async fn an_event_wait_settles_when_its_event_arrives_without_status_calls() {
         "pending",
         "another thread's run"
     );
-    check_now(app).await;
-    common::never_polled(
-        "a status call while the subscription is live",
-        Duration::from_secs(3),
-        || async { (server.status_calls.load(Ordering::SeqCst) > 1).then_some(()) },
-    )
-    .await;
 
     server.publish("t1");
     app.wait_turn(turn, &["completed"]).await;
     let (status, delivered, _) = wait_row(app, turn).await;
     assert_eq!((status.as_str(), delivered), ("finished", Some(2)));
-    assert_eq!(
-        server.status_calls.load(Ordering::SeqCst),
-        1,
-        "only the call inside mcp_wait checked the status"
-    );
     let packet = h.packets().await.last().unwrap().clone();
     assert!(
         packet.contains("run-1"),
@@ -429,7 +473,6 @@ async fn a_dropped_stream_resumes_from_the_saved_cursor_without_missing_the_even
         packet.contains("run-1"),
         "t1's event is the result: {packet}"
     );
-    assert_eq!(server.status_calls.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -508,14 +551,6 @@ async fn a_gap_checks_the_status_until_a_check_sees_the_job_running() {
     server.fail_status.store(false, Ordering::SeqCst);
     check_now(app).await;
     until_event_status(app, turn, "watching").await;
-    let calls = server.status_calls.load(Ordering::SeqCst);
-    check_now(app).await;
-    common::never_polled(
-        "a status call once the gap closed",
-        Duration::from_secs(3),
-        || async { (server.status_calls.load(Ordering::SeqCst) > calls).then_some(()) },
-    )
-    .await;
     server.publish("t1");
     app.wait_turn(turn, &["completed"]).await;
     assert_eq!(wait_row(app, turn).await.0, "finished");

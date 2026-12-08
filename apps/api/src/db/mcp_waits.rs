@@ -12,9 +12,11 @@
 //! never receives; any other end of the turn withdraws a pending wait (a
 //! trigger), except the owner's Stop of the attempt alone.
 //!
-//! A wait may also watch an MCP event that means the job stopped. While the
-//! watcher holds a live subscription for it, status calls pause, and a
-//! matching event before the deadline settles the wait as `finished`.
+//! A wait may also watch an MCP event that means the job stopped. A matching
+//! event before the deadline settles the wait as `finished` without waiting
+//! for the next status call. Status calls never pause for the event: a
+//! server can accept a subscription and still never send it, such as T3
+//! Code for a thread on a linked environment.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -220,10 +222,11 @@ pub async fn create(
     sqlx::query(
         "INSERT INTO mcp_waits (id, bot_id, turn_id, attempt, mcp_id, tool, arguments,
              status_pointer, running_values, purpose, interval_seconds, deadline_at,
-             next_check_at, last_result, event, event_status, event_cursor)
+             next_check_at, checked_at, last_result, event, event_status, event_cursor)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11,
              strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '+' || ?12 || ' minutes'),
-             strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '+' || ?11 || ' seconds'), ?13,
+             strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '+' || ?11 || ' seconds'),
+             strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now'), ?13,
              ?14, CASE WHEN ?14 IS NULL THEN NULL WHEN ?16 THEN 'watching' ELSE 'dropped' END,
              ?15)",
     )
@@ -252,12 +255,10 @@ pub async fn create(
 
 /// Pending waits whose next check is due: the oldest of each package not
 /// in `busy`, at most `limit` packages, so one package with many waits
-/// cannot hide another. A wait in `live` has a live event subscription and
-/// needs no status call unless the server reported a gap.
+/// cannot hide another.
 pub async fn due(
     pool: &SqlitePool,
     busy: &[String],
-    live: &[Uuid],
     limit: usize,
 ) -> Result<Vec<Due>, sqlx::Error> {
     type Row = (
@@ -279,13 +280,10 @@ pub async fn due(
                AND next_check_at <= strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now')
                AND deadline_at > strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now')
                AND mcp_id NOT IN (SELECT value FROM json_each(?1))
-               AND (event_status IS NOT 'watching'
-                    OR id NOT IN (SELECT unhex(replace(value, '-', '')) FROM json_each(?3)))
          ) WHERE rank = 1 ORDER BY next_check_at, id LIMIT ?2",
     )
     .bind(Json(busy))
     .bind(i64::try_from(limit).unwrap_or(i64::MAX))
-    .bind(Json(live))
     .fetch_all(pool)
     .await?;
     Ok(rows
@@ -314,7 +312,9 @@ pub async fn due(
 }
 
 /// Record one check of a pending wait and settle it when the job left its
-/// running values, failed for good, or ran out of time. Settling requeues
+/// running values, failed for good, or ran out of time. Transient failures
+/// end a wait only when no event is watched for it, since the event can
+/// still say the job stopped while its status tool is out. Settling requeues
 /// the waiting turn. A wait no longer pending is left as it is, so a check
 /// that races a cancellation changes nothing. A check that sees the job
 /// running closes `wait.gap`; a check chosen before a newer gap leaves that
@@ -330,11 +330,13 @@ pub async fn record(pool: &SqlitePool, wait: &Due, check: &Check) -> Result<bool
     let settled: Option<(Uuid, Uuid, Status)> = sqlx::query_as(
         "UPDATE mcp_waits SET
              checks = checks + 1,
+             checked_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now'),
              failures = CASE WHEN ?3 THEN failures + 1 ELSE 0 END,
              last_result = ?2,
              status = CASE
                  WHEN ?4 THEN 'finished'
-                 WHEN ?3 AND (?5 OR failures + 1 >= ?6) THEN 'failed'
+                 WHEN ?3 AND (?5 OR (failures + 1 >= ?6
+                     AND coalesce(event_status = 'dropped', 1))) THEN 'failed'
                  WHEN deadline_at <= strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now') THEN 'expired'
                  ELSE 'pending' END,
              next_check_at = CASE WHEN event_status = 'gap' AND event_gap IS NOT ?7
@@ -533,7 +535,7 @@ pub async fn in_progress(
     turn_id: Uuid,
 ) -> Result<Vec<InProgress>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT id, mcp_id, tool, purpose, checks FROM mcp_waits
+        "SELECT id, mcp_id, tool, purpose, checks, checked_at, next_check_at FROM mcp_waits
          WHERE turn_id = ?1 AND status = 'pending'
          ORDER BY created_at, id",
     )
