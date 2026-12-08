@@ -596,6 +596,7 @@ impl SendPhase {
 #[strum(serialize_all = "snake_case")]
 pub enum MailErrorCode {
     ActionIdRequired,
+    AttachmentNotFound,
     AttachmentNotOpened,
     AttachmentPageNotFound,
     ConnectorLimit,
@@ -719,6 +720,10 @@ impl MailErrorCode {
     pub fn reader_response(self) -> Option<(StatusCode, &'static str)> {
         Some(match self {
             Self::MessageDeleted => (StatusCode::NOT_FOUND, "This email was deleted."),
+            Self::AttachmentNotFound => (
+                StatusCode::NOT_FOUND,
+                "This email has no attachment at that position.",
+            ),
             Self::MessageNotFound | Self::StaleMessageReference => (
                 StatusCode::NOT_FOUND,
                 "This email left its folder, and the mail server did not say where it went.",

@@ -720,6 +720,48 @@ pub fn view(
     Ok(mime::view(&parsed, message, fetched.received_at.clone()))
 }
 
+/// One attachment's bytes, with the name and type the message gives it.
+pub struct Attachment {
+    pub name: Option<String>,
+    pub media_type: String,
+    pub data: Vec<u8>,
+}
+
+/// The attachment at `part`, counted as `read` and `view` list them.
+pub fn attachment(fetched: &Fetched, part: usize) -> Result<Attachment, MailError> {
+    let parsed = parse(fetched)?;
+    let file = parsed
+        .attachments()
+        .nth(part)
+        .ok_or_else(|| MailError::new(MailErrorCode::AttachmentNotFound))?;
+    let data = match &file.body {
+        mail_parser::PartType::Text(_) | mail_parser::PartType::Html(_) => {
+            original_text(&fetched.raw, file)
+        }
+        _ => file.contents().to_vec(),
+    };
+    Ok(Attachment {
+        name: file.attachment_name().map(str::to_owned),
+        media_type: media_type(file),
+        data,
+    })
+}
+
+/// A text part's bytes in its own charset. The parser hands text back as
+/// UTF-8, which would change a file such as a Windows-1252 CSV.
+fn original_text(raw: &[u8], part: &mail_parser::MessagePart<'_>) -> Vec<u8> {
+    use mail_parser::decoders::{base64::base64_decode, quoted_printable::quoted_printable_decode};
+    let body = raw
+        .get(part.raw_body_offset() as usize..part.raw_end_offset() as usize)
+        .unwrap_or_default();
+    match part.encoding {
+        mail_parser::Encoding::Base64 => base64_decode(body),
+        mail_parser::Encoding::QuotedPrintable => quoted_printable_decode(body),
+        mail_parser::Encoding::None => Some(body.to_vec()),
+    }
+    .unwrap_or_else(|| part.contents().to_vec())
+}
+
 /// The body bytes one partial fetch returned for `uid`. A part the server
 /// returns as NIL, or past the end of the message, is empty.
 fn body_chunk<'a>(

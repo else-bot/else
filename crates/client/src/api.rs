@@ -265,6 +265,17 @@ impl Client {
         task.await.expect("API task panicked")
     }
 
+    /// Like [`Client::run`], but dropping the returned future always aborts
+    /// the request, for one that has no effect beyond its answer.
+    pub(crate) async fn run_while_awaited<T: Send + 'static>(
+        &self,
+        fut: impl std::future::Future<Output = T> + Send + 'static,
+    ) -> T {
+        let task = self.runtime.spawn(fut);
+        let _abort = AbortOnDrop(task.abort_handle());
+        task.await.expect("API task panicked")
+    }
+
     /// Requests end with the future awaiting them: an app whose views own
     /// their requests (the phone, where a server switch drops them) uses
     /// this so none outlives its view.
