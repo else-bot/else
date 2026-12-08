@@ -28,6 +28,10 @@ pub struct SidebarRow {
     notice_id: Option<uuid::Uuid>,
     notice_summary: Option<String>,
     notice_at: Option<DateTime<Utc>>,
+    /// The latest owner turn's status, until a delegated task numbered after
+    /// it starts. That task runs in its own conversation and supersedes an
+    /// earlier outcome such as Stopped; one the same Stop dropped from the
+    /// queue never started, so it does not.
     latest_turn_status: Option<TurnStatus>,
     /// The owner read the latest turn's last reply in full, such as its
     /// failure notice.
