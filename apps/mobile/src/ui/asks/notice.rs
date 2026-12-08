@@ -10,7 +10,7 @@ use super::super::session;
 use super::{Fill, button, eyebrow, failure, frame};
 use else_client::request::Request;
 
-use crate::api::Message;
+use else_native::api::Message;
 
 /// What a notice card asks of the server.
 #[derive(Debug, Clone, PartialEq)]

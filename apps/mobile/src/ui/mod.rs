@@ -30,7 +30,7 @@ use std::rc::Rc;
 use nsh_base::nav_stack;
 use nsh_core::prelude::*;
 
-use crate::server::Profile;
+use else_native::server::Profile;
 use session::Link;
 
 /// A screen over the bot list: its key (unique in the stack) and what
@@ -74,6 +74,7 @@ pub fn App() -> impl IntoElement {
     {
         log::warn!("{err}");
     }
+    session::on_bot_deleted(session::close_bot_screens);
     // Keyed by the server itself, so switching servers builds a new stack.
     let link = computed(|| session::link().get());
     // Closing the Mac window ends `cargo run`; nothing reopens it.
@@ -96,7 +97,6 @@ pub fn App() -> impl IntoElement {
 
 fn connected_stack() -> impl IntoElement {
     routes().set(Routes::default());
-    session::start();
     let pushed = each(
         move || routes().with(|r| r.0.clone()),
         |route: &Route| route.key.clone(),

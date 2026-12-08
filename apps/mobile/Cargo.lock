@@ -1210,11 +1210,10 @@ version = "0.0.30"
 dependencies = [
  "chrono",
  "else-client",
- "else-tailnet",
+ "else-native",
  "else-wire",
  "env_logger",
  "futures-util",
- "libc",
  "log",
  "nsh-base",
  "nsh-core",
@@ -1223,6 +1222,21 @@ dependencies = [
  "nsh-platform-macos",
  "nsh-system-controls",
  "qrcode",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "else-native"
+version = "0.0.30"
+dependencies = [
+ "chrono",
+ "else-client",
+ "else-tailnet",
+ "else-wire",
+ "libc",
+ "log",
+ "nsh-core",
  "security-framework",
  "serde",
  "serde_json",

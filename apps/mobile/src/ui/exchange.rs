@@ -7,7 +7,7 @@ use nsh_base::{MarkdownOptions, text_view};
 use nsh_core::prelude::*;
 
 use super::parts::colors;
-use crate::conversation::{Exchange, ExchangeKind};
+use else_native::conversation::{Exchange, ExchangeKind};
 
 /// Characters of an answer shown before it folds.
 const FOLDED: usize = 600;

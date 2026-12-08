@@ -15,7 +15,7 @@ use std::collections::HashSet;
 
 use uuid::Uuid;
 
-use crate::bots::{self, BotRow, Line, Reading, Status};
+use else_native::bots::{self, BotRow, Line, Reading, Status};
 
 pub fn screen() -> NavPage {
     // Collapsed categories, for this visit of the list.
@@ -37,9 +37,9 @@ pub fn screen() -> NavPage {
     let server = session::server();
     let host = server.profile.origin.display().to_owned();
 
-    let saved = crate::server::Profile::list();
+    let saved = else_native::server::Profile::list();
     let servers = saved.origins.iter().map(|origin| {
-        let label = crate::server::Origin::parse(origin)
+        let label = else_native::server::Origin::parse(origin)
             .map(|o| o.display().to_owned())
             .unwrap_or_else(|_| origin.clone());
         let active = saved.active.as_deref() == Some(origin.as_str());

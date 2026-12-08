@@ -14,7 +14,7 @@ use uuid::Uuid;
 use super::list;
 use super::parts::{self, colors};
 use super::session;
-use crate::api::Client;
+use else_native::api::Client;
 
 /// The most matches listed; the count says how many there are.
 const SHOWN: usize = 30;

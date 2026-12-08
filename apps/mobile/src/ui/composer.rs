@@ -16,8 +16,8 @@ use super::session::{self, Chat};
 
 use else_client::request::Request;
 
-use crate::api::{ClientError, Message};
-use crate::conversation::{self};
+use else_native::api::{ClientError, Message};
+use else_native::conversation::{self};
 
 /// The composer's message and the request ID it is sent under. A send
 /// whose outcome is unknown keeps both: sending the same text and files

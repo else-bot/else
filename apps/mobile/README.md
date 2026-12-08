@@ -87,12 +87,17 @@ owner key, and the conversation model live events build. `crates/wire`
 holds the wire types and the wording both apps show (avatars, schedules).
 A fix or a new endpoint there reaches both apps.
 
-- `src/server.rs` saves servers and their keys (Keychain) and checks that
+`crates/native` (`else-native`) holds the client layer the NSH apps
+share, for Rust screens and TSX alike:
+
+- `server.rs` saves servers and their keys (Keychain) and checks that
   Tailscale is connected.
-- `src/api.rs` runs the shared client on the phone's own Tokio runtime and
-  builds the messages the composer sends.
-- `src/conversation.rs` turns the shared conversation into what the phone
-  shows: transcript rows, asks, and whether the bot is replying.
-- `src/bots.rs` decides each bot list row from the server's bot record.
-- `src/ui/` holds the screens. `session.rs` holds the connected server's
-  state as signals.
+- `api.rs` runs the shared client on its own Tokio runtime and builds the
+  messages the composer sends.
+- `session.rs` holds the connected server's state as signals: the bot
+  list, the live connection, and each open chat.
+- `conversation.rs` turns the shared conversation into what a chat shows:
+  transcript rows, asks, and whether the bot is replying.
+- `bots.rs` decides each bot list row from the server's bot record.
+
+`src/ui/` holds this app's screens.
