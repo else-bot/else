@@ -5,13 +5,10 @@
 
 use chrono::{DateTime, Local, Utc};
 use else_client::request::Request;
+use else_native::screens::details;
 use else_wire::bots::Bot;
 use else_wire::conversation::BotExtras;
-use else_wire::email::AccountState;
-use else_wire::routines::{PausedReason, Routine, WatcherStatus};
-use else_wire::schedule::{
-    last_woke, watcher_deadline, watcher_last_check, watcher_next, webhook_pace,
-};
+use else_wire::routines::Routine;
 use nsh_base::{alert_dialog, nav_page};
 use nsh_core::element::header::HeaderItem;
 use nsh_core::prelude::*;
@@ -113,18 +110,7 @@ fn screen(bot: Uuid, chat: Signal<Chat>) -> NavPage {
     // The Model screen loads and retries on its own, so the row always
     // opens it, even while this screen's read is failing.
     let model_row = dynamic(move || {
-        let detail = match (model.get(), model.error()) {
-            (Some(info), _) => match info.saved {
-                Some(p) if p.own => super::model::summary(&info.providers, &p.choice),
-                Some(p) => format!(
-                    "{} (default)",
-                    super::model::summary(&info.providers, &p.choice)
-                ),
-                None => "Choose".to_owned(),
-            },
-            (None, Some(_)) => "Couldn't load".to_owned(),
-            (None, None) => "Loading…".to_owned(),
-        };
+        let detail = model.with(|info| details::model_detail(info, model.error().is_some()));
         Some(list::link_row(
             "Model",
             detail,
@@ -133,18 +119,7 @@ fn screen(bot: Uuid, chat: Signal<Chat>) -> NavPage {
     });
 
     let rules_row = dynamic(move || {
-        let (detail, any) = match (rules.get(), rules.error()) {
-            (Some(file), _) => {
-                let history = !file.history.is_empty();
-                match file.sections.len() {
-                    0 => ("None yet".to_owned(), history),
-                    1 => ("1 rule".to_owned(), true),
-                    n => (format!("{n} rules"), true),
-                }
-            }
-            (None, Some(_)) => ("Couldn't load".to_owned(), false),
-            (None, None) => ("Loading…".to_owned(), false),
-        };
+        let (detail, any) = rules.with(|file| details::rules_detail(file, rules.error().is_some()));
         Some(list::link_row(
             "Rules",
             detail,
@@ -199,9 +174,7 @@ fn screen(bot: Uuid, chat: Signal<Chat>) -> NavPage {
                                 model_row.into_element(),
                                 rules_row.into_element(),
                             ]))
-                            .child(parts::footnote(
-                                "Rules are what the bot does whenever something happens. Ask it in the chat to add or change one.",
-                            )),
+                            .child(parts::footnote(details::RULES_NOTE)),
                     )
                     .child(mute_section(bot, bot_record))
                     .child(lists)
@@ -213,14 +186,7 @@ fn screen(bot: Uuid, chat: Signal<Chat>) -> NavPage {
 /// The bot's category, opening the picker.
 fn category_row(bot: Uuid) -> impl IntoElement {
     dynamic(move || {
-        let name = session::bots().with(|b| {
-            let id =
-                b.list.iter().find(|it| it.id == bot).and_then(|it| {
-                    else_client::layout::known_category(&b.categories, it.category_id)
-                });
-            id.and_then(|id| b.categories.iter().find(|c| c.id == id))
-                .map_or_else(|| "Unassigned".to_owned(), |c| c.name.clone())
-        });
+        let name = session::bots().with(|b| details::category_name(b, bot));
         Some(list::link_row(
             "Category",
             name,
@@ -254,9 +220,7 @@ fn mute_section(bot: Uuid, record: Memo<Option<Bot>>) -> View {
         .child(parts::footnote(move || {
             request
                 .with(|r| r.error().map(str::to_owned))
-                .unwrap_or_else(|| {
-                    "A muted bot shows as unread only while it waits on you.".to_owned()
-                })
+                .unwrap_or_else(|| details::MUTE_NOTE.to_owned())
         }))
 }
 
@@ -272,9 +236,7 @@ fn delete_section(bot: Uuid, record: Memo<Option<Bot>>) -> impl IntoElement {
         session::spawn_held(async move {
             let choice = alert_dialog()
                 .title(format!("Delete {name}?"))
-                .description(
-                    "Any work in progress stops and the bot leaves your list. Its history, memory and files are kept.",
-                )
+                .description(details::DELETE_BOT)
                 .cancel("cancel", "Cancel")
                 .destructive("delete", "Delete")
                 .show()
@@ -360,33 +322,9 @@ fn item(title: String, lines: Vec<String>, warning: Option<String>, body: Option
     )
 }
 
-/// A routine's or reminder's lines: when it runs, in its own time zone,
-/// then its last run, in orange when it needs the owner.
-fn routine_item(routine: &Routine) -> View {
-    let mut lines = vec![routine.schedule()];
-    lines.extend(routine.next_run());
-    let (last, warning) = match routine.last_run_line() {
-        Some((line, true)) => (None, Some(line)),
-        Some((line, false)) => (Some(line), None),
-        None if !routine.enabled => (None, Some(paused(routine))),
-        None => (None, None),
-    };
-    lines.extend(last);
-    item(
-        routine.name.clone(),
-        lines,
-        warning,
-        Some(routine.prompt.clone()),
-    )
-}
-
-/// Why a routine without a run yet is off.
-fn paused(routine: &Routine) -> String {
-    match routine.paused_reason {
-        Some(PausedReason::Repeated) => format!("Paused after {} failed runs", routine.failed_runs),
-        Some(PausedReason::NeedsAction) => "Paused: retrying won't fix the last failure".to_owned(),
-        _ => "Paused".to_owned(),
-    }
+/// An item with its lines.
+fn lines_item(title: String, lines: details::Lines) -> View {
+    item(title, lines.lines, lines.warning, lines.body)
 }
 
 /// A list item that opens the owner's actions on it.
@@ -399,59 +337,33 @@ fn pressable(item: View, on_press: impl Fn() + 'static) -> View {
 /// A routine's or reminder's row, opening its controls.
 fn routine_row(routine: &Routine, bot: Uuid, chat: Signal<Chat>) -> View {
     let id = routine.id;
-    pressable(routine_item(routine), move || {
-        super::routine::open(bot, id, chat)
-    })
+    pressable(
+        lines_item(routine.name.clone(), details::routine_lines(routine)),
+        move || super::routine::open(bot, id, chat),
+    )
 }
 
 fn routines(extras: &BotExtras, bot: Uuid, chat: Signal<Chat>) -> View {
-    let rows = extras
-        .routines
-        .as_deref()
-        .unwrap_or_default()
-        .iter()
-        .filter(|r| r.run_at.is_none())
+    let rows = details::routines(extras)
+        .into_iter()
         .map(|r| routine_row(r, bot, chat))
         .collect();
-    list(
-        "Routines",
-        "No routines yet. Ask the bot in the chat to do something on a schedule, for example \"every weekday at 9, summarize my unread mail\".",
-        rows,
-    )
+    list("Routines", details::ROUTINES_EMPTY, rows)
 }
 
 fn reminders(extras: &BotExtras, bot: Uuid, chat: Signal<Chat>) -> View {
-    let mut due: Vec<&Routine> = extras
-        .routines
-        .as_deref()
-        .unwrap_or_default()
-        .iter()
-        .filter(|r| r.run_at.is_some())
+    let rows = details::reminders(extras)
+        .into_iter()
+        .map(|r| routine_row(r, bot, chat))
         .collect();
-    due.sort_by_key(|r| (r.run_at, r.id));
-    list(
-        "Reminders",
-        "No reminders. Ask the bot to do something once, later, for example \"in 6 hours, check how Scout is doing\".",
-        due.into_iter().map(|r| routine_row(r, bot, chat)).collect(),
-    )
+    list("Reminders", details::REMINDERS_EMPTY, rows)
 }
 
 fn watching(extras: &BotExtras, now: DateTime<Utc>, bot: Uuid) -> View {
     let today = Local::now().date_naive();
-    let rows = extras
-        .watchers
-        .iter()
-        .filter(|w| w.status != WatcherStatus::Ended)
+    let rows = details::watchers(extras)
         .map(|watcher| {
-            let until = format!(
-                "Until {}",
-                watcher_deadline(watcher.until.with_timezone(&Local), today)
-            );
-            let mut lines = vec![capitalized(watcher_last_check(watcher, now))];
-            lines.extend(watcher_next(watcher, now).map(|next| format!("{until} · {next}")));
-            if lines.len() == 1 {
-                lines.push(until);
-            }
+            let lines = details::watcher_lines(watcher, now, today);
             let (id, purpose) = (watcher.id, watcher.purpose.clone());
             pressable(
                 item(watcher.purpose.clone(), lines, None, None),
@@ -459,81 +371,34 @@ fn watching(extras: &BotExtras, now: DateTime<Utc>, bot: Uuid) -> View {
             )
         })
         .collect();
-    list(
-        "Watching",
-        "Nothing being watched. Ask the bot to keep an eye on something, for example \"tell me when the build turns green\".",
-        rows,
-    )
-}
-
-fn capitalized(line: String) -> String {
-    let mut chars = line.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => line,
-    }
+    list("Watching", details::WATCHING_EMPTY, rows)
 }
 
 fn triggers(extras: &BotExtras, bot: Uuid) -> View {
-    let woke = |at: Option<DateTime<Utc>>| at.map(last_woke);
-    let parse = |at: &Option<String>| at.as_deref().and_then(|at| at.parse().ok());
     let mail = extras.mail_triggers.iter().map(|t| {
-        let mut lines = vec!["Email · New mail".to_owned()];
-        if !t.wake {
-            lines.push("Off".to_owned());
-        }
-        lines.extend(woke(parse(&t.last_woke_at)));
-        let warning = (t.state == AccountState::Paused).then(|| "Inbox paused".to_owned());
         let trigger = t.clone();
         pressable(
-            item(t.address.clone(), lines, warning, t.instructions.clone()),
+            lines_item(t.address.clone(), details::mail_lines(t)),
             move || super::automation::mail(bot, trigger.clone()),
         )
     });
     let social = extras.social_triggers.iter().map(|t| {
-        let connection = t
-            .username
-            .as_ref()
-            .map(|u| format!("@{u}"))
-            .unwrap_or_else(|| t.connection_name.clone());
-        let mut lines = vec![format!(
-            "{} · {connection} · {}",
-            t.provider.label(),
-            t.wake.label()
-        )];
-        if !t.enabled {
-            lines.push("Off".to_owned());
-        }
-        lines.extend(woke(parse(&t.last_woke_at)));
         let trigger = t.clone();
         pressable(
-            item(
-                t.title().to_owned(),
-                lines,
-                None,
-                Some(t.instructions.clone()),
-            ),
+            lines_item(t.title().to_owned(), details::social_lines(t)),
             move || super::automation::social(bot, trigger.clone()),
         )
     });
     let webhooks = extras.webhooks.iter().map(|w| {
-        let mut lines = vec![format!(
-            "Webhook · {}",
-            webhook_pace(w.min_interval_minutes)
-        )];
-        if !w.enabled {
-            lines.push("Off".to_owned());
-        }
-        lines.extend(woke(w.last_wake.as_ref().map(|wake| wake.woke_at)));
         let hook = w.clone();
         pressable(
-            item(w.name.clone(), lines, None, Some(w.prompt.clone())),
+            lines_item(w.name.clone(), details::webhook_lines(w)),
             move || super::automation::webhook(bot, hook.clone()),
         )
     });
     list(
         "Triggers",
-        "No triggers yet. Ask the bot to react to something, for example \"wake up when new mail arrives from my accountant\".",
+        details::TRIGGERS_EMPTY,
         mail.chain(social).chain(webhooks).collect(),
     )
 }

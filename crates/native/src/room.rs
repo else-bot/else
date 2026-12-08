@@ -154,6 +154,13 @@ pub fn open(bot: Uuid) -> Result<(), String> {
     Ok(())
 }
 
+/// The open chat's owner and conversation, for screens that show its
+/// lists (`crate::screens`).
+pub(crate) fn chat(bot: Uuid) -> Result<(Owner, Signal<Chat>), String> {
+    let room = room(bot)?;
+    Ok((room.owner, room.chat))
+}
+
 /// Counts one page of `bot` fewer; the last closes the chat.
 pub fn close(bot: Uuid) {
     let Ok(room) = room(bot) else { return };

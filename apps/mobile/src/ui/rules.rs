@@ -4,8 +4,10 @@
 //! one. Restoring saves a new version; the server refuses it when the rules
 //! moved on meanwhile, so the owner restores what they looked at.
 
-use chrono::{DateTime, Local, Utc};
-use else_wire::rules::{DiffOp, RuleAuthor, RulesFile, RulesVersion};
+use else_native::screens::rules::{
+    HISTORY_NOTE, NO_RULES, RESTORE_NOTE, RULES_NOTE, byline, target,
+};
+use else_wire::rules::{DiffOp, RulesFile};
 use nsh_base::{alert_dialog, nav_page};
 use nsh_core::prelude::*;
 use uuid::Uuid;
@@ -17,38 +19,6 @@ use else_client::request::Request;
 
 pub fn open(bot: Uuid, rules: Resource<RulesFile, String>) {
     super::push(format!("rules-{bot}"), move || screen(bot, rules));
-}
-
-fn when(at: DateTime<Utc>) -> String {
-    let local = at.with_timezone(&Local);
-    if local.date_naive() == Local::now().date_naive() {
-        local.format("today %H:%M").to_string()
-    } else {
-        local.format("%b %-d").to_string()
-    }
-}
-
-fn bot_name(bot: Uuid) -> String {
-    session::bots().with_untracked(|b| {
-        b.list
-            .iter()
-            .find(|it| it.id == bot)
-            .map_or_else(|| "The bot".to_owned(), |it| it.name.clone())
-    })
-}
-
-/// "v4 · You · today 09:12", and "Undone" when the owner undid it.
-fn byline(bot: Uuid, version: &RulesVersion) -> String {
-    let by = if version.author == RuleAuthor::Owner {
-        "You".to_owned()
-    } else {
-        bot_name(bot)
-    };
-    let mut line = format!("v{} · {by} · {}", version.version, when(version.created_at));
-    if let Some(at) = version.undone_at {
-        line.push_str(&format!(" · Undone {}", when(at)));
-    }
-    line
 }
 
 fn screen(bot: Uuid, rules: Resource<RulesFile, String>) -> NavPage {
@@ -96,24 +66,13 @@ fn screen(bot: Uuid, rules: Resource<RulesFile, String>) -> NavPage {
             view()
                 .gap_6()
                 .child(if sections.is_empty() {
-                    parts::footnote("No rules right now.").into_element()
+                    parts::footnote(NO_RULES).into_element()
                 } else {
-                    list::section(
-                        Some("Rules"),
-                        sections,
-                        Some("Ask the bot in the chat to add, change or remove a rule.".to_owned()),
-                    )
-                    .into_element()
+                    list::section(Some("Rules"), sections, Some(RULES_NOTE.to_owned()))
+                        .into_element()
                 })
                 .child((!history.is_empty()).then(|| {
-                    list::section(
-                        Some("History"),
-                        history,
-                        Some(
-                            "Open a version to see what changed, and to undo or restore it."
-                                .to_owned(),
-                        ),
-                    )
+                    list::section(Some("History"), history, Some(HISTORY_NOTE.to_owned()))
                 })),
         )
     });
@@ -135,37 +94,13 @@ fn open_version(bot: Uuid, version: i64, rules: Resource<RulesFile, String>) {
     });
 }
 
-/// The version to restore from this one, and its button: Undo on the
-/// newest restores the one before it (or clears the rules), Restore on an
-/// older one brings it back.
-fn target(file: &RulesFile, version: i64) -> Option<(i64, String)> {
-    if version == file.version {
-        let previous = version - 1;
-        if previous < 0 {
-            return None;
-        }
-        Some((
-            previous,
-            if previous == 0 {
-                "Clear All Rules".to_owned()
-            } else {
-                "Undo This Change".to_owned()
-            },
-        ))
-    } else {
-        Some((version, format!("Restore v{version}")))
-    }
-}
-
 fn version_screen(bot: Uuid, number: i64, rules: Resource<RulesFile, String>) -> NavPage {
     let request = signal(Request::<(i64, i64)>::Idle);
     let restore = move |target: i64, expected: i64, label: String| {
         session::spawn_held(async move {
             let choice = alert_dialog()
                 .title(format!("{label}?"))
-                .description(
-                    "This saves a new version of the rules. The bot follows it from its next turn.",
-                )
+                .description(RESTORE_NOTE)
                 .cancel("cancel", "Cancel")
                 .action("restore", label)
                 .show()
@@ -278,24 +213,4 @@ fn version_screen(bot: Uuid, number: i64, rules: Resource<RulesFile, String>) ->
                 .bg(colors::background())
                 .child(view().py_6().gap_4().child(body).child(message)),
         )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    fn file(version: i64) -> RulesFile {
-        serde_json::from_value(json!({
-            "version": version, "markdown": "", "sections": [], "history": [],
-        }))
-        .unwrap()
-    }
-
-    #[test]
-    fn the_newest_version_undoes_and_an_older_one_restores() {
-        assert_eq!(target(&file(3), 3), Some((2, "Undo This Change".into())));
-        assert_eq!(target(&file(1), 1), Some((0, "Clear All Rules".into())));
-        assert_eq!(target(&file(3), 2), Some((2, "Restore v2".into())));
-    }
 }

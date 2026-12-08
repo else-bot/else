@@ -3,9 +3,7 @@
 //! on or off, quiet runs, retrying a failure or clearing it, and deleting.
 //! It shows the routine from the open chat, so it follows live updates.
 
-use std::collections::HashMap;
-
-use else_wire::routines::{PausedReason, Routine};
+use else_native::screens::routine::{self as logic, Change, retryable};
 use nsh_base::{alert_dialog, nav_page};
 use nsh_core::prelude::*;
 use uuid::Uuid;
@@ -15,15 +13,6 @@ use super::parts::{self, colors};
 use super::session::{self, Chat};
 use else_client::request::Request;
 
-/// Retries sent whose answer is not in yet, by routine: reopening the
-/// screen resends the same request instead of queueing another run.
-#[derive(Clone, Default, PartialEq)]
-struct PendingRetries(HashMap<Uuid, Uuid>);
-
-fn pending_retries() -> Signal<PendingRetries> {
-    global::<PendingRetries>()
-}
-
 /// Keyed by its bot too, so the bot's screens close together.
 fn key(bot: Uuid, routine: Uuid) -> String {
     format!("routine-{bot}-{routine}")
@@ -31,40 +20,6 @@ fn key(bot: Uuid, routine: Uuid) -> String {
 
 pub fn open(bot: Uuid, routine: Uuid, chat: Signal<Chat>) {
     super::push(key(bot, routine), move || screen(bot, routine, chat));
-}
-
-/// What the screen asks of the server. Each is safe to repeat: switches
-/// carry their value, Retry its request ID.
-#[derive(Debug, Clone, PartialEq)]
-enum Change {
-    Enable(bool),
-    Quiet(bool),
-    Retry(Uuid),
-    /// The failures shown, named by the routine's `failure_revision`.
-    ClearFailures(i64),
-    Delete,
-}
-
-/// Whether the owner may run it again now: failures not cleared, or
-/// else.bot paused it. The API accepts a retry under the same rule.
-fn retryable(routine: &Routine) -> bool {
-    routine.failed_runs > 0 || (!routine.enabled && routine.paused_reason.is_some())
-}
-
-fn why_paused(routine: &Routine) -> Option<String> {
-    if routine.enabled {
-        return None;
-    }
-    Some(match routine.paused_reason {
-        Some(PausedReason::Repeated) => format!(
-            "else.bot paused it after {} failed runs.",
-            routine.failed_runs
-        ),
-        Some(PausedReason::NeedsAction) => {
-            "else.bot paused it: retrying won't fix the last failure.".to_owned()
-        }
-        _ => "Off. It won't run until you turn it on.".to_owned(),
-    })
 }
 
 fn screen(bot: Uuid, id: Uuid, chat: Signal<Chat>) -> NavPage {
@@ -98,20 +53,7 @@ fn screen(bot: Uuid, id: Uuid, chat: Signal<Chat>) -> NavPage {
         session::submit(
             request,
             change,
-            move |change| async move {
-                match change {
-                    Change::Enable(on) => client.set_routine_enabled(bot, id, on).await.map(drop),
-                    Change::Quiet(on) => client.set_routine_quiet(bot, id, on).await.map(drop),
-                    Change::Retry(request_id) => {
-                        client.retry_routine(bot, id, request_id).await.map(drop)
-                    }
-                    Change::ClearFailures(seen) => client
-                        .dismiss_routine_failures(bot, id, seen)
-                        .await
-                        .map(drop),
-                    Change::Delete => client.delete_routine(bot, id).await,
-                }
-            },
+            move |change| change.send(client, bot, id),
             // The bot's update brings the routine as the server saved it.
             move |()| {
                 request.try_set(Request::Idle);
@@ -124,23 +66,14 @@ fn screen(bot: Uuid, id: Uuid, chat: Signal<Chat>) -> NavPage {
     let retry = move || {
         // The same request ID until the server answered, even across a
         // reopened screen.
-        let request_id = pending_retries().with_untracked(|p| p.0.get(&id).copied());
-        let request_id = request_id.unwrap_or_else(|| {
-            let fresh = Uuid::new_v4();
-            pending_retries().update(|p| {
-                p.0.insert(id, fresh);
-            });
-            fresh
-        });
+        let request_id = logic::retry_id(id);
         let client = session::server().client.clone();
         session::submit(
             request,
             Change::Retry(request_id),
             move |_| async move { client.retry_routine(bot, id, request_id).await.map(drop) },
             move |()| {
-                pending_retries().update(|p| {
-                    p.0.remove(&id);
-                });
+                logic::retried(id);
                 request.try_set(Request::Idle);
             },
         );
@@ -154,11 +87,7 @@ fn screen(bot: Uuid, id: Uuid, chat: Signal<Chat>) -> NavPage {
         spawn(async move {
             let choice = alert_dialog()
                 .title(format!("Delete {name}?"))
-                .description(if reminder {
-                    "The reminder leaves the list and its task won't run. A run already in progress finishes."
-                } else {
-                    "The routine leaves the list and won't run again. A run already in progress finishes."
-                })
+                .description(logic::delete_note(reminder))
                 .cancel("cancel", "Cancel")
                 .destructive("delete", "Delete")
                 .show()
@@ -171,7 +100,7 @@ fn screen(bot: Uuid, id: Uuid, chat: Signal<Chat>) -> NavPage {
 
     let body = dynamic(move || {
         let Some(current) = routine.get() else {
-            return Some(parts::footnote("This routine is no longer on the list.").into_element());
+            return Some(parts::footnote(logic::GONE).into_element());
         };
         let reminder = current.run_at.is_some();
         let mut when = vec![current.schedule()];
@@ -231,14 +160,7 @@ fn screen(bot: Uuid, id: Uuid, chat: Signal<Chat>) -> NavPage {
                                 )
                             })),
                         ))
-                        .child(parts::footnote(why_paused(&current).unwrap_or_else(|| {
-                            if reminder {
-                                "It runs once, then leaves the list.".to_owned()
-                            } else {
-                                "With Only Post News, a run with nothing new stays silent."
-                                    .to_owned()
-                            }
-                        }))),
+                        .child(parts::footnote(logic::note(&current))),
                 )
                 .child((can_retry || failed).then(|| {
                     list::card(
