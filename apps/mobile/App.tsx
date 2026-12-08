@@ -8,6 +8,8 @@ import { Session } from "else-native";
 import { link, ready } from "else-native/session";
 import { newStack } from "./app/nav";
 import { BotList } from "./app/pages/BotList";
+import { FormSheet } from "./app/pages/BotForm";
+import { CategoryEditorPage, CategoryList, CategoryPickerPage } from "./app/pages/Categories";
 import { Chat } from "./app/pages/Chat";
 import { Soon } from "./app/pages/Soon";
 import { Connect } from "./app/pages/Connect";
@@ -27,24 +29,37 @@ const session = computed(() => link().session);
 function Connected() {
   const stack = newStack();
   return (
-    <NavStack state={stack} class="flex-1">
-      {(route) => {
-        switch (route.name) {
-          case "bots":
-            return <BotList />;
-          case "chat":
-            return <Chat bot={route.bot} title={route.title} />;
-          case "details":
-            return <Soon title="Details" />;
-          case "search":
-            return <Soon title="Search" />;
-          case "mail":
-            return <Soon title={route.subject} />;
-          case "add-server":
-            return <Connect first={false} />;
-        }
-      }}
-    </NavStack>
+    <View class="flex-1">
+      <NavStack state={stack} class="flex-1">
+        {(route) => {
+          switch (route.name) {
+            case "bots":
+              return <BotList />;
+            case "chat":
+              return <Chat bot={route.bot} title={route.title} />;
+            case "details":
+              return <Soon title="Details" />;
+            case "search":
+              return <Soon title="Search" />;
+            case "mail":
+              return <Soon title={route.subject} />;
+            case "add-server":
+              return <Connect first={false} />;
+            // Presented in the form sheet (`nav().push` diverts them).
+            case "new-bot":
+            case "edit-bot":
+              return <Soon title="" />;
+            case "categories":
+              return <CategoryList />;
+            case "category":
+              return <CategoryEditorPage route={route} />;
+            case "category-picker":
+              return <CategoryPickerPage bot={route.bot} />;
+          }
+        }}
+      </NavStack>
+      <FormSheet />
+    </View>
   );
 }
 

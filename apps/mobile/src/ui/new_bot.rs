@@ -7,7 +7,6 @@ use else_wire::settings::{Capabilities, ProfileChoice, ProviderInfo};
 use nsh_base::{input, nav_page};
 use nsh_core::element::header::HeaderItem;
 use nsh_core::prelude::*;
-use uuid::Uuid;
 
 use super::list;
 use super::model;
@@ -16,35 +15,9 @@ use super::session;
 use else_client::request::Request;
 
 use else_native::api::CreateBotRequest;
+use else_native::bot_forms::{create_request, profile_summary, random_avatar};
 
 pub const KEY: &str = "new-bot";
-
-/// The request that creates the bot the owner asked for: the one whose
-/// outcome is unknown when it asks for the same bot again, which the server
-/// takes once under its request ID, else a new one.
-fn create_request(
-    unconfirmed: Option<&CreateBotRequest>,
-    name: String,
-    avatar: Avatar,
-    profile: Option<ProfileChoice>,
-) -> CreateBotRequest {
-    match unconfirmed {
-        Some(request)
-            if request.name == name
-                && request.avatar == Some(avatar)
-                && request.profile == profile =>
-        {
-            request.clone()
-        }
-        _ => CreateBotRequest {
-            request_id: Uuid::new_v4(),
-            name,
-            profile,
-            category_id: None,
-            avatar: Some(avatar),
-        },
-    }
-}
 
 pub fn open() {
     super::sheet::present(KEY, || super::sheet::page(screen(Handle::current())));
@@ -52,10 +25,7 @@ pub fn open() {
 
 fn screen(sheet: Handle) -> NavPage {
     let name = signal(String::new());
-    let start = Avatar {
-        shape: AvatarShape::ALL[usize::from(Uuid::new_v4().as_bytes()[0]) % 12],
-        color: AvatarColor::ALL[usize::from(Uuid::new_v4().as_bytes()[0]) % 12],
-    };
+    let start = random_avatar();
     let picked = signal(start.color);
     let shape = signal(start.shape);
     let look = move || Avatar {
@@ -303,7 +273,9 @@ fn model_row(
             (None, None) => ("Loading…".to_owned(), None),
             (None, Some(_)) => ("The server's default".to_owned(), None),
             (Some(caps), _) => match (caps.offered(), model.get()) {
-                (providers, Some(choice)) => (model::summary(&providers, &choice), Some(providers)),
+                (providers, Some(choice)) => {
+                    (profile_summary(&providers, &choice), Some(providers))
+                }
                 (providers, None) if providers.is_empty() => {
                     ("No provider lists models".to_owned(), None)
                 }

@@ -9,6 +9,8 @@ use nsh_core::element::header::HeaderItem;
 use nsh_core::prelude::*;
 use uuid::Uuid;
 
+use else_native::categories::{bots_label, delete_description, reordered};
+
 use super::list;
 use super::parts::{self, colors};
 use super::session;
@@ -30,13 +32,6 @@ fn count(category: Option<Uuid>) -> usize {
             })
             .count()
     })
-}
-
-fn bots_label(n: usize) -> String {
-    match n {
-        1 => "1 bot".to_owned(),
-        n => format!("{n} bots"),
-    }
 }
 
 /// The categories, in the owner's order, each opening its editor.
@@ -205,16 +200,9 @@ fn editor(category: Option<Uuid>) -> NavPage {
             return;
         }
         let seen: Vec<Uuid> = categories().iter().map(|c| c.id).collect();
-        let mut ids = seen.clone();
-        let Some(at) = ids.iter().position(|c| *c == id) else {
+        let Some(ids) = reordered(&seen, id, by) else {
             return;
         };
-        let to = at.saturating_add_signed(by).min(ids.len() - 1);
-        if to == at {
-            return;
-        }
-        ids.remove(at);
-        ids.insert(to, id);
         send(Edit::Reorder(Uuid::new_v4(), ids, seen), false);
     };
     let place = move || {
@@ -233,11 +221,7 @@ fn editor(category: Option<Uuid>) -> NavPage {
         spawn(async move {
             let choice = alert_dialog()
                 .title(format!("Delete {label}?"))
-                .description(match moved {
-                    0 => "Only the grouping is deleted. It has no bots.".to_owned(),
-                    1 => "Only the grouping is deleted. Its bot moves to Unassigned.".to_owned(),
-                    n => format!("Only the grouping is deleted. Its {n} bots move to Unassigned."),
-                })
+                .description(delete_description(moved))
                 .cancel("cancel", "Cancel")
                 .destructive("delete", "Delete")
                 .show()
