@@ -22,5 +22,6 @@ fn native(registry: &mut nsh_core::prelude::Registry) {
         .register::<avatar::BotAvatar>()
         .module::<tsx::Session>()
         .module::<tsx::Chats>()
+        .module::<asks::Asks>()
         .register::<asks::social::QrCode>();
 }

@@ -2,7 +2,7 @@
 // notice, a skill, a connection. Each reflects the server: once settled, its
 // turn's update replaces it with a receipt. Their requests are Rust's
 // (`Chats`), so a resend after a lost answer repeats the same request.
-import { signal, Text, View } from "nsh";
+import { computed, signal, Text, untracked, View } from "nsh";
 import { AlertDialog, Button, Input } from "nsh/base";
 import { type AskItem, Chats } from "else-native";
 import { ConnectionCard } from "./ConnectionCard";
@@ -10,7 +10,12 @@ import { SkillCard } from "./SkillCard";
 import { SocialCard } from "./SocialCard";
 
 export function AskCard(props: { bot: string; ask: AskItem }) {
-  return <View>{() => card(props.bot, () => props.ask)}</View>;
+  // Made again only for another card, as a reused cell shows; an update of
+  // this one reaches it through its props. A settled card's line can go
+  // before its view does: it keeps the last card meanwhile.
+  const ask = computed<AskItem>((previous) => props.ask ?? previous!);
+  const shape = computed(() => (ask() ? `${ask().kind}:${ask().key}` : ""));
+  return <View>{() => (shape() ? untracked(() => card(props.bot, ask)) : null)}</View>;
 }
 
 function card(bot: string, ask: () => AskItem) {

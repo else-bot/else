@@ -22,10 +22,16 @@ use crate::conversation::{self, Outcome, Row};
 use crate::session::{self, Chat};
 
 mod cards;
+mod cards_more;
 pub use cards::{
     AskItem, ChoiceItem, DraftCard, NoticeCard, QuestionCard, SecretCard, answer_question,
     answer_secret, discard_draft, dismiss_notice, edit_draft, reply_notice, reset as reset_card,
     send_draft,
+};
+pub use cards_more::{
+    ConnectionCard, PairingItem, ReuseItem, SkillCard, SkillFileItem, SkillFiles, SocialCard,
+    connect_social, connection_press, decline_connection, decline_skill, decline_social,
+    install_skill, new_pairing, set_skill_scope, skill_files, use_connection,
 };
 
 /// The message the next one replies to: who wrote it and its text.
@@ -110,6 +116,8 @@ struct Room {
     reactions: RefCell<HashMap<(Uuid, bool), Uuid>>,
     /// Each card's request, by the card's key.
     cards: RefCell<HashMap<String, Signal<Request<cards::CardOp>>>>,
+    /// The skill, social and connection cards' state, by key.
+    more: cards_more::More,
 }
 
 thread_local! {
@@ -146,6 +154,7 @@ pub fn open(bot: Uuid) -> Result<(), String> {
                 retries: signal(HashMap::new()),
                 reactions: RefCell::default(),
                 cards: RefCell::default(),
+                more: cards_more::More::default(),
             }
         })
     });

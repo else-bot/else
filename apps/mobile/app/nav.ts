@@ -8,6 +8,8 @@ export type Route =
   | { name: "details"; bot: string }
   | { name: "search"; bot: string }
   | { name: "mail"; mail: string; subject: string }
+  | { name: "skill-files"; bot: string; key: string; title: string }
+  | { name: "skill-file"; path: string; body: string }
   | { name: "add-server" };
 
 let current: NavStackState<Route> | null = null;
