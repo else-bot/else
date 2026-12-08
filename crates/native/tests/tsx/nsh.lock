@@ -1,0 +1,14 @@
+{
+  "version": 2,
+  "packages": [
+    {
+      "name": "else-native",
+      "version": "0.0.30",
+      "path": "../..",
+      "module": "else-native",
+      "exports": {
+        "else-native/session": "ts/session.ts"
+      }
+    }
+  ]
+}

@@ -15,8 +15,8 @@ use nsh_core::prelude::*;
 use uuid::Uuid;
 
 use super::parts::colors;
-use crate::conversation::Ask;
 use else_client::request::Request;
+use else_native::conversation::Ask;
 
 pub fn card(bot: Uuid, ask: Ask) -> AnyElement {
     match ask {

@@ -1,0 +1,6 @@
+{
+  "nsh": ">=0.8.1",
+  "exports": {
+    "else-native/session": "ts/session.ts"
+  }
+}

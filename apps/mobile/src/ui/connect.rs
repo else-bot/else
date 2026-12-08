@@ -6,8 +6,6 @@ use nsh_core::prelude::*;
 
 use super::parts::{self, SERVER, colors};
 use super::session;
-use crate::api::ClientError;
-use crate::server::Profile;
 
 /// Where the connect form is.
 #[derive(Clone, PartialEq)]
@@ -44,27 +42,11 @@ fn page(first: bool) -> NavPage {
         if !ready.get_untracked() {
             return;
         }
-        let profile = match Profile::parse(&address.get_untracked(), &key.get_untracked()) {
-            Ok(profile) => profile,
-            Err(err) => return step.set(Step::Failed(err)),
-        };
-        let client = match crate::api::connect(&profile) {
-            Ok(client) => client,
-            Err(err) => return step.set(Step::Failed(err)),
-        };
+        let (address, key) = (address.get_untracked(), key.get_untracked());
         step.set(Step::Checking);
         spawn(async move {
-            match client.bots().await {
-                Ok(_) => {
-                    if let Err(err) = session::connect(profile) {
-                        step.set(Step::Failed(err));
-                    }
-                }
-                Err(ClientError::Unauthorized) => step.set(Step::Failed(
-                    "The server rejected this owner key. Copy it again from ~/.else/data/owner-token."
-                        .into(),
-                )),
-                Err(err) => step.set(Step::Failed(err.to_string())),
+            if let Err(err) = session::add_server(&address, &key).await {
+                step.set(Step::Failed(err));
             }
         });
     };

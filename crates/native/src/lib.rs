@@ -1,0 +1,18 @@
+//! else.bot's client layer for the NSH apps (iOS now, the desktop next):
+//! the server connection, the saved servers, and the connected server's
+//! state as signals. Rust screens use it directly; TSX imports it as
+//! `else-native`.
+
+pub mod api;
+pub mod bots;
+pub mod conversation;
+pub mod mentions;
+pub mod server;
+pub mod session;
+pub mod tsx;
+
+/// What TSX imports from `else-native`.
+#[nsh_core::prelude::native_module("else-native")]
+fn native(registry: &mut nsh_core::prelude::Registry) {
+    registry.module::<tsx::Session>();
+}

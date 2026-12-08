@@ -1,0 +1,7 @@
+{
+  "name": "else-native-tests",
+  "id": "bot.else.native-tests",
+  "dependencies": {
+    "else-native": { "path": "../.." }
+  }
+}

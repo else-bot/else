@@ -17,8 +17,8 @@ use else_client::api::ReadCommand;
 
 use else_client::request::Request;
 
-use crate::api::Message;
-use crate::conversation::{self, Ask, Outcome, Retry, Row};
+use else_native::api::Message;
+use else_native::conversation::{self, Ask, Outcome, Retry, Row};
 
 pub fn screen(bot: Uuid, name: String) -> NavPage {
     let chat = session::open_chat(bot);
@@ -315,7 +315,7 @@ fn owner_bubble(bot: Uuid, line: Memo<Option<Line>>) -> impl IntoElement {
                     let shown = row_text(line)();
                     let words = else_client::reply::Replying::parse(&shown)
                         .map_or_else(|| shown.clone(), |read| read.body.to_owned());
-                    let pieces = crate::mentions::plain(&words, &mention_bots());
+                    let pieces = else_native::mentions::plain(&words, &mention_bots());
                     Some(
                         text("")
                             .children(pieces.into_iter().map(|(piece, mention)| {
@@ -423,7 +423,10 @@ fn bot_bubble(line: Memo<Option<Line>>) -> impl IntoElement {
         .child(
             text_view()
                 .markdown(move || {
-                    SharedString::from(crate::mentions::markdown(&markdown(), &mention_bots()))
+                    SharedString::from(else_native::mentions::markdown(
+                        &markdown(),
+                        &mention_bots(),
+                    ))
                 })
                 .options(move || MarkdownOptions {
                     streaming: streaming.get(),

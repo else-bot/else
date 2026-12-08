@@ -15,7 +15,7 @@ use super::parts::{self, colors};
 use super::session;
 use else_client::request::Request;
 
-use crate::api::CreateBotRequest;
+use else_native::api::CreateBotRequest;
 
 pub const KEY: &str = "new-bot";
 

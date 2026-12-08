@@ -20,7 +20,7 @@ use else_client::request::Request;
 
 use std::sync::Arc;
 
-use crate::api::{Client, ClientError};
+use else_native::api::{Client, ClientError};
 
 /// A profile in a few words, such as "Claude Opus 5.5, High".
 pub fn summary(providers: &[ProviderInfo], choice: &ProfileChoice) -> String {
@@ -382,7 +382,7 @@ fn shown(providers: &[ProviderInfo], saved: Option<&BotProfile>) -> Option<Profi
 
 /// Reads the profile back after a save whose outcome is unknown.
 async fn reconcile(
-    client: &std::sync::Arc<crate::api::Client>,
+    client: &std::sync::Arc<else_native::api::Client>,
     bot: Uuid,
     tried: &ProfileChoice,
     loaded: Option<&BotProfile>,
