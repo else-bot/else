@@ -1,7 +1,7 @@
 //! An event wait's subscription. Push comes first; polling takes over when
 //! the event offers only that, or push keeps failing or is refused. The
 //! wait's status calls run on schedule meanwhile, so an event that never
-//! arrives costs at most one interval.
+//! arrives leaves the wait to them.
 
 use std::sync::Arc;
 use std::time::Duration;

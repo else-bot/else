@@ -312,7 +312,9 @@ pub async fn due(
 }
 
 /// Record one check of a pending wait and settle it when the job left its
-/// running values, failed for good, or ran out of time. Settling requeues
+/// running values, failed for good, or ran out of time. Transient failures
+/// end a wait only when no event is watched for it, since the event can
+/// still say the job stopped while its status tool is out. Settling requeues
 /// the waiting turn. A wait no longer pending is left as it is, so a check
 /// that races a cancellation changes nothing. A check that sees the job
 /// running closes `wait.gap`; a check chosen before a newer gap leaves that
@@ -333,7 +335,8 @@ pub async fn record(pool: &SqlitePool, wait: &Due, check: &Check) -> Result<bool
              last_result = ?2,
              status = CASE
                  WHEN ?4 THEN 'finished'
-                 WHEN ?3 AND (?5 OR failures + 1 >= ?6) THEN 'failed'
+                 WHEN ?3 AND (?5 OR (failures + 1 >= ?6
+                     AND coalesce(event_status = 'dropped', 1))) THEN 'failed'
                  WHEN deadline_at <= strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now') THEN 'expired'
                  ELSE 'pending' END,
              next_check_at = CASE WHEN event_status = 'gap' AND event_gap IS NOT ?7

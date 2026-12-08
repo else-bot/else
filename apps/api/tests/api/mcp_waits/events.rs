@@ -381,6 +381,34 @@ async fn a_job_whose_event_never_arrives_settles_on_the_next_status_check() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_status_outage_does_not_end_a_wait_whose_event_still_watches() {
+    let server = Server::new(true, &["push", "poll"]);
+    let (h, _, turn, parked, _) = parked(&server).await;
+    let app = &h.app;
+    assert_eq!(
+        parked["event"]["next"],
+        "else.bot also checks the status tool every 15 seconds, in case the event never \
+         arrives; nothing else to do.",
+        "{parked}"
+    );
+    server.fail_status.store(true, Ordering::SeqCst);
+    for check in 2..=5 {
+        check_now(app).await;
+        until_count("a failed status call", &server.status_calls, check).await;
+    }
+    common::until(
+        "the fourth failed check is recorded",
+        common::poll(|| async { (wait_row(app, turn).await.2 >= 4).then_some(()) }),
+    )
+    .await;
+    assert_eq!(wait_row(app, turn).await.0, "pending");
+
+    server.publish("t1");
+    app.wait_turn(turn, &["completed"]).await;
+    assert_eq!(wait_row(app, turn).await.0, "finished");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_event_wait_settles_when_its_event_arrives() {
     let server = Server::new(true, &["webhook", "push", "poll"]);
     let (h, _, turn, parked, listed) = parked(&server).await;

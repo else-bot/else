@@ -550,9 +550,14 @@ async fn park(state: &AppState, grant: &Grant, args: &Value) -> ToolResult {
     if spec.event.is_some() {
         let watching = mcp_waits::event_status(&state.db, created.id()).await;
         value["event"] = match (watching, &watch) {
-            (Ok(Some(EventStatus::Watching | EventStatus::Gap)), _) => {
-                json!({ "status": "watching" })
-            }
+            (Ok(Some(EventStatus::Watching | EventStatus::Gap)), _) => json!({
+                "status": "watching",
+                "next": format!(
+                    "else.bot also checks the status tool every {} seconds, in case the \
+                     event never arrives; nothing else to do.",
+                    spec.interval_seconds
+                ),
+            }),
             (watching, watch) => {
                 let reason = match (watching, watch) {
                     (_, Some(Err(failure))) => failure.message().to_owned(),
