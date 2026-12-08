@@ -173,12 +173,17 @@ mod tests {
                 .fetch_one(&pool)
                 .await
                 .unwrap();
-        let words: Vec<&str> = view.split_whitespace().collect();
-        let in_view: BTreeSet<&str> = words
-            .windows(2)
-            .filter(|pair| pair[0].eq_ignore_ascii_case("from"))
-            .map(|pair| pair[1])
-            .collect();
+        // Each branch's own FROM, not one inside a subquery of its columns.
+        let mut depth = 0i32;
+        let mut previous = "";
+        let mut in_view = BTreeSet::new();
+        for word in view.split_whitespace() {
+            if depth == 0 && previous.eq_ignore_ascii_case("from") {
+                in_view.insert(word);
+            }
+            depth += word.matches('(').count() as i32 - word.matches(')').count() as i32;
+            previous = word;
+        }
         let held: BTreeSet<&str> = Hold::ALL.iter().map(|hold| hold.table()).collect();
         assert_eq!(in_view, held, "{view}");
     }
