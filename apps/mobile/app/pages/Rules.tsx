@@ -131,7 +131,7 @@ export function RulesVersion(props: { bot: string; version: number }) {
                     <View class="py-2">
                       {now.diff.map((line) => (
                         <Text
-                          class={`select-text px-4 py-0.5 font-mono text-[13px] leading-[18px] ${
+                          class={`select-text px-4 py-0.5 font-[Menlo] text-[13px] leading-[18px] ${
                             line.tone === "add"
                               ? "text-primary"
                               : line.tone === "remove"

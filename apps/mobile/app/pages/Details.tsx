@@ -185,7 +185,6 @@ function Item(props: { bot: string; item: DetailsItem }) {
   return (
     <Button
       onPress={() => act(props.bot, item)}
-      accessibilityLabel={[item.title, ...item.lines, item.warning].filter(Boolean).join(", ")}
       class="gap-0.5 px-4 py-[11px] active:bg-muted"
     >
       <Text class="text-[17px] text-foreground">{item.title}</Text>

@@ -748,9 +748,14 @@ impl Details {
         let _ = cx;
         let bot = uuid(&bot, "bot")?;
         let page = page(bot)?;
-        let held = page.clone();
+        // Weak: the memo is kept in the page it reads.
+        let held = Rc::downgrade(&page);
         Ok(page.memo("details".into(), move || {
-            computed(move || details_state(bot, &held))
+            computed(move || {
+                held.upgrade()
+                    .map(|page| details_state(bot, &page))
+                    .unwrap_or_default()
+            })
         }))
     }
 
@@ -873,9 +878,12 @@ impl Details {
         let id = uuid(&routine, "routine")?;
         let page = page(bot)?;
         let request = page.request(&page.changes, id);
-        let held = page.clone();
+        let held = Rc::downgrade(&page);
         Ok(page.memo(format!("routine-{id}"), move || {
             computed(move || {
+                let Some(held) = held.upgrade() else {
+                    return RoutineState::default();
+                };
                 let loaded = held.chat(|c| matches!(c, Chat::Ready(_))).unwrap_or(false);
                 let current = find_routine(&held, id);
                 let mut state = routine_state(current.as_ref(), loaded);
