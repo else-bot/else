@@ -50,6 +50,12 @@ pub struct Server {
 }
 
 impl Server {
+    /// `text` without the owner key, for errors a server or proxy may have
+    /// quoted the request in.
+    fn redact(&self, text: String) -> String {
+        text.replace(self.profile.token.expose(), "<owner key>")
+    }
+
     fn chat(&self, bot: Uuid) -> Option<Signal<Chat>> {
         self.chats.borrow().get(&bot).copied()
     }
@@ -135,19 +141,23 @@ pub fn resume(profile: Profile) -> Result<(), String> {
 /// ends with it.
 fn use_server(profile: Profile, client: Arc<Client>) {
     end_server();
+    let server = Rc::new(Server {
+        profile,
+        client,
+        chats: RefCell::default(),
+        live: RefCell::default(),
+    });
+    // Its owner is in place before anything sees the server, so what
+    // observers of the link start is held by it. No parent: a switch made
+    // from a screen of the old server (a menu) would otherwise end the new
+    // server's connection with that screen.
+    let started = server.clone();
+    Owner::detached().run(|| nsh_core::element::create_root(|| start(started)));
     batch(|| {
         bots().set(Bots::default());
         live_state().set(LiveState::Connecting);
-        link().set(Link::Connected(Rc::new(Server {
-            profile,
-            client,
-            chats: RefCell::default(),
-            live: RefCell::default(),
-        })));
+        link().set(Link::Connected(server));
     });
-    // No parent: a switch made from a screen of the old server (a menu)
-    // would otherwise end the new server's connection with that screen.
-    Owner::detached().run(|| nsh_core::element::create_root(start));
 }
 
 /// Ends the server in use's live connection and the requests it holds.
@@ -350,24 +360,24 @@ impl Chat {
 
 /// Starts the live connection and the first bot list, under the server's
 /// own owner ([`use_server`]); both end with the server.
-fn start() {
+fn start(server: Rc<Server>) {
     held().set(Held(Owner::current()));
     cleanup(|| held().set(Held::default()));
-    let server = server();
     let live = server.client.clone().live();
     server.live.replace(Some(live.commands.clone()));
     // Back from the background, iOS has usually closed the socket: retry
     // now instead of after the backoff, and catch up on the list.
     let commands = live.commands.clone();
     let was = stored(lifecycle());
+    let resumed = server.clone();
     effect(move || {
         let now = lifecycle();
         if was.replace(now) == Lifecycle::Background && now == Lifecycle::Active {
             commands.reconnect();
-            refresh_bots();
+            refresh(resumed.clone());
         }
     });
-    refresh_bots();
+    refresh(server.clone());
     let mut events = live.events;
     spawn(async move {
         while let Some(event) = events.recv().await {
@@ -387,7 +397,9 @@ fn handle(server: &Rc<Server>, event: LiveEvent) {
     }
     match event {
         LiveEvent::Connected => live_state().set(LiveState::Live),
-        LiveEvent::Disconnected(reason) => live_state().set(LiveState::Offline(reason)),
+        LiveEvent::Disconnected(reason) => {
+            live_state().set(LiveState::Offline(server.redact(reason)));
+        }
         LiveEvent::Unauthorized => live_state().set(LiveState::Unauthorized),
         LiveEvent::Bots(list) => bots().set(Bots::of(list)),
         // The phone shows no maintenance banner yet.
@@ -458,7 +470,10 @@ pub fn question_pending(bot: Uuid, id: Uuid) -> Option<bool> {
 
 /// Loads the bot list again.
 pub fn refresh_bots() -> Spawned<()> {
-    let server = server();
+    refresh(server())
+}
+
+fn refresh(server: Rc<Server>) -> Spawned<()> {
     spawn(async move {
         let result = server.client.clone().bots().await;
         // The owner may have switched servers meanwhile.
@@ -468,7 +483,7 @@ pub fn refresh_bots() -> Spawned<()> {
         match result {
             Ok(list) => bots().set(Bots::of(list)),
             Err(ClientError::Unauthorized) => live_state().set(LiveState::Unauthorized),
-            Err(err) => live_state().set(LiveState::Offline(err.to_string())),
+            Err(err) => live_state().set(LiveState::Offline(server.redact(err.to_string()))),
         }
     })
 }
@@ -562,7 +577,7 @@ fn load(server: Rc<Server>, bot: Uuid, chat: Signal<Chat>) {
                 }
                 Err(err) => {
                     if chat.with_untracked(|c| matches!(c, Chat::Loading | Chat::Failed(_))) {
-                        chat.set(Chat::Failed(err.to_string()));
+                        chat.set(Chat::Failed(server.redact(err.to_string())));
                     }
                 }
             }

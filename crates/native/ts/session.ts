@@ -41,11 +41,13 @@ export function connectForm() {
 
   async function submit() {
     if (!ready()) return;
+    // What was checked is what is saved, whatever is typed meanwhile.
+    const [checkedAddress, checkedKey] = [address(), key()];
     step.set({ kind: "checking" });
     try {
-      await Session.checkServer(address(), key());
+      await Session.checkServer(checkedAddress, checkedKey);
       if (!open) return;
-      await Session.useServer(address(), key());
+      await Session.useServer(checkedAddress, checkedKey);
       step.set({ kind: "editing" });
     } catch (error) {
       if (!open) return;
