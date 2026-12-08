@@ -108,49 +108,61 @@ async fn stop_work_cancels_through_its_boundary_only() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_task_from_another_bot_replaces_the_stopped_status() {
-    let h = recorder::harness(TestApp::builder()).await;
+/// The main bot hands `worker` a task; returns the delegating turn and the
+/// task's turn on `worker`.
+async fn delegate_to(h: &recorder::Harness, worker: &str, task: &str) -> (Uuid, Uuid) {
     let app = &h.app;
-    let worker = app.create_bot("Worker").await;
-    let (stopped, _) = h.running(&worker, GATE).await;
-    let request = Uuid::new_v4();
-    stop(app, &worker, request).await;
-    wait_receipt(app, &worker, request).await;
-    app.wait_turn(stopped, &["interrupted"]).await;
-    let sidebar = || async {
-        app.owner("GET", &format!("/v1/bots/{worker}"), None)
-            .await
-            .body["bot"]["sidebar_status"]
-            .clone()
-    };
-    assert_eq!(sidebar().await, json!({ "kind": "stopped" }));
-
-    let main = app.main_bot().await;
-    let (root, token) = h.running(&main, GATE).await;
+    let (root, token) = h.running(&app.main_bot().await, GATE).await;
     let reply = recorder::tool(
         app,
         &token,
         "delegate",
-        json!({ "target_bot_id": worker, "task": "Summarize the notes." }),
+        json!({ "target_bot_id": worker, "task": task }),
     )
     .await;
     let task: Uuid = reply.result["task_id"].as_str().unwrap().parse().unwrap();
     h.release(root).await;
-    let child: Uuid = common::until(
-        "the delegated task to start a turn",
-        common::poll(|| async {
-            sqlx::query_scalar::<_, Option<Uuid>>(
-                "SELECT child_turn_id FROM delegations WHERE id = ?1",
-            )
-            .bind(task)
-            .fetch_one(&app.db.pool)
-            .await
-            .unwrap()
-        }),
+    let child = sqlx::query_scalar("SELECT child_turn_id FROM delegations WHERE id = ?1")
+        .bind(task)
+        .fetch_one(&app.db.pool)
+        .await
+        .unwrap();
+    (root, child)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_that_runs_after_a_stop_replaces_the_stopped_status() {
+    let h = recorder::harness(TestApp::builder()).await;
+    let app = &h.app;
+    let worker = app.create_bot("Worker").await;
+    let sidebar = || async {
+        let reply = app.owner("GET", &format!("/v1/bots/{worker}"), None).await;
+        assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
+        reply.body["bot"]["sidebar_status"].clone()
+    };
+    let (owner_turn, _) = h.running(&worker, GATE).await;
+    let (first_root, dropped) = delegate_to(&h, &worker, "Draft the notes.").await;
+    assert_eq!(app.wait_turn(dropped, &["queued"]).await, "queued");
+
+    let request = Uuid::new_v4();
+    stop(app, &worker, request).await;
+    wait_receipt(app, &worker, request).await;
+    for turn in [owner_turn, dropped] {
+        assert_eq!(app.wait_turn(turn, &["interrupted"]).await, "interrupted");
+    }
+    assert_eq!(
+        sidebar().await,
+        json!({ "kind": "stopped" }),
+        "a task the stop dropped from the queue never ran"
+    );
+
+    app.wait_turn(
+        first_root,
+        &["completed", "failed", "interrupted", "uncertain"],
     )
     .await;
-    app.wait_turn(child, &["completed"]).await;
+    let (_, child) = delegate_to(&h, &worker, "Summarize the notes.").await;
+    assert_eq!(app.wait_turn(child, &["completed"]).await, "completed");
     assert_eq!(sidebar().await, Value::Null);
 }
 

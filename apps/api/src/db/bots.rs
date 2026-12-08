@@ -195,9 +195,12 @@ const SELECT_BOT: &str = concat!(
         install.created_at AS skill_install_at,
         draft.content AS draft_content, draft.created_at AS draft_at,
         notice.id AS notice_id, notice.summary AS notice_summary, notice.created_at AS notice_at,
-        (SELECT CASE WHEN NOT EXISTS (
-                    SELECT 1 FROM conversations k JOIN turns n ON n.conversation_id = k.id
-                    WHERE k.bot_id = b.id AND k.kind = 'task' AND n.created_at > t.created_at)
+        (SELECT CASE WHEN c.last_turn_no = t.turn_no OR NOT EXISTS (
+                    SELECT 1 FROM items i JOIN turns n ON n.id = i.turn_id
+                    WHERE i.conversation_id = c.id
+                      AND i.seq > coalesce((SELECT min(x.seq) FROM items x WHERE x.turn_id = t.id), 0)
+                      AND n.conversation_id <> c.id AND n.turn_no > t.turn_no
+                      AND n.started_at IS NOT NULL)
                 THEN t.status END
             FROM turns t WHERE t.conversation_id = c.id
             ORDER BY t.turn_no DESC LIMIT 1) AS latest_turn_status,
