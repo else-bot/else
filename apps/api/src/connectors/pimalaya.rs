@@ -720,6 +720,27 @@ pub fn view(
     Ok(mime::view(&parsed, message, fetched.received_at.clone()))
 }
 
+/// One attachment's bytes, with the name and type the message gives it.
+pub struct Attachment {
+    pub name: Option<String>,
+    pub media_type: String,
+    pub data: Vec<u8>,
+}
+
+/// The attachment at `part`, counted as `read` and `view` list them.
+pub fn attachment(fetched: &Fetched, part: usize) -> Result<Attachment, MailError> {
+    let parsed = parse(fetched)?;
+    let file = parsed
+        .attachments()
+        .nth(part)
+        .ok_or_else(|| MailError::new(MailErrorCode::AttachmentNotFound))?;
+    Ok(Attachment {
+        name: file.attachment_name().map(str::to_owned),
+        media_type: media_type(file),
+        data: file.contents().to_vec(),
+    })
+}
+
 /// The body bytes one partial fetch returned for `uid`. A part the server
 /// returns as NIL, or past the end of the message, is empty.
 fn body_chunk<'a>(

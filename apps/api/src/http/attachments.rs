@@ -114,13 +114,20 @@ async fn download(
         "image/webp" => "image/webp",
         _ => "application/octet-stream",
     };
-    let disposition = format!(
-        "attachment; filename*=UTF-8''{}",
-        percent_encode(&file.name)
-    );
+    Ok(download_response(
+        data,
+        &file.name,
+        HeaderValue::from_static(content_type),
+    ))
+}
+
+/// `data` as a download named `name` that a browser never renders, sniffs
+/// or caches.
+pub(super) fn download_response(data: Vec<u8>, name: &str, content_type: HeaderValue) -> Response {
+    let disposition = format!("attachment; filename*=UTF-8''{}", percent_encode(name));
     let mut response = data.into_response();
     let headers = response.headers_mut();
-    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    headers.insert(header::CONTENT_TYPE, content_type);
     if let Ok(value) = HeaderValue::from_str(&disposition) {
         headers.insert(header::CONTENT_DISPOSITION, value);
     }
@@ -136,7 +143,7 @@ async fn download(
         header::CACHE_CONTROL,
         HeaderValue::from_static("private, no-store"),
     );
-    Ok(response)
+    response
 }
 
 /// Bytes RFC 8187 `attr-char` leaves unencoded in `filename*`.

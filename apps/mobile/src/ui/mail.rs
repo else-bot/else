@@ -1,13 +1,15 @@
 //! Email in the chat: the mail that woke a bot, before what it did with it,
 //! with where each one is now; a tap reads the email as the server fetches
 //! it from the inbox: who sent it to whom, when, its text and its files.
+//! A tap on a file downloads it, without a bot, and opens the share sheet.
 
-use else_wire::email::{EmailMessage, EmailPerson, MailLocation, TurnMail};
+use else_wire::email::{EmailAttachment, EmailMessage, EmailPerson, MailLocation, TurnMail};
 use nsh_base::nav_page;
 use nsh_core::prelude::*;
+use nsh_extra::share::{self, ShareRequest};
 use uuid::Uuid;
 
-use super::files::size_label;
+use super::files::{server_dir, size_label};
 use super::list;
 use super::parts::{self, colors};
 use super::session;
@@ -101,6 +103,7 @@ fn open(mail: TurnMail) {
 /// One email as the inbox has it now.
 fn reader(mail: TurnMail, key: String) -> NavPage {
     let account: Uuid = mail.account_id;
+    let shown_mail = mail.clone();
     let message = mail.message.clone();
     let email = resource(
         || Some(()),
@@ -118,7 +121,7 @@ fn reader(mail: TurnMail, key: String) -> NavPage {
     let body = dynamic(move || match (email.get(), email.error()) {
         (None, None) => Some(parts::footnote("Loading…").into_element()),
         (None, Some(message)) => Some(parts::footnote(message).into_element()),
-        (Some(email), _) => Some(untracked(|| shown(email)).into_element()),
+        (Some(email), _) => Some(untracked(|| shown(&shown_mail, email)).into_element()),
     });
     nav_page()
         .key(key)
@@ -137,7 +140,37 @@ fn reader(mail: TurnMail, key: String) -> NavPage {
         )
 }
 
-fn shown(email: EmailMessage) -> impl IntoElement {
+/// Downloads one attachment into a folder of its own and offers it in the
+/// share sheet, where Quick Look, Files and other apps take it.
+async fn open_file(mail: &TurnMail, file: &EmailAttachment) -> Result<(), String> {
+    let server = session::server();
+    let bytes = server
+        .client
+        .clone()
+        .email_attachment(mail.account_id, mail.message.clone(), file.part)
+        .await
+        .map_err(|err| err.to_string())?;
+    let name = file
+        .name
+        .as_deref()
+        .unwrap_or("attachment")
+        .replace(['/', '\\'], "_");
+    let name = match name.trim_start_matches('.') {
+        "" => "attachment",
+        name => name,
+    };
+    let dir = server_dir(server.profile.origin.as_str())
+        .join("mail")
+        .join(Uuid::new_v4().to_string());
+    std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
+    let path = dir.join(name);
+    std::fs::write(&path, &bytes).map_err(|err| err.to_string())?;
+    let _ = share::show(ShareRequest::new().file(path)).await;
+    Ok(())
+}
+
+fn shown(mail: &TurnMail, email: EmailMessage) -> impl IntoElement {
+    let status = signal(None::<String>);
     let header = |title: &'static str, value: String| list::link_row(title, value, None::<fn()>);
     let mut headers = vec![header("From", people(&email.from))];
     if !email.to.is_empty() {
@@ -160,13 +193,21 @@ fn shown(email: EmailMessage) -> impl IntoElement {
         .attachments
         .iter()
         .map(|file| {
-            header(
+            let name = file.name.clone().unwrap_or_else(|| "Unnamed".to_owned());
+            let (mail, file) = (mail.clone(), file.clone());
+            list::link_row(
                 "File",
-                format!(
-                    "{} · {}",
-                    file.name.clone().unwrap_or_else(|| "Unnamed".to_owned()),
-                    size_label(file.size)
-                ),
+                format!("{name} · {}", size_label(file.size)),
+                Some(move || {
+                    let (mail, file, name) = (mail.clone(), file.clone(), name.clone());
+                    status.set(Some(format!("Downloading {name}…")));
+                    spawn(async move {
+                        status.set(match open_file(&mail, &file).await {
+                            Ok(()) => None,
+                            Err(error) => Some(format!("Could not download {name}: {error}")),
+                        });
+                    });
+                }),
             )
         })
         .collect();
@@ -188,4 +229,5 @@ fn shown(email: EmailMessage) -> impl IntoElement {
             parts::footnote("The text is cut short here; the full email is in the inbox.")
         }))
         .child((!files.is_empty()).then(|| list::section(Some("Attachments"), files, None)))
+        .child(dynamic(move || status.get().map(parts::footnote)))
 }

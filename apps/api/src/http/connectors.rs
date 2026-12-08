@@ -40,6 +40,10 @@ pub fn routes() -> Routes {
             .route(
                 "/connectors/email/accounts/{account_id}/messages",
                 get(view_message),
+            )
+            .route(
+                "/connectors/email/accounts/{account_id}/messages/attachments/{part}",
+                get(message_attachment),
             ),
         gated: Router::new()
             .route("/connectors/email/accounts", post(connect))
@@ -162,26 +166,78 @@ async fn accounts(State(state): State<Arc<AppState>>) -> Result<Json<email::Acco
         accounts: accounts.iter().map(Into::into).collect(),
     }))
 }
+type MessageQuery =
+    Result<axum::extract::Query<MessageRef>, axum::extract::rejection::QueryRejection>;
+
+fn message_query(query: MessageQuery) -> Result<MessageRef, ApiError> {
+    query
+        .map(|axum::extract::Query(message)| message)
+        .map_err(|_| ApiError::bad_request("invalid_query", "Use folder, uid_validity and uid."))
+}
+
+fn reader_error(error: MailError) -> ApiError {
+    match error.code.reader_response() {
+        Some((status, message)) => ApiError::new(status, error.code.as_str(), message),
+        None => ApiError::from(error),
+    }
+}
+
 /// One message for the owner's reader. It goes to the mail server with the
 /// saved credential, never through a bot, and leaves the message unread.
 async fn view_message(
     State(state): State<Arc<AppState>>,
     ApiPath(id): ApiPath<Uuid>,
-    query: Result<axum::extract::Query<MessageRef>, axum::extract::rejection::QueryRejection>,
+    query: MessageQuery,
 ) -> Result<Json<email::EmailMessage>, ApiError> {
-    let axum::extract::Query(message) = query
-        .map_err(|_| ApiError::bad_request("invalid_query", "Use folder, uid_validity and uid."))?;
-    let manager = &state.connectors;
-    let view =
-        manager
-            .view(id, message)
-            .await
-            .map_err(|error| match error.code.reader_response() {
-                Some((status, message)) => ApiError::new(status, error.code.as_str(), message),
-                None => ApiError::from(error),
-            })?;
+    let message = message_query(query)?;
+    let view = state
+        .connectors
+        .view(id, message)
+        .await
+        .map_err(reader_error)?;
     Ok(Json(view))
 }
+
+/// One attachment of a message, as a download for the owner. Like the
+/// reader, it never goes through a bot, so asking for it is the owner's
+/// approval; a bot still asks with `open_attachments`.
+async fn message_attachment(
+    State(state): State<Arc<AppState>>,
+    ApiPath((id, part)): ApiPath<(Uuid, usize)>,
+    query: MessageQuery,
+) -> Result<axum::response::Response, ApiError> {
+    let message = message_query(query)?;
+    let file = state
+        .connectors
+        .attachment(id, message, part)
+        .await
+        .map_err(reader_error)?;
+    Ok(super::attachments::download_response(
+        file.data,
+        file.name.as_deref().unwrap_or("attachment"),
+        media_type_header(&file.media_type),
+    ))
+}
+
+/// The attachment's `type/subtype`, or `application/octet-stream` when it
+/// is not one, so a header never carries parameters the message chose.
+fn media_type_header(media_type: &str) -> axum::http::HeaderValue {
+    let token = |part: &str| {
+        !part.is_empty()
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"!#$&-^_.+".contains(&b))
+    };
+    match media_type.split_once('/') {
+        Some((kind, sub)) if token(kind) && token(sub) => {
+            axum::http::HeaderValue::from_str(media_type).unwrap_or(
+                axum::http::HeaderValue::from_static("application/octet-stream"),
+            )
+        }
+        _ => axum::http::HeaderValue::from_static("application/octet-stream"),
+    }
+}
+
 async fn account(
     State(state): State<Arc<AppState>>,
     ApiPath(id): ApiPath<Uuid>,

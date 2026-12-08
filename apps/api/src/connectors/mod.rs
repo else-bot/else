@@ -322,17 +322,39 @@ impl ConnectorManager {
         .await
     }
 
-    /// One message for the owner's reader. It never marks the message read
-    /// and never waits behind the account's queued commands: a message read
-    /// recently comes from the cache, and any other on the owner's own
-    /// session. `message` is where a mail trigger's message arrived; the
-    /// reader follows it to where it went, and searches for it by
-    /// Message-ID when it left without saying where.
+    /// One message for the owner's reader.
     pub async fn view(
         self: &Arc<Self>,
         account_id: Uuid,
         message: MessageRef,
     ) -> Result<else_wire::email::EmailMessage, MailError> {
+        let (fetched, at) = self.read_located(account_id, message).await?;
+        pimalaya::view(&fetched, &at)
+    }
+
+    /// One attachment of a message for the owner to open, by its part
+    /// index in the reader's list. It never reaches a bot.
+    pub async fn attachment(
+        self: &Arc<Self>,
+        account_id: Uuid,
+        message: MessageRef,
+        part: usize,
+    ) -> Result<pimalaya::Attachment, MailError> {
+        let (fetched, _) = self.read_located(account_id, message).await?;
+        pimalaya::attachment(&fetched, part)
+    }
+
+    /// A message for the owner, and where it was read. It never marks the
+    /// message read and never waits behind the account's queued commands: a
+    /// message read recently comes from the cache, and any other on the
+    /// owner's own session. `message` is where a mail trigger's message
+    /// arrived; the read follows it to where it went, and searches for it by
+    /// Message-ID when it left without saying where.
+    async fn read_located(
+        self: &Arc<Self>,
+        account_id: Uuid,
+        message: MessageRef,
+    ) -> Result<(Fetched, MessageRef), MailError> {
         MailCommand::View {
             message: message.clone(),
         }
@@ -367,7 +389,7 @@ impl ConnectorManager {
                             store::remember(&self.db, w.event_id, &pimalaya::envelope(&fetched))
                                 .await;
                     }
-                    return pimalaya::view(&fetched, &at);
+                    return Ok((fetched, at));
                 }
                 Err(error) => error,
             },
@@ -429,7 +451,7 @@ impl ConnectorManager {
             Place::Moved { message: None, .. } | Place::Arrived => return Err(error),
         };
         let fetched = self.read_for_owner(&account, &found, epoch).await?;
-        pimalaya::view(&fetched, &found)
+        Ok((fetched, found))
     }
 
     /// The message at `message`, from the cache or the owner's session,

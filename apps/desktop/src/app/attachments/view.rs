@@ -12,14 +12,14 @@ use gpui_kit::*;
 use std::sync::Arc;
 use uuid::Uuid;
 
-pub(super) enum Preview {
+pub(in crate::app) enum Preview {
     Image(Arc<Image>),
     Text(String),
     Binary,
 }
 
 impl Preview {
-    pub(super) fn from_bytes(file: &Attachment, bytes: Vec<u8>) -> Self {
+    pub(in crate::app) fn from_bytes(file: &Attachment, bytes: Vec<u8>) -> Self {
         if let Some(format) = ImageFormat::from_mime_type(&file.media_type) {
             return Self::Image(Arc::new(Image::from_bytes(format, bytes)));
         }
@@ -30,7 +30,7 @@ impl Preview {
     }
 }
 
-pub(super) fn show_preview(
+pub(in crate::app) fn show_preview(
     file: Attachment,
     preview: Preview,
     bytes: Option<Arc<Vec<u8>>>,
@@ -84,19 +84,75 @@ pub(super) fn show_preview(
             )
             .child(content)
             .when_some(bytes.clone(), |dialog, bytes| {
-                let file = file.clone();
+                let (file, opened) = (file.clone(), file.clone());
+                let open_bytes = bytes.clone();
                 dialog.footer(
-                    h_flex().child(
-                        Button::new("save-file")
-                            .control(Tier::Secondary, Scale::Standard, false, cx)
-                            .label("Save to disk")
-                            .on_click(move |_, window, cx| {
-                                save(&file.name, bytes.clone(), window, cx)
-                            }),
-                    ),
+                    h_flex()
+                        .gap_2()
+                        .when(viewable(&file.name), |row| {
+                            row.child(
+                                Button::new("open-file")
+                                    .control(Tier::Secondary, Scale::Standard, false, cx)
+                                    .label("Open")
+                                    .on_click(move |_, window, cx| {
+                                        open(&opened.name, open_bytes.clone(), window, cx)
+                                    }),
+                            )
+                        })
+                        .child(
+                            Button::new("save-file")
+                                .control(Tier::Secondary, Scale::Standard, false, cx)
+                                .label("Save to disk")
+                                .on_click(move |_, window, cx| {
+                                    save(&file.name, bytes.clone(), window, cx)
+                                }),
+                        ),
                 )
             })
     });
+}
+
+/// Extensions the system opens in a viewer or editor, never as a program,
+/// so a file from someone else is safe to hand to its default app.
+const VIEWABLE: &[&str] = &[
+    "pdf", "png", "jpg", "jpeg", "gif", "webp", "heic", "bmp", "tif", "tiff", "txt", "csv", "md",
+    "rtf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "pages", "numbers",
+    "key", "mp3", "m4a", "wav", "mp4", "mov", "m4v",
+];
+
+fn viewable(name: &str) -> bool {
+    std::path::Path::new(name)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| VIEWABLE.contains(&extension.to_ascii_lowercase().as_str()))
+}
+
+/// Writes the file to a folder of its own under the temporary directory,
+/// keeping its name, and opens it with the system's default app.
+fn open(name: &str, bytes: Arc<Vec<u8>>, window: &mut Window, cx: &mut App) {
+    let name = name.replace(['/', '\\'], "_");
+    let path = std::env::temp_dir()
+        .join("else-files")
+        .join(Uuid::new_v4().to_string())
+        .join(name.trim_start_matches('.'));
+    let write = cx.background_executor().spawn({
+        let path = path.clone();
+        async move {
+            std::fs::create_dir_all(path.parent().expect("a file in its own folder"))?;
+            std::fs::write(&path, bytes.as_slice())
+        }
+    });
+    window
+        .spawn(cx, async move |cx| {
+            let result = write.await;
+            let _ = cx.update(|window, cx| match result {
+                Ok(()) => cx.open_with_system(&path),
+                Err(error) => {
+                    window.push_notification(format!("Could not open {name}: {error}"), cx)
+                }
+            });
+        })
+        .detach();
 }
 
 fn save(name: &str, bytes: Arc<Vec<u8>>, window: &mut Window, cx: &mut App) {

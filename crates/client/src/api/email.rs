@@ -3,10 +3,22 @@ use else_wire::email::{
     Accounts, Connected, Definitions, EmailAccount, EmailAuthorization, EmailConfig, EmailMessage,
     EmailPreset, EmailProvider, MessageRef,
 };
-use reqwest::Method;
+use futures_util::StreamExt as _;
+use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use uuid::Uuid;
+
+/// The server reads whole messages up to 64 MiB, so no attachment is larger.
+const MAX_EMAIL_ATTACHMENT_BYTES: usize = 64 * 1024 * 1024;
+
+fn message_query(message: &MessageRef) -> String {
+    url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("folder", &message.folder)
+        .append_pair("uid_validity", &message.uid_validity.to_string())
+        .append_pair("uid", &message.uid.to_string())
+        .finish()
+}
 
 impl Client {
     pub fn cancel_email_authorization(self: Arc<Self>, request_id: Uuid) {
@@ -29,16 +41,57 @@ impl Client {
         account: Uuid,
         message: MessageRef,
     ) -> Result<EmailMessage, ClientError> {
-        let query = url::form_urlencoded::Serializer::new(String::new())
-            .append_pair("folder", &message.folder)
-            .append_pair("uid_validity", &message.uid_validity.to_string())
-            .append_pair("uid", &message.uid.to_string())
-            .finish();
         self.call::<EmailMessage>(
             Method::GET,
-            format!("/v1/connectors/email/accounts/{account}/messages?{query}"),
+            format!(
+                "/v1/connectors/email/accounts/{account}/messages?{}",
+                message_query(&message)
+            ),
             None,
         )
+        .await
+    }
+
+    /// One attachment of a message, by its part in the reader's list,
+    /// fetched for the owner without a bot.
+    pub async fn email_attachment(
+        self: Arc<Self>,
+        account: Uuid,
+        message: MessageRef,
+        part: usize,
+    ) -> Result<Vec<u8>, ClientError> {
+        let this = self.clone();
+        self.run(async move {
+            let path = format!(
+                "/v1/connectors/email/accounts/{account}/messages/attachments/{part}?{}",
+                message_query(&message)
+            );
+            let request = this
+                .request(Method::GET, &path)
+                .timeout(std::time::Duration::from_secs(180));
+            let response = this.send_request(request).await?;
+            let status = response.status();
+            if status == StatusCode::UNAUTHORIZED {
+                return Err(ClientError::Unauthorized);
+            }
+            if !status.is_success() {
+                let body = response.bytes().await.unwrap_or_default();
+                return Err(ClientError::from_http(status, &body));
+            }
+            let mut stream = response.bytes_stream();
+            let mut bytes = Vec::new();
+            while let Some(chunk) = stream.next().await {
+                let chunk =
+                    chunk.map_err(|e| ClientError::Protocol(e.without_url().to_string()))?;
+                if bytes.len() + chunk.len() > MAX_EMAIL_ATTACHMENT_BYTES {
+                    return Err(ClientError::Protocol(
+                        "The attachment is larger than an email can be.".into(),
+                    ));
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            Ok(bytes)
+        })
         .await
     }
 
