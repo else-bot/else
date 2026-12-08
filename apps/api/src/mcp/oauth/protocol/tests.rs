@@ -111,3 +111,31 @@ async fn discovery_reaches_a_separate_authorization_server_on_the_same_private_n
     assert_eq!(found.metadata.issuer, Some(issuer));
     assert_eq!(found.scopes, ["orchestration:read"]);
 }
+
+#[tokio::test]
+async fn metadata_steering_to_a_private_address_is_refused_by_name() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let resource = format!("{base}/mcp");
+    let resource_document = json!({"resource":resource,"authorization_servers":[base]});
+    let server_document = json!({"issuer":base,"authorization_endpoint":format!("{base}/authorize"),"token_endpoint":format!("{base}/token"),"registration_endpoint":"http://10.0.0.1/register","code_challenge_methods_supported":["S256"]});
+    let router = Router::new()
+        .route(
+            "/.well-known/oauth-protected-resource/mcp",
+            get(move || async move { Json(resource_document) }),
+        )
+        .route(
+            "/.well-known/oauth-authorization-server",
+            get(move || async move { Json(server_document) }),
+        );
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let found = discover(&resource, "").await.unwrap();
+    let Err(error) = begin(found, None, "http://127.0.0.1:1/callback".into()).await else {
+        panic!("registration at a private address was allowed");
+    };
+    assert_eq!(
+        error.to_string(),
+        "else.bot's network address policy blocked a request from this MCP's sign-in to a private, local, or reserved address."
+    );
+    server.abort();
+}
