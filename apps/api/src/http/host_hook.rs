@@ -32,7 +32,7 @@ pub async fn pre_tool_use(
     Json(event): Json<Value>,
 ) -> Json<Value> {
     let command = event["tool_input"]["command"].as_str();
-    match refusal(&state, &headers, command, event["cwd"].as_str(), None).await {
+    match refusal(&state, &headers, command, event["cwd"].as_str()).await {
         None => Json(json!({})),
         Some(reason) => Json(json!({
             "hookSpecificOutput": {
@@ -48,7 +48,9 @@ pub async fn pre_tool_use(
 /// `POST /hooks/v1/antigravity/pre-tool-use?project=<dir>`. Antigravity
 /// runs command hooks, so the bot's hook script posts the event here and
 /// denies on its own when the API does not answer. A command runs in the
-/// tool's `Cwd`, or else in else.bot's private directory for the bot.
+/// tool's `Cwd`, or else in else.bot's private directory for the bot. A
+/// `Cwd` outside the project is checked, and approved, as part of the
+/// command: `cd <dir> && <command>`.
 pub async fn antigravity_pre_tool_use(
     State(state): State<Arc<AppState>>,
     Query(at): Query<Project>,
@@ -56,11 +58,52 @@ pub async fn antigravity_pre_tool_use(
     Json(event): Json<Value>,
 ) -> Json<Value> {
     let args = &event["toolCall"]["args"];
-    let command = args["CommandLine"].as_str();
-    let project = at.project.as_deref().or(event["cwd"].as_str());
-    match refusal(&state, &headers, command, project, args["Cwd"].as_str()).await {
+    let project = at
+        .project
+        .as_deref()
+        .or(event["cwd"].as_str())
+        .map(resolved);
+    let command =
+        args["CommandLine"]
+            .as_str()
+            .map(|command| match args["Cwd"].as_str().map(resolved) {
+                Some(dir) if project.as_ref().is_none_or(|p| !dir.starts_with(p)) => {
+                    format!("cd {} && {command}", shell_word(&dir.to_string_lossy()))
+                }
+                _ => command.to_owned(),
+            });
+    let checked = command.as_deref();
+    match refusal(
+        &state,
+        &headers,
+        checked,
+        project.as_deref().and_then(Path::to_str),
+    )
+    .await
+    {
         None => Json(json!({ "decision": "allow" })),
-        Some(reason) => Json(json!({ "decision": "deny", "reason": reason })),
+        Some(reason) => match checked.filter(|c| *c != args["CommandLine"]) {
+            Some(named) => Json(json!({ "decision": "deny", "reason": format!(
+                "{reason} Name its directory: ask with exactly\n```\n{named}\n```"
+            ) })),
+            None => Json(json!({ "decision": "deny", "reason": reason })),
+        },
+    }
+}
+
+/// `path` with symlinks resolved when it exists, so a link inside the
+/// project that leads out of it is outside.
+fn resolved(path: &str) -> std::path::PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.into())
+}
+
+/// `word` as one shell word.
+fn shell_word(word: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+".contains(c);
+    if !word.is_empty() && word.chars().all(plain) {
+        word.to_owned()
+    } else {
+        format!("'{}'", word.replace('\'', "'\\''"))
     }
 }
 
@@ -78,12 +121,11 @@ async fn refusal(
     headers: &HeaderMap,
     command: Option<&str>,
     project: Option<&str>,
-    cwd: Option<&str>,
 ) -> Option<String> {
     let Some(command) = command else {
         return Some("else.bot could not read this command, so it did not run.".into());
     };
-    let flagged = host_command::classify_in(command, project.map(Path::new), cwd.map(Path::new))?;
+    let flagged = host_command::classify(command, project.map(Path::new))?;
     let grant = match bearer(headers) {
         Some(token) => state.grants.resolve(token).await,
         None => None,

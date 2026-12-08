@@ -26,7 +26,7 @@ use super::cli::session::PreparedTurn;
 use super::cli::stream::{Prompt, StreamAttempt};
 use super::cli::turn::{self, Adapter, Cli, Delivery, Launch, Ready, Start, Stream, ToolSet};
 use super::definitions::Definition;
-use super::host::{BotDirs, Host, Run};
+use super::host::{BotDirs, Context, Host, Run};
 use super::models::Listed;
 use super::prompt;
 use crate::app::providers::{FailureCode, Stop, TurnInput, TurnOutcome, TurnSink};
@@ -142,7 +142,10 @@ async fn listing(ready: &Ready<Login>) -> Result<Vec<Listed>, String> {
     let printed = models(ready).await.map_err(|why| refused(&why))?;
     let listed = antigravity_home::listed_models(&printed);
     if listed.is_empty() {
-        return Err(refused(printed.trim()));
+        if antigravity_home::signed_out(&printed) && matches!(ready.login, Login::Google) {
+            return Err(SIGNED_OUT.into());
+        }
+        return Err(refused("`agy models` listed no model."));
     }
     Ok(listed)
 }
@@ -153,6 +156,7 @@ async fn models(ready: &Ready<Login>) -> Result<String, String> {
     let run = Run {
         timeout: super::models::ASK_TIMEOUT,
         env: ready.login.env(home.path(), None),
+        context: Context::Isolated(home.path().join("workspace")),
         ..Run::new(&ready.program.current().await?, &["models"])
     };
     let printed = ready
@@ -196,6 +200,7 @@ impl Adapter for AntigravityCli {
         let home = scratch(ready)?;
         let run = Run {
             env: ready.login.env(home.path(), Some(model)),
+            context: Context::Isolated(home.path().join("workspace")),
             timeout: super::access::TRY_TIMEOUT,
             ..Run::new(
                 &ready.program.current().await?,
@@ -253,6 +258,16 @@ enum Recorded {
     Failed,
 }
 
+/// The turn's grant leaves the bot's MCP config however the turn ends,
+/// including a launch that never started or a turn that was dropped.
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Err(err) = antigravity_home::forget_grant(&self.home) {
+            tracing::warn!(%err, "could not remove the turn's grant from Antigravity's MCP config");
+        }
+    }
+}
+
 impl Protocol for Session {
     type Message = serde_json::Value;
     type Terminal = Terminal;
@@ -300,7 +315,7 @@ impl Stream for AntigravityCli {
     }
 
     fn workspace(&self, dirs: &BotDirs, _: ToolSet) -> std::io::Result<PathBuf> {
-        antigravity_home::private_workspace(&dirs.provider_home)
+        antigravity_home::private_workspace(&dirs.provider_home, &dirs.project)
     }
 
     fn session_exists(&self, _: &Ready<Login>, dirs: &BotDirs, _: &Path, id: &str) -> bool {
@@ -329,12 +344,24 @@ impl Stream for AntigravityCli {
         } else {
             None
         };
+        let project = dirs.project.to_string_lossy();
         let instructions = format!(
             "{}\n\nelse.bot's tools are on the MCP server named {}. End this attempt when one of \
-             them returns parked or pending; the app continues it after the outcome.",
-            prompt::instructions(input, &dirs.project.to_string_lossy()),
+             them returns parked or pending; the app continues it after the outcome. Your shell \
+             and file tools start in a private scratch directory, not your project: use absolute \
+             paths under {project}, where project-relative paths in messages, such as \
+             .attachments/, also live.",
+            prompt::instructions(input, &project),
             crate::app::tools::SERVER_NAME,
         );
+        // Built before the grant is written, so dropping it on any later
+        // failure removes the grant again.
+        let session = Session {
+            tracker: Tracker::new(&profile.model, resume.as_deref(), tools),
+            home: home.clone(),
+            native_id: turn.native_id().to_owned(),
+            recorded: Recorded::Pending,
+        };
         let grant = input.tool_grant.as_deref();
         antigravity_home::prepare(
             dirs,
@@ -374,12 +401,7 @@ impl Stream for AntigravityCli {
             args,
             env: ready.login.env(home, Some(&profile.model)),
             delivery: Delivery::Stdin(format!("{message}\n")),
-            protocol: Session {
-                tracker: Tracker::new(&profile.model, resume.as_deref(), tools),
-                home: home.clone(),
-                native_id: turn.native_id().to_owned(),
-                recorded: Recorded::Pending,
-            },
+            protocol: session,
         })
     }
 
@@ -392,11 +414,7 @@ impl Stream for AntigravityCli {
         sink: &dyn TurnSink,
         stop: &Stop,
     ) -> Ended {
-        let ended = attempt.drive(protocol, turn, sink, stop).await;
-        if let Err(err) = antigravity_home::forget_grant(&protocol.home) {
-            tracing::warn!(%err, "could not remove the turn's grant from Antigravity's MCP config");
-        }
-        ended
+        attempt.drive(protocol, turn, sink, stop).await
     }
 
     /// Antigravity refuses a run without a sign-in before it opens a

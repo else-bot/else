@@ -217,9 +217,83 @@ async fn antigravity_checks_a_relative_delete_where_the_tool_runs_it() {
     );
     let outside = antigravity_hook_in(app, Some(&token), "rm -rf build", Some("/home/me")).await;
     assert_eq!(outside["decision"], "deny", "{outside}");
+    assert!(
+        outside["reason"]
+            .as_str()
+            .unwrap()
+            .contains("```\ncd /home/me && rm -rf build\n```"),
+        "the card must name the directory: {outside}"
+    );
     let project = antigravity_hook(app, Some(&token), "rm -rf /srv/bots/dev/project/build").await;
     assert_eq!(
         project, allow,
         "the project comes from the hook URL, not the workspace"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn antigravity_approves_a_delete_only_in_the_directory_it_named() {
+    let h = harness(TestApp::builder()).await;
+    let app = &h.app;
+    let main = app.main_bot().await;
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let project = root.join("project");
+    let elsewhere = root.join("elsewhere");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let request = format!("Delete build in {}", elsewhere.display());
+    let (_, token) = h.running(&main, &format!("{GATE} {request}")).await;
+    std::os::unix::fs::symlink(&elsewhere, project.join("link")).unwrap();
+    let ask = |cwd: std::path::PathBuf| {
+        let token = token.clone();
+        let project = project.clone();
+        async move {
+            app.call(
+                "POST",
+                &format!(
+                    "/hooks/v1/antigravity/pre-tool-use?project={}",
+                    project.display()
+                ),
+                Some(
+                    json!({ "cwd": "/srv/data/workspace", "toolCall": { "name": "run_command",
+                    "args": { "CommandLine": "rm -rf build", "Cwd": cwd } } }),
+                ),
+                Some(&token),
+            )
+            .await
+            .body
+        }
+    };
+    let through_link = ask(project.join("link")).await;
+    assert_eq!(
+        through_link["decision"], "deny",
+        "a link out of the project is outside it"
+    );
+    let named = format!("cd {} && rm -rf build", elsewhere.display());
+    assert!(
+        through_link["reason"].as_str().unwrap().contains(&named),
+        "{through_link}"
+    );
+
+    let approved = tool(
+        app,
+        &token,
+        "ask_permission",
+        json!({
+            "kind": "destructive", "action": format!("```\n{named}\n```"),
+            "authorization": request
+        }),
+    )
+    .await
+    .result;
+    assert_eq!(approved["status"], "approved", "{approved}");
+    let other = root.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    assert_eq!(
+        ask(other).await["decision"],
+        "deny",
+        "the approval names one directory"
+    );
+    assert_eq!(ask(elsewhere.clone()).await["decision"], "allow");
 }

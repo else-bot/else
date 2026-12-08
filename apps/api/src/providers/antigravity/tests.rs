@@ -304,6 +304,7 @@ fn agy_models_collapses_effort_variants_into_one_model() {
             ("claude-sonnet-5-5", None),
         ]
     );
+    assert!(antigravity_home::listed_models("ERROR\n").is_empty());
     assert!(
         antigravity_home::listed_models(
             "Fetching available models...\nError: Please sign in to view available models."
@@ -587,6 +588,10 @@ async fn the_host_gate_passes_on_only_the_apis_decisions_and_otherwise_denies() 
         None,
         Some(http("200 OK", "<html>proxy login</html>")),
         Some(http("200 OK", "{}")),
+        Some(http(
+            "200 OK",
+            "{\"decision\":\"deny\",\"reason\":\"two\nlines\"}",
+        )),
         Some(http("302 Found", r#"{"decision":"allow"}"#)),
         Some(http("500 Internal Server Error", r#"{"decision":"allow"}"#)),
     ] {
@@ -783,4 +788,40 @@ async fn a_direct_login_is_available_only_when_it_lists_models() {
     };
     assert!(refused.contains("GEMINI_API_KEY"), "{refused}");
     assert!(!refused.contains("bad-key"));
+}
+
+#[test]
+fn a_dropped_turn_leaves_no_grant_and_attachments_resolve_from_the_workspace() {
+    let root = tempfile::tempdir().unwrap();
+    let host = Host::new(&root.path().join("data"), &root.path().join("bots"));
+    let dirs = host.bot_dirs(Uuid::new_v4(), ID).unwrap();
+    antigravity_home::prepare(
+        &dirs,
+        &antigravity_home::Launch {
+            login: &Login::Google,
+            instructions: "",
+            tools: Some(("http://127.0.0.1:1/tools/v1/mcp", "grant-to-forget")),
+            host_tools: false,
+            project: &dirs.project,
+        },
+    )
+    .unwrap();
+    assert!(files(&dirs.provider_home).contains("grant-to-forget"));
+    drop(Session {
+        tracker: Tracker::new(MODEL, None, ToolSet::Elsebot),
+        home: dirs.provider_home.clone(),
+        native_id: Uuid::new_v4().to_string(),
+        recorded: Recorded::Pending,
+    });
+    assert!(!files(&dirs.provider_home).contains("grant-to-forget"));
+
+    let workspace =
+        antigravity_home::private_workspace(&dirs.provider_home, &dirs.project).unwrap();
+    std::fs::create_dir_all(dirs.project.join(".attachments/turn")).unwrap();
+    std::fs::write(dirs.project.join(".attachments/turn/plan.pdf"), "pdf").unwrap();
+    assert_eq!(
+        std::fs::read_to_string(workspace.join(".attachments/turn/plan.pdf")).unwrap(),
+        "pdf"
+    );
+    assert!(!workspace.starts_with(&dirs.project));
 }

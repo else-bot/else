@@ -89,6 +89,16 @@ async fn antigravity_turns_resume_use_host_and_mcp_tools_ask_for_approval_and_st
     let provider = Antigravity::detect(Some(host.clone()), Some(installed().await), login())
         .await
         .with_tools(url);
+    if let Ok(url) = std::env::var("ELSE_LIVE_AGY_GATEWAY") {
+        let gateway = Gateway {
+            base: BaseUrl::parse(&url).unwrap(),
+            key: std::env::var("ELSE_LIVE_AGY_GATEWAY_KEY").unwrap().into(),
+        };
+        provider
+            .try_gateway(gateway, &model())
+            .await
+            .expect("the connection test passes on the live gateway");
+    }
     let listed = provider
         .list_models()
         .await

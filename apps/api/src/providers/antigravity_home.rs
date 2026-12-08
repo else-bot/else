@@ -244,11 +244,12 @@ pub fn prepare(dirs: &BotDirs, launch: &Launch<'_>) -> std::io::Result<()> {
 
 /// The settings a run outside any bot needs, such as `agy models`: an API
 /// key login is used only when the settings name it. It writes
-/// The tool-less agent too, for a connection test.
+/// The tool-less agent too, for a connection test, and the private
+/// workspace such a run starts in.
 pub fn prepare_scratch(home: &Path, login: &Login) -> std::io::Result<()> {
     let app = app_dir(home);
     let agent = config_dir(home).join("agents").join(AGENT);
-    for dir in [&app, &agent] {
+    for dir in [&app, &agent, &home.join("workspace")] {
         fs::create_dir_all(dir)?;
     }
     replace_private(
@@ -337,7 +338,8 @@ pub const GATE_SCRIPT: &str = "else-host-gate.sh";
 
 /// Antigravity runs `PreToolUse` hooks as commands and lets a command
 /// through when its hook fails or prints anything but a decision, so the
-/// script passes on only the API's own decisions and denies otherwise. The
+/// script passes on only a one-line decision the API answered with HTTP 200
+/// and denies otherwise. The
 /// grant reaches curl through a config on a file descriptor, never on its
 /// command line.
 fn gate_script(url: &str) -> String {
@@ -359,6 +361,10 @@ case "$out" in
 200') out=${{out%'
 200'}} ;;
 *) out= ;;
+esac
+case "$out" in
+*'
+'*) out= ;;
 esac
 case "$out" in
 '{{"decision":"allow"}}' | '{{"decision":"deny","reason":"'*'"}}') printf '%s\n' "$out" ;;
@@ -389,9 +395,13 @@ fn hooks_json() -> serde_json::Value {
 /// runs hooks and loads agents, rules, and MCP servers from its workspace
 /// folders, and the bot's project is its computer's `~/work`, which a guest
 /// can write, so the project is never one of them; turns reach it by path.
-pub fn private_workspace(home: &Path) -> std::io::Result<PathBuf> {
+///
+/// Messages name attachments relative to the project (`.attachments/…`), so
+/// the workspace links that one directory back to it.
+pub fn private_workspace(home: &Path, project: &Path) -> std::io::Result<PathBuf> {
     let dir = home.join("workspace");
     fs::create_dir_all(&dir)?;
+    super::cli::files::link_login(&dir, ".attachments", &project.join(".attachments"))?;
     Ok(dir)
 }
 
@@ -440,7 +450,7 @@ pub fn session_exists(home: &Path, id: &str) -> bool {
 }
 
 /// The models `agy models` prints, one `slug<TAB>label` per line; its
-/// progress note and errors contain spaces, so no slug matches them. A model offered at several efforts is listed once per
+/// progress note and errors are not such rows. A model offered at several efforts is listed once per
 /// effort, as `gemini-4-neon-high`; those collapse into one model with
 /// those efforts, which `--effort` selects.
 pub fn listed_models(printed: &str) -> Vec<super::models::Listed> {
@@ -448,8 +458,8 @@ pub fn listed_models(printed: &str) -> Vec<super::models::Listed> {
     const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
     let slugs: Vec<&str> = printed
         .lines()
-        .filter_map(|line| line.split('\t').next())
-        .map(str::trim)
+        .filter_map(|line| line.split_once('\t'))
+        .map(|(slug, _)| slug.trim())
         .filter(|slug| super::definitions::any_id(slug))
         .collect();
     let variant = |slug: &str| {
