@@ -587,6 +587,7 @@ dependencies = [
  "else-client",
  "else-tailnet",
  "else-wire",
+ "futures-util",
  "libc",
  "log",
  "nsh-core",

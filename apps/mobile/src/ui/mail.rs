@@ -2,7 +2,8 @@
 //! with where each one is now; a tap reads the email as the server fetches
 //! it from the inbox: who sent it to whom, when, its text and its files.
 
-use else_wire::email::{EmailMessage, EmailPerson, MailLocation, TurnMail};
+use else_native::screens::mail::{date_label, people, place, title};
+use else_wire::email::{EmailMessage, MailLocation, TurnMail};
 use nsh_base::nav_page;
 use nsh_core::prelude::*;
 use uuid::Uuid;
@@ -11,25 +12,6 @@ use super::files::size_label;
 use super::list;
 use super::parts::{self, colors};
 use super::session;
-
-/// Where one email is now, such as "Archived" or "Moved to Receipts".
-fn place(location: &MailLocation) -> Option<String> {
-    match location {
-        MailLocation::Arrived | MailLocation::Unknown => None,
-        MailLocation::Archived(_) => Some("Archived".to_owned()),
-        MailLocation::Trashed(_) => Some("In Trash".to_owned()),
-        MailLocation::Moved(moved) => Some(format!("Moved to {}", moved.folder)),
-        MailLocation::Deleted(_) => Some("Deleted".to_owned()),
-    }
-}
-
-fn people(people: &[EmailPerson]) -> String {
-    people
-        .iter()
-        .map(EmailPerson::label)
-        .collect::<Vec<_>>()
-        .join(", ")
-}
 
 pub fn card(mails: Vec<TurnMail>) -> impl IntoElement {
     let rows: Vec<AnyElement> = mails
@@ -122,12 +104,7 @@ fn reader(mail: TurnMail, key: String) -> NavPage {
     });
     nav_page()
         .key(key)
-        .title(
-            mail.subject
-                .clone()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| "Email".to_owned()),
-        )
+        .title(title(&mail))
         .header_large_title(false)
         .child(
             scroll()
@@ -147,14 +124,7 @@ fn shown(email: EmailMessage) -> impl IntoElement {
         headers.push(header("Cc", people(&email.cc)));
     }
     if let Some(date) = email.date.clone().or_else(|| email.received_at.clone()) {
-        let date = chrono::DateTime::parse_from_rfc3339(&date)
-            .map(|d| {
-                d.with_timezone(&chrono::Local)
-                    .format("%a %-d %b %Y, %H:%M")
-                    .to_string()
-            })
-            .unwrap_or(date);
-        headers.push(header("Date", date));
+        headers.push(header("Date", date_label(&date)));
     }
     let files: Vec<AnyElement> = email
         .attachments

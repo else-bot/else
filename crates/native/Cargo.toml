@@ -15,6 +15,7 @@ else-client = { path = "../client" }
 else-tailnet = { path = "../tailnet" }
 else-wire = { path = "../wire" }
 nsh-core = "0.8.1"
+futures-util = "0.3.34"
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 libc = "0.2.191"
 log = "0.4"
