@@ -18,7 +18,7 @@
 
 else.bot is a desktop app for chatting with AI bots. Each bot has its own job, model, memory and computer. They work in the background, hand tasks to each other, and ask you before they send anything in your name.
 
-Bots run on the Codex, Claude Code or Grok Build CLI you already use, or on Cursor with your API key, with your own subscription. The server and your data stay on your laptop, a home server or a VPS.
+Bots run on the Codex, Claude Code, Grok Build or Antigravity CLI you already use, or on Cursor with your API key, with your own subscription. The server and your data stay on your laptop, a home server or a VPS.
 
 ## What you get
 
@@ -56,6 +56,7 @@ Then sign in to at least one provider CLI on the same machine:
 codex login     # Codex CLI
 claude          # Claude Code
 grok login      # Grok Build
+agy             # Antigravity CLI, then sign in
 ```
 
 For Cursor, add your API key in **Settings › Vault** instead (see [Install](docs/install.md#cursor)).

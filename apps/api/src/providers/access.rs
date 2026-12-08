@@ -126,6 +126,10 @@ pub fn xai(id: &str) -> bool {
     id.starts_with("grok-")
 }
 
+pub fn google(id: &str) -> bool {
+    id.starts_with("gemini-")
+}
+
 /// A gateway a launch uses, with its key read from the Vault.
 pub struct Gateway {
     pub base: BaseUrl,

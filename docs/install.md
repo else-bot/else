@@ -46,6 +46,7 @@ Bots run on a provider CLI installed on the server. Install at least one and sig
 | [Claude Code](https://claude.com/product/claude-code) | Run `claude` and finish sign-in |
 | Grok Build | `grok login` |
 | [Cursor CLI](https://cursor.com/cli) | `cursor-agent login` |
+| [Antigravity CLI](https://antigravity.google) | Run `agy` and finish sign-in |
 
 The installer checks for these CLIs but does not install them. Provider CLIs run as your user and can read your host files. Bot computers are isolated VMs.
 
@@ -58,6 +59,16 @@ Install the Cursor CLI with `curl https://cursor.com/install -fsS | bash`, then 
 Each bot runs the CLI with its own home directory, so your Cursor rules, MCP servers, hooks, plugins and Claude Code settings never load into a bot. Only your login is shared. The project's `.cursor/cli.json` and `.envrc` are ignored too. A side effect is that shell commands in your Cursor turns see the bot's home as `~`, not yours.
 
 Turns you start get else.bot's tools plus the shell and file tools. Turns started by an incoming event get only else.bot's tools, and any other tool call fails the turn. Subagents, web search and web fetch are never offered. Turns started by an event run in a private directory, not the bot's project, so hooks, plugins, rules and MCP servers in the project load only in turns you start, which already have the shell. Hooks and plugins your Cursor team manages come with the login and run in every turn. The CLI takes no messages mid-turn, so a message you send while a turn runs is delivered when that turn ends.
+
+### Antigravity
+
+Install Google's Antigravity CLI from [antigravity.google](https://antigravity.google), then run `agy` once and sign in with your Google account. else.bot needs version 1.5.26 or newer and finds `agy` on `PATH`. Set `ELSE_ANTIGRAVITY_BIN` to use another copy, and run `agy update` to upgrade.
+
+The CLI keeps your Google sign-in in the system keyring. On a server without a keyring, run else.bot with `GEMINI_API_KEY` set instead, and bots use the Gemini API with that key. You can also route Antigravity through a CLIProxyAPI gateway in **Settings › Providers**.
+
+Each bot runs the CLI with its own home directory, so your Antigravity settings, rules, skills, plugins, hooks and MCP servers never load into a bot. Shell commands in your Antigravity turns see the bot's home as `~`, not yours.
+
+Turns you start get else.bot's tools plus the shell and file tools. Turns started by an incoming event get only else.bot's tools, and run in a private directory instead of the bot's project. Any other tool call fails the turn, and subagents, the browser, web search and scheduling are never offered. A shell command that formats a disk or deletes a folder outside the project runs only after you approve it on a card, which needs `curl` on the server. The CLI takes no messages mid-turn, so a message you send while a turn runs is delivered when that turn ends.
 
 ## Open the app
 

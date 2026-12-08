@@ -10,7 +10,8 @@
 //! rather than letting a command through.
 //!
 //! Managed Claude Code settings that disable non-managed hooks also disable
-//! this one; such a host is prompt-only, like the other providers.
+//! this one; such a host is prompt-only, like Codex, Cursor and Grok.
+//! Antigravity's command hook posts to its own route in its own format.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -30,29 +31,62 @@ pub async fn pre_tool_use(
     headers: HeaderMap,
     Json(event): Json<Value>,
 ) -> Json<Value> {
-    let Some(command) = event["tool_input"]["command"].as_str() else {
-        return deny("else.bot could not read this command, so it did not run.".into());
+    let command = event["tool_input"]["command"].as_str();
+    match refusal(&state, &headers, command, event["cwd"].as_str()).await {
+        None => Json(json!({})),
+        Some(reason) => Json(json!({
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": reason,
+            }
+        })),
+    }
+}
+
+/// The same gate for Antigravity's `run_command`, in its hook format:
+/// `POST /hooks/v1/antigravity/pre-tool-use`. Antigravity runs command
+/// hooks, so the bot's hook script posts the event here and denies on its
+/// own when the API does not answer.
+pub async fn antigravity_pre_tool_use(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(event): Json<Value>,
+) -> Json<Value> {
+    let command = event["toolCall"]["args"]["CommandLine"].as_str();
+    match refusal(&state, &headers, command, event["cwd"].as_str()).await {
+        None => Json(json!({ "decision": "allow" })),
+        Some(reason) => Json(json!({ "decision": "deny", "reason": reason })),
+    }
+}
+
+/// Why `command` may not run now, or `None` when it may.
+async fn refusal(
+    state: &AppState,
+    headers: &HeaderMap,
+    command: Option<&str>,
+    cwd: Option<&str>,
+) -> Option<String> {
+    let Some(command) = command else {
+        return Some("else.bot could not read this command, so it did not run.".into());
     };
-    let project = event["cwd"].as_str().map(Path::new);
-    let Some(flagged) = host_command::classify(command, project) else {
-        return Json(json!({}));
-    };
-    let grant = match bearer(&headers) {
+    let flagged = host_command::classify(command, cwd.map(Path::new))?;
+    let grant = match bearer(headers) {
         Some(token) => state.grants.resolve(token).await,
         None => None,
     };
     if let Some(grant) = grant
-        && approved(&state, grant.turn_id, command, flagged.danger).await
+        && approved(state, grant.turn_id, command, flagged.danger).await
         && state.grants.holds(&grant).await
     {
-        return Json(json!({}));
+        return None;
     }
     let what = match flagged.danger {
         Danger::Disk => "changes a disk",
         Danger::Delete => "deletes files outside your project",
     };
     tracing::info!(program = %flagged.program, "host hook blocked an unapproved command");
-    deny(format!(
+    Some(format!(
         "else.bot blocked this command: it {what} ({}), and the owner has not approved it in \
          this attempt. Call ask_permission with kind destructive and exactly this command in a \
          fenced code block as action. If it parks, end this attempt; the owner's approval lets \
@@ -78,14 +112,4 @@ async fn approved(state: &AppState, turn_id: uuid::Uuid, command: &str, danger: 
             false
         }
     }
-}
-
-fn deny(reason: String) -> Json<Value> {
-    Json(json!({
-        "hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": reason,
-        }
-    }))
 }

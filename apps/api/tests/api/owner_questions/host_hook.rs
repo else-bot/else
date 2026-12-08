@@ -125,3 +125,58 @@ async fn a_quoted_request_approves_a_delete_without_a_card_and_says_so() {
     );
     assert_denied(&hook(app, Some(&token), "rm -rf ~/old-site").await);
 }
+
+async fn antigravity_hook(app: &TestApp, token: Option<&str>, command: &str) -> Value {
+    let reply = app
+        .call(
+            "POST",
+            "/hooks/v1/antigravity/pre-tool-use",
+            Some(
+                json!({ "hookEventName": "PreToolUse", "cwd": "/srv/bots/dev/project",
+                         "toolCall": { "id": "toolu_01", "name": "run_command",
+                                       "args": { "CommandLine": command } } }),
+            ),
+            token,
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    reply.body
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn antigravity_runs_a_disk_command_once_per_approval_in_its_own_hook_format() {
+    let h = harness(TestApp::builder()).await;
+    let app = &h.app;
+    let main = app.main_bot().await;
+    let (_, token) = h
+        .running(&main, &format!("{GATE} Delete ~/old-site for me"))
+        .await;
+    let denied = antigravity_hook(app, Some(&token), "rm -rf ~/old-site").await;
+    assert_eq!(denied["decision"], "deny", "{denied}");
+    assert!(
+        denied["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("ask_permission")),
+        "{denied}"
+    );
+    assert_eq!(
+        antigravity_hook(app, Some(&token), "ls ~/old-site").await,
+        json!({ "decision": "allow" })
+    );
+
+    let ran = tool(app, &token, "ask_permission", json!({
+        "kind": "destructive", "action": "rm -rf ~/old-site", "authorization": "Delete ~/old-site"
+    }))
+    .await
+    .result;
+    assert_eq!(ran["status"], "approved", "{ran}");
+    assert_eq!(
+        antigravity_hook(app, Some(&token), "rm -rf ~/old-site").await,
+        json!({ "decision": "allow" })
+    );
+    assert_eq!(
+        antigravity_hook(app, Some(&token), "rm -rf ~/old-site").await["decision"],
+        "deny",
+        "one approval runs the command once"
+    );
+}

@@ -1,4 +1,4 @@
-use super::{claude, codex, cursor, grok};
+use super::{antigravity, claude, codex, cursor, grok};
 use crate::app::providers::{Origin, TurnInput};
 
 /// The four tool policies a fingerprint distinguishes, in the order of each
@@ -37,6 +37,7 @@ fn fingerprints_keep_their_values() {
         ("claude", claude::tests::pinned_fingerprints()),
         ("grok", grok::tests::pinned_fingerprints()),
         ("cursor", cursor::tests::pinned_fingerprints()),
+        ("antigravity", antigravity::tests::pinned_fingerprints()),
     ] {
         for (case, expected, actual) in pins {
             if actual != expected {
