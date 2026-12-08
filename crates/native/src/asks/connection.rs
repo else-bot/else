@@ -2,8 +2,7 @@
 //! The phone signs in as the desktop does (else_client::connect): the
 //! provider's page opens in an iOS sign-in sheet, a loopback listener in
 //! the app catches its redirect, and the API redeems it. The listener then
-//! sends the sheet to the app's scheme, which closes it. For the Rust card
-//! and TSX alike.
+//! sends the sheet to the app's scheme, which closes it.
 
 use std::time::Duration;
 

@@ -3,7 +3,7 @@ name = "else-native"
 version = "0.0.30"
 edition = "2024"
 publish = false
-description = "else.bot's client layer for the NSH apps: the server connection, saved servers and the connected server's state, for Rust screens and TSX."
+description = "else.bot's client layer for the NSH apps: the server connection, saved servers and the connected server's state, for the TSX screens of the NSH apps."
 keywords = ["nshm"]
 
 # Built by NSH for the apps that use it, as apps/mobile is, so it stays out

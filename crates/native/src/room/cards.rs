@@ -480,7 +480,7 @@ pub fn edit_draft(
     let saves = room.card_saves;
     let saved_key = key.to_owned();
     submit(&room, key, CardOp::Edit(edit), bot, move || {
-        // Ready for the next action at once, as the Rust card is.
+        // Ready for the next action at once.
         request.try_set(Request::Idle);
         session::try_update(saves, |s| *s.entry(saved_key).or_insert(0) += 1);
     })?;

@@ -1111,3 +1111,17 @@ pub fn pick_mention(text: &str, start: u32, end: u32, bot: Uuid) -> Option<Picke
         caret: from + crate::mentions::utf16_len(&inserted),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_answer_folds_at_a_word() {
+        assert_eq!(folded("short"), None);
+        let long = "word ".repeat(200);
+        let short = folded(&long).unwrap();
+        assert!(short.ends_with("word…"), "{short}");
+        assert!(short.chars().count() <= FOLDED + 1);
+    }
+}

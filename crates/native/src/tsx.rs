@@ -537,7 +537,7 @@ impl Chats {
         if !session::is_current_server(&server) || crate::room::chat(bot).is_err() {
             return Ok(());
         }
-        // From Rust, as the Rust chat opens it: the app's cache is not a
+        // From Rust: the app's cache is not a
         // folder TSX may hand to the share sheet.
         let _ = nsh_extra::share::show(nsh_extra::share::ShareRequest::new().file(path)).await;
         Ok(())

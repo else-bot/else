@@ -3,9 +3,10 @@
 A phone client for an else.bot server that runs elsewhere: a home machine,
 a VPS, or the laptop next to you. It never runs a server or bots itself.
 
-Built in Rust with [Native Shell](https://nsh.dev) (NSH). The screens are
-UIKit views drawn by NSH. The API types come from `crates/wire`, shared
-with the server and the desktop app.
+Built with [Native Shell](https://nsh.dev) (NSH): the screens are TSX
+(`App.tsx`, `app/`), drawn by NSH as UIKit views, on `else-native`
+(`crates/native`), the Rust client layer shared with the desktop. The API
+types come from `crates/wire`, shared with the server and the desktop app.
 
 ## What works
 
@@ -27,13 +28,24 @@ with the server and the desktop app.
   reply that is running.
 - Send photos and files with a message, up to 8 of 10 MB each. Photos you
   sent show in the chat; tap a file to open or save it.
+- Reply to a message from its long-press menu or by swiping it, react to
+  the bot's, or copy it. Mention a bot with "@" and pick it.
+- Search a chat and open a match among its neighbours. Read the email that
+  woke a bot, and open its attachments.
 - Answer a bot’s question with one tap. Review a draft, edit its text, then Discard it
   or Send it after a confirmation. Settled ones leave a receipt in the chat.
   Once the bot's turn has ended, Send replies in the chat with the draft
   attached, asking the bot to send it as it is. Other messages leave the
   draft alone.
 - Give a bot the secret it asks for, or decline. It is saved in the
-  server's vault.
+  server's vault. Approve a skill install, connect Telegram, Discord or
+  WhatsApp, or sign in to an MCP server or inbox when a bot asks.
+- See what a bot waits on above the composer, and stop a wait.
+- Rename a bot or change its avatar, file it in a category, mute it,
+  turn its routines and triggers on or off, undo or restore its rules, or
+  delete it. Create, rename, reorder and delete categories.
+- Swipe a bot in the list to mark it read or unread, mute it or delete
+  it; or long-press it.
 - Chats are marked read on the server, so the desktop's unread dots agree.
 - Light and dark mode. Reconnects when the app returns to the foreground.
 - Several servers. The More menu lists them, switches between them, and
@@ -67,11 +79,14 @@ Use rustup's cargo, not Homebrew's: `export PATH=$HOME/.cargo/bin:$PATH`.
 
 ```sh
 cd apps/mobile
-nsh run --target ios                  # simulator, rebuilds on change
+nsh run --target ios                  # simulator; TSX edits reload at once
+nsh check                             # type check the TSX
+nsh test                              # App.test.tsx and the other *.test.tsx, headless
 nsh package --target ios-simulator    # .nsh/out/else.bot.app
-cargo test --lib                      # model and parsing tests on the Mac
-cargo run                             # the same UI in a macOS window
+nsh run --target macos                # the same app in a macOS window
 ```
+
+The Rust layer's tests run in `crates/native` (`cargo test`).
 
 For a test server, run `scripts/dev.py api --session mobile` from the
 repository root. Point the real provider CLIs at missing paths
@@ -87,36 +102,18 @@ owner key, and the conversation model live events build. `crates/wire`
 holds the wire types and the wording both apps show (avatars, schedules).
 A fix or a new endpoint there reaches both apps.
 
-`crates/native` (`else-native`) holds the client layer the NSH apps
-share, for Rust screens and TSX alike:
+`crates/native` (`else-native`) is the NSH apps' client layer, which the
+TSX screens import: the saved servers and their keys (Keychain), the
+connected server's state as signals, each open chat with its composer and
+cards, and the logic and wording of every screen. State and requests stay
+in Rust there; see its README.
 
-- `server.rs` saves servers and their keys (Keychain) and checks that
-  Tailscale is connected.
-- `api.rs` runs the shared client on its own Tokio runtime and builds the
-  messages the composer sends.
-- `session.rs` holds the connected server's state as signals: the bot
-  list, the live connection, and each open chat.
-- `conversation.rs` turns the shared conversation into what a chat shows:
-  transcript rows, asks, and whether the bot is replying.
-- `bots.rs` decides each bot list row from the server's bot record.
+This app is the TSX on top:
 
-`src/ui/` holds the shipped screens, in Rust.
-
-## The TSX app (in progress)
-
-The screens are moving to TSX (#827), screen by screen, beside the shipped
-Rust app, which `nsh package` still builds (`nsh.json` `"root"`). The TSX
-app is `App.tsx` and `app/`, on `else-native`'s TSX exports:
-
-```sh
-nsh run App.tsx --target ios    # the TSX app in the simulator
-nsh check App.tsx               # type check
-nsh test                        # Rust tests, then App.test.tsx headless
-```
-
-So far it has the connect form, the bot list (sections, search, the
-connection banner, pull to refresh, read, mute and delete from a row's
-menu) and the More menu (switch, add and disconnect servers). A chat shows
-a placeholder until the chat screen moves. Swipe actions, Compose,
-Categories and the screens a bot opens come next. When it matches the Rust
-app, `"root"` goes and the Rust screens are deleted.
+- `App.tsx` mounts the app: the connect form, or the connected server's
+  navigation stack, rebuilt for each server session.
+- `app/nav.ts` holds the routes; `app/pages/` the screens; `app/components/`
+  what they share (the chat's lines and composer, the cards, grouped lists,
+  swipe actions).
+- `Pages.tsx` opens one page by route for headless tests, whose runner
+  cannot press the iOS header buttons that reach them.

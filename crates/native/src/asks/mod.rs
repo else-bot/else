@@ -1,5 +1,5 @@
 //! The skill, social and connection cards: their wording and requests,
-//! shared by the Rust cards and TSX, and what TSX imports for them as
+//! and what TSX imports for them as
 //! `Asks`. Their state lives in the bot's open chat (`crate::room`).
 
 pub mod connection;

@@ -1,8 +1,7 @@
-// The app in TSX, on the shared client layer (`else-native`). It grows
-// beside the shipped Rust app (`src/ui`, `nsh.json` "root") until it
-// replaces it: run it with `nsh run App.tsx --target ios`.
+// The app: the connect form, or the connected server's screens, on the
+// shared client layer (`else-native`), which holds their state.
 import { computed, effect, mount, signal, untracked, View } from "nsh";
-import { createNavStack, NavStack } from "nsh/base";
+import { createNavStack, NavPage, NavStack } from "nsh/base";
 import { Window } from "nsh/desktop";
 import { Session } from "else-native";
 import { link, ready } from "else-native/session";
@@ -18,7 +17,6 @@ import { DetailsPage } from "./app/pages/Details";
 import { Model } from "./app/pages/Model";
 import { Routine } from "./app/pages/Routine";
 import { Rules, RulesVersion } from "./app/pages/Rules";
-import { Soon } from "./app/pages/Soon";
 import { Connect } from "./app/pages/Connect";
 import { SkillFile, SkillFiles } from "./app/pages/SkillFiles";
 
@@ -37,7 +35,7 @@ const session = computed(() => link().session);
 function Connected() {
   const stack = newStack();
   // A bot deleted while its screens are open, here or on another device:
-  // they close, as the Rust app's `close_bot_screens` does.
+  // they close.
   const deleted = follow(Session.deletions(), { bot: null, serial: 0 }, () => ({ bot: null, serial: 0 }));
   effect(() => {
     const bot = deleted().bot;
@@ -79,7 +77,7 @@ function Connected() {
             // Presented in the form sheet (`nav().push` diverts them).
             case "new-bot":
             case "edit-bot":
-              return <Soon title="" />;
+              return <NavPage title="" />;
             case "categories":
               return <CategoryList />;
             case "category":

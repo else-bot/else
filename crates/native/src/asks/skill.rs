@@ -1,5 +1,5 @@
 //! A bot's request to install a skill: what the card says and what it
-//! sends, for the Rust card and TSX alike.
+//! sends.
 
 use std::collections::BTreeMap;
 use std::fmt;

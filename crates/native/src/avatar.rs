@@ -1,5 +1,5 @@
 //! Bot avatars: a shape in a color with two eyes, drawn as the desktop
-//! draws them at rest, for Rust screens and as `<BotAvatar>` in TSX.
+//! draws them at rest, placed in TSX as `<BotAvatar>`.
 
 use else_wire::avatar::INK;
 use else_wire::bots::{Avatar, AvatarColor, AvatarShape};

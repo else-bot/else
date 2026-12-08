@@ -1,5 +1,5 @@
 //! A bot asking for a Telegram, Discord or WhatsApp connection: what the
-//! card says and sends, for the Rust card and TSX alike.
+//! card says and sends.
 
 use std::sync::Arc;
 use std::time::Duration;

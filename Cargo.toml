@@ -1,6 +1,6 @@
 [workspace]
 members = ["apps/api", "apps/desktop", "crates/client", "crates/plain-text", "crates/tailnet", "crates/visual", "crates/wire"]
-exclude = ["apps/mobile", "crates/native"]
+exclude = ["crates/native"]
 resolver = "3"
 
 [workspace.package]

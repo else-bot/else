@@ -1,6 +1,6 @@
-// Inset-grouped lists as iOS Settings draws them, as the Rust screens'
-// `list` and `parts` do: cards of rows with a separator inset to the text,
-// a section's title above and its footnote below.
+// Inset-grouped lists as iOS Settings draws them: cards of rows with a
+// separator inset to the text, a section's title above and its footnote
+// below.
 import { Image, type JSX, Text, token, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { Haptics } from "nsh/mobile";

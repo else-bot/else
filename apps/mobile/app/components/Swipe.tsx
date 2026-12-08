@@ -17,8 +17,8 @@ export type SwipeAction = { id: string; label: string; tint: string };
 /** The width of each action. */
 const WIDTH = 76;
 
-// The Rust screens' `Spring::new(320.0)`: a mass of 1 that would swing once
-// in 320 ms undamped, critically damped.
+// A spring with a mass of 1 that would swing once in 320 ms undamped,
+// critically damped.
 const OMEGA = (2 * Math.PI) / 0.32;
 const SPRING = { stiffness: OMEGA * OMEGA, damping: 2 * OMEGA, mass: 1 };
 

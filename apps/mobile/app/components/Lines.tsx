@@ -218,7 +218,9 @@ function Exchange(props: { exchange: ExchangeItem }) {
         )}
       </If>
       <Text
-        class={`select-text text-[15px] leading-5 ${answered() ? "line-clamp-2 text-muted-foreground" : "line-clamp-[12] text-foreground"}`}
+        class={`select-text text-[15px] leading-5 ${answered() ? "text-muted-foreground" : "text-foreground"}`}
+        // A received task is its prompt; an answer shows the task in short.
+        style={{ numberOfLines: answered() ? 2 : 12 }}
       >
         {exchange().prompt}
       </Text>

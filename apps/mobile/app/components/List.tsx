@@ -1,4 +1,4 @@
-// Inset grouped lists, as iOS Settings draws them (`src/ui/list.rs`): a
+// Inset grouped lists, as iOS Settings draws them: a
 // section's title, its rows in a rounded card with separators between
 // them, and a footnote. Rows use NSH's own disabled and selected states, so
 // presses stop and screen readers say so without the app tracking it.
