@@ -389,17 +389,20 @@ pub(crate) async fn cancel(state: &AppState, grant: &Grant, args: &Value) -> Too
         })
     };
     match mcp_waits::cancel_by_bot(&state.db, grant.turn_id, id).await {
-        Ok(Some(mcp_waits::Cancel::Cancelled(wait))) => Ok(Done::json(result(
+        Ok(mcp_waits::Cancel::Cancelled(wait)) => Ok(Done::json(result(
             &wait,
             "No result will arrive. The job may still be running in the MCP.",
         ))
         .logged(format!("mcp_wait {id} cancelled"))),
-        Ok(Some(mcp_waits::Cancel::Ended(wait))) => Ok(Done::json(result(
+        Ok(mcp_waits::Cancel::Ended(wait)) => Ok(Done::json(result(
             &wait,
             "This wait had already ended; nothing changed.",
         ))),
-        Ok(None) => Err(Refusal::text(
+        Ok(mcp_waits::Cancel::NotFound) => Err(Refusal::text(
             "NOT_FOUND: this request has no mcp_wait with that id.",
+        )),
+        Ok(mcp_waits::Cancel::NotRunning) => Err(Refusal::text(
+            "NOT_RUNNING: this request is no longer running; the wait was not cancelled.",
         )),
         Err(error) => {
             tracing::warn!(%error, "cancelling an MCP wait failed");

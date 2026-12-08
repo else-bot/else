@@ -719,50 +719,51 @@ pub enum Cancel {
     Cancelled(Final),
     /// It had already ended, or this request cancelled it before; unchanged.
     Ended(Final),
+    /// The request holds no such wait.
+    NotFound,
+    /// The request stopped running before the cancel landed, so a pending
+    /// wait may be all that wakes it; the wait is left as it is.
+    NotRunning,
 }
 
-/// The bot cancels wait `id` of its request `turn_id`. A pending wait
-/// becomes `cancelled`: the watcher stops checking it and the turn never
-/// receives it. `None` when the request holds no such wait.
+/// The bot cancels wait `id` of its request `turn_id` while that request
+/// runs. A pending wait becomes `cancelled`: the watcher stops checking it
+/// and the turn never receives it.
 pub async fn cancel_by_bot(
     pool: &SqlitePool,
     turn_id: Uuid,
     id: Uuid,
-) -> Result<Option<Cancel>, sqlx::Error> {
+) -> Result<Cancel, sqlx::Error> {
     const COLUMNS: &str = "id, mcp_id, tool, purpose, status, checks";
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    let cancelled: Option<(Uuid, Final)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "UPDATE mcp_waits SET status = 'cancelled',
-             settled_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now')
-         WHERE id = ?1 AND turn_id = ?2 AND status = 'pending'
-         RETURNING bot_id, {COLUMNS}"
-    )))
-    .bind(id)
-    .bind(turn_id)
-    .fetch_optional(&mut *tx)
-    .await?
-    .map(|row: BotFinal| (row.bot_id, row.wait));
-    if let Some((bot_id, wait)) = cancelled {
-        events::turn_changed(&mut tx, bot_id, turn_id).await?;
-        tx.commit().await?;
-        return Ok(Some(Cancel::Cancelled(wait)));
-    }
-    let ended: Option<Final> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+    let found: Option<Final> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM mcp_waits WHERE id = ?1 AND turn_id = ?2"
     )))
     .bind(id)
     .bind(turn_id)
     .fetch_optional(&mut *tx)
     .await?;
+    let Some(found) = found else {
+        return Ok(Cancel::NotFound);
+    };
+    if found.status != Status::Pending {
+        return Ok(Cancel::Ended(found));
+    }
+    let Some(caller) = super::turns::asking_caller(&mut tx, turn_id).await? else {
+        return Ok(Cancel::NotRunning);
+    };
+    let cancelled: Final = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "UPDATE mcp_waits SET status = 'cancelled',
+             settled_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now')
+         WHERE id = ?1 AND status = 'pending'
+         RETURNING {COLUMNS}"
+    )))
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+    events::turn_changed(&mut tx, caller.bot_id, turn_id).await?;
     tx.commit().await?;
-    Ok(ended.map(Cancel::Ended))
-}
-
-#[derive(sqlx::FromRow)]
-struct BotFinal {
-    bot_id: Uuid,
-    #[sqlx(flatten)]
-    wait: Final,
+    Ok(Cancel::Cancelled(cancelled))
 }
 
 /// Settled waits of `turn_id` that no attempt has received yet.
