@@ -31,6 +31,9 @@ pub struct LinkState {
     pub origin: Option<String>,
     /// How the app names it (`127.0.0.1:7878`).
     pub host: Option<String>,
+    /// Changes with each session with a server, even the same one added
+    /// again with a new key: what to rebuild the screens on.
+    pub session: u32,
     /// `"connecting"`, `"live"`, `"offline"` or `"unauthorized"`.
     pub live: String,
     /// Why it is offline.
@@ -57,6 +60,9 @@ pub struct BotItem {
     pub working: bool,
     /// Its newest reply is unread (never for a muted bot).
     pub unread: bool,
+    /// The owner has read it all, muted or not: what "Mark as Read" or
+    /// "Mark as Unread" offers.
+    pub read: bool,
     /// The owner muted it.
     pub muted: bool,
     /// When its newest message came, as the list labels it ("09:41",
@@ -79,6 +85,7 @@ impl BotItem {
             main: main == Some(row.id),
             working: row.status == Status::Working,
             unread: row.unread,
+            read: row.reading == crate::bots::Reading::Read,
             muted: row.muted,
             time: row
                 .last_message_at
@@ -217,20 +224,19 @@ impl Session {
         Ok(())
     }
 
-    /// Removes the server in use and its key, then opens the next saved
-    /// server, if any; the removed server's origin. Delete what the app
-    /// kept for the server first.
+    /// Removes the server in use, its downloaded files and its key, then
+    /// opens the next saved server, if any; the removed server's origin.
     pub fn disconnect(cx: &mut ModuleCx) -> Result<String, String> {
         let _ = cx;
         connected()?;
-        Ok(session::disconnect())
+        let origin = session::disconnect();
+        list_view().set(ListView::default());
+        Ok(origin)
     }
 
-    /// Loads the bot list again.
-    pub fn refresh(cx: &mut ModuleCx) -> Result<(), String> {
-        let _ = cx;
-        connected()?;
-        drop(session::refresh_bots());
+    /// Loads the bot list again; resolves once it has loaded or failed.
+    pub async fn refresh() -> Result<(), String> {
+        session::refresh_bots_held()?.await;
         Ok(())
     }
 
@@ -238,12 +244,13 @@ impl Session {
     pub fn link(cx: &mut ModuleCx) -> Memo<LinkState> {
         let _ = cx;
         computed(|| {
-            let (origin, host) = match session::link().get() {
+            let (origin, host, id) = match session::link().get() {
                 Link::Connected(server) => (
                     Some(server.profile.origin.as_str().to_owned()),
                     Some(server.profile.origin.display().to_owned()),
+                    server.id,
                 ),
-                Link::None => (None, None),
+                Link::None => (None, None, 0),
             };
             let (live, problem) = match session::live_state().get() {
                 LiveState::Connecting => ("connecting", None),
@@ -254,6 +261,7 @@ impl Session {
             LinkState {
                 origin,
                 host,
+                session: id,
                 live: live.to_owned(),
                 problem,
             }
@@ -351,9 +359,9 @@ impl Session {
         Ok(())
     }
 
-    /// Marks a bot read when it is unread, or unread when it is read.
-    pub async fn toggle_read(bot: String) -> Result<(), String> {
-        session::toggle_read(bot_id(&bot)?).await
+    /// Marks a bot read (through its newest reply), or unread.
+    pub async fn set_read(bot: String, read: bool) -> Result<(), String> {
+        session::set_read(bot_id(&bot)?, read).await
     }
 
     /// Mutes or unmutes a bot.

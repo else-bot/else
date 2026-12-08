@@ -350,7 +350,7 @@ fn bot_row(row: Memo<BotRow>) -> impl IntoElement {
             let leading = vec![swipe::Action::new(
                 if unread { "Read" } else { "Unread" },
                 0x2b88fb,
-                move || mark_read(id),
+                move || mark_read(id, reading),
             )];
             let mut trailing = Vec::new();
             if !main {
@@ -405,7 +405,7 @@ fn bot_row(row: Memo<BotRow>) -> impl IntoElement {
                     .into_element(),
                 )
                 .on_select(move |action: &SharedString| match action.as_ref() {
-                    "read" => mark_read(id),
+                    "read" => mark_read(id, reading),
                     "mute" => set_muted(id, !muted),
                     "delete" => confirm_delete(id),
                     _ => {}
@@ -440,9 +440,12 @@ fn menu_item(id: &'static str, label: &'static str, symbol: &'static str) -> Men
 
 /// Marks an unread bot read through its newest reply, or a read one
 /// unread; the list loads again.
-fn mark_read(bot: Uuid) {
+fn mark_read(bot: Uuid, reading: Reading) {
     spawn(async move {
-        if session::toggle_read(bot).await.is_ok() {
+        if session::set_read(bot, reading != Reading::Read)
+            .await
+            .is_ok()
+        {
             haptic(Haptic::Selection);
         }
     });

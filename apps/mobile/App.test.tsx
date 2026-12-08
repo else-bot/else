@@ -5,7 +5,7 @@ const KEY = "a".repeat(43);
 
 test("with no server saved, the connect form shows", async () => {
   const app = await open("./App.tsx", { platform: "ios" });
-  await app.waitFor("text:Add a Server");
+  await app.waitFor("text:Connect to Your Server");
   expect(app.enabled("Connect")).toBe(false);
 });
 

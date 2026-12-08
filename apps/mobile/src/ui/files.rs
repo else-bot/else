@@ -13,15 +13,10 @@ use uuid::Uuid;
 use super::parts::colors;
 use super::session;
 
-/// The folder a server's files are kept in. Attachment IDs are chosen by
-/// the client that uploads, so two servers can hold the same ID with
-/// different bytes: each server, and each bot, has its own folder.
+/// The folder a server's files are kept in (`else_native`, which deletes
+/// it with the server).
 pub fn server_dir(origin: &str) -> PathBuf {
-    let name: String = origin
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-        .collect();
-    std::env::temp_dir().join("else-files").join(name)
+    session::files_dir(origin)
 }
 
 /// Where a file's bytes are kept: its own folder, so its name stays as the

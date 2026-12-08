@@ -15,7 +15,7 @@ function mirror<T>(initial: T, accessor: Promise<Accessor<T>>): [Accessor<T>, Pr
 }
 
 const [linkValue, linkReady] = mirror<LinkState>(
-  { origin: null, host: null, live: "connecting", problem: null },
+  { origin: null, host: null, session: 0, live: "connecting", problem: null },
   Session.link(),
 );
 const [botsValue, botsReady] = mirror<BotItem[]>([], Session.bots());

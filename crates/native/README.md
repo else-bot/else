@@ -14,11 +14,14 @@ screens read the same signals.
   its search and folded sections) as accessors; and marks bots read,
   mutes and deletes them.
 - `src/avatar.rs`: bot avatars, drawn in Rust for both apps; TSX places
-  them as `<BotAvatar shape color size />`. Calls that touch the state take
-  `ModuleCx`, so TSX gets a Promise: NSH runs signals only there.
-- The server in use owns its live connection and requests: they start
-  when it is opened and end when another one is used or it is removed,
-  whichever screen asked.
+  them as `<BotAvatar shape color size />`.
+- TSX calls that touch the state take `ModuleCx` or are `async`, so TSX
+  gets a Promise: NSH runs signals only there.
+- The server in use owns its live connection, the bot list's loads and
+  what the Rust screens hold (`spawn_held`): they start when it is opened
+  and end when another one is used or it is removed. A request TSX made
+  (a mute, a delete) runs to its end, but nothing it does afterwards
+  reaches a server no longer in use.
 - `ts/session.ts`: shared TSX, imported as `else-native/session`. It has
   the `link`, `bots` and `botList` accessors (TSX signals that follow the
   Rust ones once `ready` resolves, since dev builds have no top-level

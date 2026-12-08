@@ -40,6 +40,9 @@ impl PartialEq for Link {
 }
 
 pub struct Server {
+    /// Unique to this session with the server: adding the same server
+    /// again (a new key) starts a new one.
+    pub id: u32,
     pub profile: Profile,
     pub client: Arc<Client>,
     /// The chats on screen, so live events reach them. They end with the
@@ -141,7 +144,15 @@ pub fn resume(profile: Profile) -> Result<(), String> {
 /// ends with it.
 fn use_server(profile: Profile, client: Arc<Client>) {
     end_server();
+    thread_local! {
+        static SESSIONS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+    let id = SESSIONS.with(|n| {
+        n.set(n.get() + 1);
+        n.get()
+    });
     let server = Rc::new(Server {
+        id,
         profile,
         client,
         chats: RefCell::default(),
@@ -165,11 +176,13 @@ fn end_server() {
     held().get_untracked().0.dispose();
 }
 
-/// Removes the server in use and its key from the phone, then opens the
-/// next saved server, or none when none is left; the removed server's
-/// origin. Delete what the app kept for the server before calling it.
+/// Removes the server in use, its downloaded files and its key from the
+/// device, then opens the next saved server, or none when none is left;
+/// the removed server's origin.
 pub fn disconnect() -> String {
     let origin = server().profile.origin.as_str().to_owned();
+    // The files first: once the server is forgotten nothing would find them.
+    let _ = std::fs::remove_dir_all(files_dir(&origin));
     match Profile::forget(&origin).map(resume) {
         Some(Ok(())) => {}
         Some(Err(err)) => {
@@ -608,6 +621,17 @@ pub fn load_older(bot: Uuid, chat: Signal<Chat>) {
     });
 }
 
+/// The folder a server's downloaded files are kept in. Attachment IDs are
+/// chosen by the client that uploads, so two servers can hold the same ID
+/// with different bytes: each server has its own folder.
+pub fn files_dir(origin: &str) -> std::path::PathBuf {
+    let name: String = origin
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    std::env::temp_dir().join("else-files").join(name)
+}
+
 /// The server in use, or why there is none.
 fn current() -> Result<Rc<Server>, String> {
     match link().get_untracked() {
@@ -617,14 +641,25 @@ fn current() -> Result<Rc<Server>, String> {
 }
 
 /// Loads the bot list again under the server's own owner, so it outlives
-/// the view or call that asked.
+/// the view or call that asked and ends with the server.
 fn refresh_held(server: Rc<Server>) {
     held().get_untracked().0.run(|| drop(refresh(server)));
 }
 
-/// Marks `bot` read through its newest reply when it is unread, or unread
-/// when it is read; the list then loads again.
-pub async fn toggle_read(bot: Uuid) -> Result<(), String> {
+/// What marks a bot `read` (through its newest reply) or unread, from
+/// where the owner is in reading it.
+fn read_command(reading: crate::bots::Reading, read: bool) -> ReadCommand {
+    match (read, reading) {
+        (false, _) => ReadCommand::MarkUnread,
+        (true, crate::bots::Reading::Unread { newest }) => {
+            ReadCommand::MarkRead { position: newest }
+        }
+        (true, crate::bots::Reading::Read) => ReadCommand::MarkRead { position: None },
+    }
+}
+
+/// Marks `bot` read, or unread; the list then loads again.
+pub async fn set_read(bot: Uuid, read: bool) -> Result<(), String> {
     let server = current()?;
     let reading = bots()
         .with_untracked(|b| {
@@ -634,13 +669,23 @@ pub async fn toggle_read(bot: Uuid) -> Result<(), String> {
                 .map(|b| crate::bots::BotRow::of(b).reading)
         })
         .ok_or("This bot is no longer on the server.")?;
-    let command = match reading {
-        crate::bots::Reading::Unread { newest } => ReadCommand::MarkRead { position: newest },
-        crate::bots::Reading::Read => ReadCommand::MarkUnread,
-    };
-    let result = server.client.clone().read(bot, command).await;
-    refresh_held(server.clone());
+    let result = server
+        .client
+        .clone()
+        .read(bot, read_command(reading, read))
+        .await;
+    // A switch meanwhile ended the server: nothing more is asked of it.
+    if is_current(&server) {
+        refresh_held(server.clone());
+    }
     result.map_err(|err| server.redact(err.to_string()))
+}
+
+/// Loads the bot list again under the server's own owner; resolves when it
+/// has loaded or failed.
+pub fn refresh_bots_held() -> Result<Spawned<()>, String> {
+    let server = current()?;
+    Ok(held().get_untracked().0.run(|| refresh(server)))
 }
 
 /// Mutes or unmutes `bot`.
@@ -670,5 +715,35 @@ pub async fn delete_bot(bot: Uuid) -> Result<(), String> {
             Ok(())
         }
         Err(err) => Err(server.redact(err.to_string())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bots::Reading;
+    use else_wire::bots::ReplyPosition;
+
+    #[test]
+    fn marking_read_goes_through_the_newest_reply_and_unread_needs_none() {
+        let newest = Some(ReplyPosition {
+            item_seq: 7,
+            text_bytes: 2,
+        });
+        assert_eq!(
+            read_command(Reading::Unread { newest }, true),
+            ReadCommand::MarkRead { position: newest }
+        );
+        // A muted bot's unread replies show no dot, but marking it unread
+        // still marks it unread.
+        assert_eq!(
+            read_command(Reading::Unread { newest }, false),
+            ReadCommand::MarkUnread
+        );
+        assert_eq!(read_command(Reading::Read, false), ReadCommand::MarkUnread);
+        assert_eq!(
+            read_command(Reading::Read, true),
+            ReadCommand::MarkRead { position: None }
+        );
     }
 }

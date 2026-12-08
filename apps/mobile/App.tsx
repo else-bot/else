@@ -18,9 +18,10 @@ Promise.all([ready, Session.resume().catch((error) => console.warn(String(error)
   started.set(true),
 );
 
-// Only a change of server rebuilds the screens, not each change of its
-// live connection.
-const origin = computed(() => link().origin);
+// Only a new session with a server rebuilds the screens (a switch, or the
+// same server added again with a new key), not each change of its live
+// connection. 0 is none.
+const session = computed(() => link().session);
 
 function Connected() {
   const stack = newStack();
@@ -53,7 +54,7 @@ function FirstServer() {
 function App() {
   return (
     <View class="flex-1 bg-background">
-      {() => (!started() ? null : origin() ? <Connected /> : <FirstServer />)}
+      {() => (!started() ? null : session() ? <Connected /> : <FirstServer />)}
     </View>
   );
 }

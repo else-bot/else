@@ -60,6 +60,8 @@ export function BotList() {
         refreshing={refreshing()}
         onRefresh={refresh}
         keyboardDismissMode="on-drag"
+        // A tap on a result or Clear works while the keyboard is up.
+        keyboardShouldPersistTaps="handled"
         class="flex-1 bg-chat"
         contentClass="pb-[env(safe-area-inset-bottom)]"
         header={
@@ -101,15 +103,16 @@ function BotRow(props: { bot: BotItem }) {
   const items = () => [
     {
       id: "read",
-      label: bot().unread ? "Mark as Read" : "Mark as Unread",
-      icon: bot().unread ? "envelope.open" : "envelope.badge",
+      label: bot().read ? "Mark as Unread" : "Mark as Read",
+      icon: bot().read ? "envelope.badge" : "envelope.open",
     },
     { id: "mute", label: bot().muted ? "Unmute" : "Mute", icon: bot().muted ? "bell" : "bell.slash" },
     ...(bot().main ? [] : [{ id: "delete", label: "Delete", icon: "trash", destructive: true }]),
   ];
   const act = ({ id }: { id: string }) => {
-    const { id: botId, muted, name } = bot();
-    if (id === "read") Session.toggleRead(botId).then(() => Haptics.selection(), showError("Couldn't mark it"));
+    // What the menu offered when it opened, not what a live update says now.
+    const { id: botId, muted, name, read } = bot();
+    if (id === "read") Session.setRead(botId, !read).then(() => Haptics.selection(), showError("Couldn't mark it"));
     if (id === "mute") Session.setMuted(botId, !muted).then(() => Haptics.selection(), showError("Couldn't mute it"));
     if (id === "delete") confirmDelete(botId, name);
   };

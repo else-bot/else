@@ -1,6 +1,6 @@
 // The connect form: a server's address and owner key, checked against the
 // server before they are saved. The first screen, and "Add Server…".
-import { Image, Text, token, View } from "nsh";
+import { Image, Scroll, Text, token, View } from "nsh";
 import { Button, Input, NavPage } from "nsh/base";
 import { connectForm } from "else-native/session";
 import server from "../../assets/server.svg";
@@ -9,12 +9,19 @@ export function Connect(props: { first: boolean }) {
   const form = connectForm();
   return (
     <NavPage title={props.first ? "else.bot" : "Add Server"} headerVisible={!props.first}>
-      <View class="flex-1 gap-6 bg-background px-4 pt-16 pb-[env(safe-area-inset-bottom)]">
+      <Scroll
+        keyboardDismissMode="interactive"
+        keyboardShouldPersistTaps="handled"
+        class="flex-1 bg-background"
+        contentClass="gap-6 px-4 pt-16 pb-[max(env(safe-area-inset-bottom),env(keyboard-inset-height))]"
+      >
         <View class="items-center gap-4">
           <View class="size-24 items-center justify-center rounded-3xl bg-primary">
             <Image src={server} class="size-12" style={{ tintColor: token("primary-foreground") }} />
           </View>
-          <Text class="text-center text-3xl font-bold text-foreground">Add a Server</Text>
+          <Text class="text-center text-3xl font-bold text-foreground">
+            {props.first ? "Connect to Your Server" : "Add a Server"}
+          </Text>
           <Text class="text-center text-base text-muted-foreground">
             else.bot runs on your own computer. Enter its address and owner key to chat with your bots from
             this iPhone.
@@ -25,6 +32,7 @@ export function Connect(props: { first: boolean }) {
             <Text class="w-24 text-base text-foreground">Server</Text>
             <Input
               testID="address"
+              accessibilityLabel="Server address"
               value={form.address()}
               onChange={({ value }) => form.address.set(value)}
               placeholder="100.x.y.z:7878 or https://…"
@@ -38,6 +46,7 @@ export function Connect(props: { first: boolean }) {
             <Text class="w-24 text-base text-foreground">Owner key</Text>
             <Input
               testID="key"
+              accessibilityLabel="Owner key"
               value={form.key()}
               onChange={({ value }) => form.key.set(value)}
               onSubmit={form.submit}
@@ -63,7 +72,7 @@ export function Connect(props: { first: boolean }) {
             {form.checking() ? "Checking…" : "Connect"}
           </Text>
         </Button>
-      </View>
+      </Scroll>
     </NavPage>
   );
 }
