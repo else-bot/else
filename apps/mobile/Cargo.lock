@@ -1237,6 +1237,7 @@ dependencies = [
  "libc",
  "log",
  "nsh-core",
+ "nsh-extra",
  "nsh-oauth2",
  "qrcode",
  "security-framework",

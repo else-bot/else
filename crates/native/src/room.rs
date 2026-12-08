@@ -98,6 +98,9 @@ impl PartialEq for Upload {
     }
 }
 
+/// A retry of one attempt of a turn.
+type RetryRequest = Signal<Request<i64>>;
+
 /// One open chat.
 struct Room {
     bot: Uuid,
@@ -110,18 +113,25 @@ struct Room {
     attach_notice: Signal<Option<String>>,
     quote: Signal<Option<Quote>>,
     /// Retries of failed turns, by turn.
-    retries: Signal<HashMap<Uuid, Request<i64>>>,
-    /// Reactions whose answer is not in yet, by message and thumbs up: a
-    /// repeat goes under the same request ID, so the server keeps one.
-    reactions: RefCell<HashMap<(Uuid, bool), Uuid>>,
+    retries: RefCell<HashMap<(Uuid, i64), RetryRequest>>,
+    /// Bumped when a retry's request is made, so the state reads it.
+    retry_made: Signal<u32>,
     /// Each card's request, by the card's key.
     cards: RefCell<HashMap<String, Signal<Request<cards::CardOp>>>>,
+    /// Edits each draft card saved, by the card's key: an editor closes
+    /// once its save was taken.
+    card_saves: Signal<HashMap<String, u32>>,
     /// The skill, social and connection cards' state, by key.
     more: cards_more::More,
 }
 
 thread_local! {
     static ROOMS: RefCell<HashMap<Uuid, std::rc::Rc<Room>>> = RefCell::default();
+    /// Reactions whose answer is not in yet, by bot, message and thumbs up:
+    /// a repeat goes under the same request ID, so the server keeps one,
+    /// even after the chat closed and opened again. A switch of servers
+    /// forgets them.
+    static REACTIONS: RefCell<HashMap<(Uuid, Uuid, bool), Uuid>> = RefCell::default();
 }
 
 fn room(bot: Uuid) -> Result<std::rc::Rc<Room>, String> {
@@ -158,9 +168,10 @@ pub fn open(bot: Uuid) -> Result<(), String> {
                 pending: signal(Vec::new()),
                 attach_notice: signal(None),
                 quote: signal(None),
-                retries: signal(HashMap::new()),
-                reactions: RefCell::default(),
+                retries: RefCell::default(),
+                retry_made: signal(0),
                 cards: RefCell::default(),
+                card_saves: signal(HashMap::new()),
                 more: cards_more::More::default(),
             }
         })
@@ -183,6 +194,7 @@ pub fn close(bot: Uuid) {
 
 /// Closes every chat, as a switch of servers does.
 pub fn close_all() {
+    REACTIONS.with(|r| r.borrow_mut().clear());
     let rooms: Vec<_> = ROOMS.with(|rooms| rooms.borrow_mut().drain().collect());
     for (_, room) in rooms {
         room.owner.dispose();
@@ -537,14 +549,21 @@ fn line(row: &Row, registry: &else_client::mention::Registry, room: &Room) -> Ch
 
 fn outcome_item(outcome: &Outcome, room: &Room) -> OutcomeItem {
     let retry = outcome.retry;
-    let request = retry.and_then(|r| room.retries.with(|m| m.get(&r.turn).cloned()));
+    // A retry made after this ran is read on the next run.
+    let _ = room.retry_made.get();
+    let request = retry.and_then(|r| {
+        room.retries
+            .borrow()
+            .get(&(r.turn, r.attempt))
+            .map(|request| request.get())
+    });
     OutcomeItem {
         label: outcome.label.clone(),
         failed: outcome.failed,
         retry_turn: retry.map(|r| r.turn.to_string()),
         retry_attempt: retry.map(|r| r.attempt as f64),
         retrying: request.as_ref().is_some_and(Request::busy),
-        retry_error: request.and_then(|r| r.error().map(str::to_owned)),
+        retry_error: request.and_then(|r| r.error().map(|e| session::redact_keys(e.to_owned()))),
     }
 }
 
@@ -606,9 +625,10 @@ pub fn state(bot: Uuid) -> Result<Memo<ChatState>, String> {
 fn composer_item(room: &Room) -> ComposerItem {
     let problem = room.outbox.with(|o| match o {
         Request::Unconfirmed { error, .. } => Some(format!(
-            "{error} It may have been sent. Sending it again unchanged cannot post it twice."
+            "{} It may have been sent. Sending it again unchanged cannot post it twice.",
+            session::redact_keys(error.clone())
         )),
-        Request::Failed(error) => Some(error.clone()),
+        Request::Failed(error) => Some(session::redact_keys(error.clone())),
         _ => None,
     });
     let quote = room.quote.get();
@@ -643,9 +663,10 @@ fn composer_item(room: &Room) -> ComposerItem {
 // ---- Actions ---------------------------------------------------------------
 
 /// Sends `typed` with the picked files, replying to the quote when there is
-/// one. Resolves once the server has it; the composer's text is the
-/// caller's, and stays when the message changed meanwhile.
-pub fn send(bot: Uuid, typed: String) -> Result<(), String> {
+/// one; whether the server took it. The composer's text is the caller's:
+/// clear it only then, so a refused or lost message keeps its words (and a
+/// lost one its request ID, while they stay the same).
+pub async fn send(bot: Uuid, typed: String) -> Result<bool, String> {
     let room = room(bot)?;
     let typed = typed.trim().to_owned();
     let files: Vec<Attachment> = room
@@ -679,6 +700,7 @@ pub fn send(bot: Uuid, typed: String) -> Result<(), String> {
         },
     });
     let client = session::server_checked()?.client.clone();
+    let (taken, answer) = tokio::sync::oneshot::channel();
     let outbox = room.outbox;
     let pending = room.pending;
     let quote = room.quote;
@@ -689,6 +711,7 @@ pub fn send(bot: Uuid, typed: String) -> Result<(), String> {
             op,
             move |op| client.send(bot, op.message.request(op.request_id)),
             move |sent| {
+                let _ = taken.send(());
                 batch(|| {
                     if !outbox.try_set(Request::Idle) {
                         return;
@@ -715,7 +738,8 @@ pub fn send(bot: Uuid, typed: String) -> Result<(), String> {
             },
         );
     });
-    Ok(())
+    // Settled when the server took it; dropped when it did not.
+    Ok(answer.await.is_ok())
 }
 
 /// Forgets why the last send failed, once the owner edits the message.
@@ -793,12 +817,8 @@ pub async fn react(bot: Uuid, item: Uuid, up: bool) -> Result<(), String> {
     } else {
         ReactionKind::ThumbsDown
     };
-    let key = (item, up);
-    let request_id = *room
-        .reactions
-        .borrow_mut()
-        .entry(key)
-        .or_insert_with(Uuid::new_v4);
+    let key = (bot, item, up);
+    let request_id = REACTIONS.with(|r| *r.borrow_mut().entry(key).or_insert_with(Uuid::new_v4));
     let message = Message {
         text: else_client::reply::reaction(kind, "your earlier message", &text),
         files: Vec::new(),
@@ -817,7 +837,7 @@ pub async fn react(bot: Uuid, item: Uuid, up: bool) -> Result<(), String> {
         .await
     {
         Ok(sent) => {
-            room.reactions.borrow_mut().remove(&key);
+            REACTIONS.with(|r| r.borrow_mut().remove(&key));
             session::try_update(room.chat, |c| {
                 if let Some(conversation) = c.conversation_mut() {
                     conversation.insert_item(sent.item);
@@ -834,24 +854,21 @@ pub async fn react(bot: Uuid, item: Uuid, up: bool) -> Result<(), String> {
 }
 
 /// Runs a failed turn again: `attempt` is the attempt that failed, so a
-/// repeat queues one new attempt.
+/// repeat queues one new attempt. Each attempt has its own request: a turn
+/// that fails again can be retried again.
 pub fn retry(bot: Uuid, turn: Uuid, attempt: i64) -> Result<(), String> {
     let room = room(bot)?;
     let client = session::server_checked()?.client.clone();
-    let retries = room.retries;
-    // Each turn's request lives in the map; `submit` works on a signal of
-    // its own, mirrored into it.
-    let request = room.owner.run(|| {
-        let current = retries.with_untracked(|m| m.get(&turn).cloned().unwrap_or(Request::Idle));
-        let request = signal(current);
-        effect(move || {
-            let now = request.get();
-            retries.update(|m| {
-                m.insert(turn, now);
-            });
-        });
-        request
-    });
+    let existing = room.retries.borrow().get(&(turn, attempt)).copied();
+    let request = match existing {
+        Some(request) => request,
+        None => {
+            let made = room.owner.run(|| signal(Request::Idle));
+            room.retries.borrow_mut().insert((turn, attempt), made);
+            room.retry_made.update(|n| *n += 1);
+            made
+        }
+    };
     room.owner.run(|| {
         session::submit(
             request,
@@ -895,6 +912,16 @@ pub async fn attach(bot: Uuid, from: String) -> Result<(), String> {
         }
         other => return Err(format!("Cannot pick from {other}.")),
     };
+    // The chat may have closed while the picker was up, or while iOS read
+    // what was picked: nothing more goes to it.
+    if !ROOMS.with(|rooms| {
+        rooms
+            .borrow()
+            .get(&bot)
+            .is_some_and(|open| std::rc::Rc::ptr_eq(open, &room))
+    }) {
+        return Ok(());
+    }
     for picked in picked {
         if picked.status == PickedStatus::TooLarge || picked.len > MAX_FILE_BYTES as u64 {
             room.attach_notice.try_set(Some(format!(
@@ -926,11 +953,14 @@ pub async fn attach(bot: Uuid, from: String) -> Result<(), String> {
 fn upload(room: &Room, file: Attachment, data: Arc<Vec<u8>>) {
     let id = file.id;
     let pending = room.pending;
-    pending.update(|p| {
+    let marked = session::try_update(pending, |p| {
         if let Some(item) = p.iter_mut().find(|item| item.file.id == id) {
             item.upload = Upload::Uploading;
         }
     });
+    if !marked {
+        return;
+    }
     let Ok(server) = session::server_checked() else {
         return;
     };

@@ -4,12 +4,10 @@
 import { Image, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { Chats, type FileItem } from "else-native";
-import { Share } from "nsh-extra";
 
 async function open(bot: string, file: FileItem) {
   try {
-    const path = await Chats.localFile(bot, file.id);
-    await Share.show({ files: [path] });
+    await Chats.shareFile(bot, file.id);
   } catch (error) {
     console.warn(`Couldn't open ${file.name}: ${String(error)}`);
   }

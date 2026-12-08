@@ -154,10 +154,13 @@ pub fn account(consent: &Consent) -> Option<String> {
 
 /// Signs in, then confirms; or reads back where the connection is with why
 /// it did not finish. `exchanging` hears when the provider sent the owner
-/// back.
-pub async fn sign_in(flow: &Flow, exchanging: impl Fn()) -> Phase {
+/// back, `confirming` when the sign-in was redeemed and approval starts.
+pub async fn sign_in(flow: &Flow, exchanging: impl Fn(), confirming: impl Fn()) -> Phase {
     let hint = match signed_in(flow, exchanging).await {
-        Ok(()) => return confirm(flow).await,
+        Ok(()) => {
+            confirming();
+            return confirm(flow).await;
+        }
         Err(error) => error,
     };
     Phase::of(flow.recover().await, Some(hint))

@@ -30,9 +30,10 @@ export function Composer(props: { bot: string; state: ChatState }) {
     if (!canSend()) return;
     const typed = draft().trim();
     Chats.send(props.bot, typed)
-      .then(() => {
-        // Only what was sent leaves the field; words typed meanwhile stay.
-        if (draft().trim() === typed) draft.set("");
+      .then((taken) => {
+        // Only once the server took it, and only what was sent: a refused
+        // or lost message keeps its words, and words typed meanwhile stay.
+        if (taken && draft().trim() === typed) draft.set("");
       })
       .catch(() => {});
   };
@@ -55,13 +56,23 @@ export function Composer(props: { bot: string; state: ChatState }) {
   const offer = () => {
     const { start, end } = selection();
     if (composing()) return offers.set([]);
-    Chats.mentionOffers(draft(), start, end).then(offers.set, () => offers.set([]));
+    const text = draft();
+    Chats.mentionOffers(text, start, end).then(
+      // An answer about text the field moved on from, or that came while
+      // the keyboard composes, is dropped.
+      (offered) => {
+        if (!composing() && draft() === text) offers.set(offered);
+      },
+      () => offers.set([]),
+    );
   };
   const pick = async (bot: string) => {
     const { start, end } = selection();
-    const picked = await Chats.pickMention(draft(), start, end, bot);
-    // The field moved on and no longer offers that bot.
-    if (!picked) return;
+    const text = draft();
+    const picked = await Chats.pickMention(text, start, end, bot);
+    // The field moved on and no longer offers that bot, or the owner typed
+    // while the pick was worked out: their new words win.
+    if (!picked || draft() !== text) return;
     draft.set(picked.text);
     field?.setSelection(picked.caret, picked.caret);
     offers.set([]);

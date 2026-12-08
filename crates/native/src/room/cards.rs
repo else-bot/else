@@ -79,6 +79,8 @@ pub struct DraftCard {
     pub can_approve: bool,
     /// Who Send's confirmation says it goes to.
     pub confirm_to: String,
+    /// The version shown, which Send's confirmation approves and no other.
+    pub version: f64,
     /// It has a subject to edit.
     pub has_subject: bool,
     /// The subject being edited starts from this.
@@ -128,6 +130,8 @@ pub struct AskItem {
     pub busy: bool,
     /// The server accepted the card's request; its update settles the card.
     pub accepted: bool,
+    /// Edits of the draft saved so far: its editor closes when this grows.
+    pub saves: u32,
     /// Why the card's last request did not go through.
     pub problem: Option<String>,
     /// A question's.
@@ -158,17 +162,22 @@ fn request(room: &Room, key: &str) -> Signal<Request<CardOp>> {
 
 pub(super) fn item(ask: &Ask, room: &Room) -> AskItem {
     let key = ask.key();
+    let key_saved = key.clone();
     let state = request(room, &key).get();
     let problem = match &state {
         Request::Unconfirmed { error, .. } => Some(format!(
-            "{error} It may have gone through; trying again is safe."
+            "{} It may have gone through; trying again is safe.",
+            session::redact_keys(error.clone())
         )),
-        other => other.error().map(str::to_owned),
+        other => other.error().map(|e| session::redact_keys(e.to_owned())),
     };
     let mut item = AskItem {
         key,
         busy: state.busy(),
         accepted: matches!(state, Request::Accepted(_)),
+        saves: room
+            .card_saves
+            .with(|s| s.get(&key_saved).copied().unwrap_or(0)),
         problem,
         ..AskItem::default()
     };
@@ -297,6 +306,7 @@ fn draft_card(draft: &OutgoingDraft) -> DraftCard {
             .map(|file| file.name.clone())
             .collect(),
         can_approve: draft.can_approve,
+        version: draft.version as f64,
         has_subject: edit.subject.is_some(),
         edit_subject: edit.subject.clone().unwrap_or_default(),
         edit_body: edit.body,
@@ -318,7 +328,13 @@ fn ask(room: &Room, key: &str) -> Result<Ask, String> {
 
 /// Sends a card's request; once accepted, the server's update replaces the
 /// card. An op equal to the one whose outcome is unknown resends it.
-fn submit(room: &Room, key: &str, op: CardOp, bot: Uuid) -> Result<(), String> {
+fn submit(
+    room: &Room,
+    key: &str,
+    op: CardOp,
+    bot: Uuid,
+    done: impl FnOnce() + 'static,
+) -> Result<(), String> {
     let client = session::server_checked()?.client.clone();
     let request = request(room, key);
     let key_owned = key.to_owned();
@@ -359,7 +375,7 @@ fn submit(room: &Room, key: &str, op: CardOp, bot: Uuid) -> Result<(), String> {
                     result => result,
                 }
             },
-            move |()| {},
+            move |()| done(),
         );
     });
     Ok(())
@@ -377,16 +393,22 @@ pub fn answer_question(bot: Uuid, key: &str, choices: Vec<String>) -> Result<(),
     } else {
         QuestionAnswer::Single(choices.into_iter().next().ok_or("Pick a choice first.")?)
     };
-    submit(&room, key, CardOp::Answer(answer), bot)
+    submit(&room, key, CardOp::Answer(answer), bot, || {})
 }
 
 /// Sends a draft as it is: approves it, or once its turn has ended asks the
-/// bot in the chat to send it. Confirm with the owner first.
-pub fn send_draft(bot: Uuid, key: &str) -> Result<(), String> {
+/// bot in the chat to send it. Confirm with the owner first: `version` is
+/// the one the confirmation showed, and a draft changed since is refused.
+pub fn send_draft(bot: Uuid, key: &str, version: i64) -> Result<(), String> {
     let room = room(bot)?;
     let Ask::Draft(draft) = ask(&room, key)? else {
         return Err("This card is not a draft.".into());
     };
+    if draft.version != version {
+        return Err(
+            "The draft changed while you were confirming. Review it and send it again.".into(),
+        );
+    }
     let op = if draft.can_approve {
         CardOp::Approve(draft.edit())
     } else {
@@ -404,13 +426,13 @@ pub fn send_draft(bot: Uuid, key: &str) -> Result<(), String> {
         let id = format!("send-as-is:{}", draft.version);
         CardOp::SendAsIs(reply, Uuid::new_v5(&draft.id, id.as_bytes()))
     };
-    submit(&room, key, op, bot)
+    submit(&room, key, op, bot, || {})
 }
 
 /// Discards a draft.
 pub fn discard_draft(bot: Uuid, key: &str) -> Result<(), String> {
     let room = room(bot)?;
-    submit(&room, key, CardOp::Discard, bot)
+    submit(&room, key, CardOp::Discard, bot, || {})
 }
 
 /// Saves the owner's edits to a draft at the version shown; the card then
@@ -434,7 +456,14 @@ pub fn edit_draft(
     if edit == original {
         return Ok(false);
     }
-    submit(&room, key, CardOp::Edit(edit), bot)?;
+    let request = request(&room, key);
+    let saves = room.card_saves;
+    let saved_key = key.to_owned();
+    submit(&room, key, CardOp::Edit(edit), bot, move || {
+        // Ready for the next action at once, as the Rust card is.
+        request.try_set(Request::Idle);
+        session::try_update(saves, |s| *s.entry(saved_key).or_insert(0) += 1);
+    })?;
     Ok(true)
 }
 
@@ -478,7 +507,12 @@ pub fn answer_secret(
         }
         None => None,
     };
-    submit(&room, key, CardOp::Secret(secret), bot)
+    let request = request(&room, key);
+    submit(&room, key, CardOp::Secret(secret), bot, move || {
+        // Once accepted, the card keeps no copy of the values while it
+        // waits for the server's update to remove it.
+        request.try_set(Request::Accepted(CardOp::Secret(None)));
+    })
 }
 
 /// Marks a notice handled.
@@ -488,13 +522,13 @@ pub fn dismiss_notice(bot: Uuid, key: &str) -> Result<(), String> {
         return Err("This card is not a notice.".into());
     };
     // The bot that raised it settles it.
-    submit(&room, key, CardOp::Dismiss, notice.bot_id)
+    submit(&room, key, CardOp::Dismiss, notice.bot_id, || {})
 }
 
 /// Replies to a notice with `words`, quoting it, and settles only this
 /// notice where the server can. A reply whose answer was lost is sent again
 /// as it was, whatever `words` holds now.
-pub async fn reply_notice(bot: Uuid, key: String, words: String) -> Result<(), String> {
+pub async fn reply_notice(bot: Uuid, key: String, words: String) -> Result<bool, String> {
     let room = room(bot)?;
     let Ask::Notice(notice) = ask(&room, &key)? else {
         return Err("This card is not a notice.".into());
@@ -504,7 +538,11 @@ pub async fn reply_notice(bot: Uuid, key: String, words: String) -> Result<(), S
     if let Some(op @ CardOp::Reply(..)) =
         request(&room, &key).with_untracked(|r| r.unconfirmed_op().cloned())
     {
-        return submit(&room, &key, op, bot);
+        let (taken, answer) = tokio::sync::oneshot::channel();
+        submit(&room, &key, op, bot, move || {
+            let _ = taken.send(());
+        })?;
+        return Ok(answer.await.is_ok());
     }
     let words = words.trim().to_owned();
     if words.is_empty() {
@@ -530,5 +568,16 @@ pub async fn reply_notice(bot: Uuid, key: String, words: String) -> Result<(), S
         answers_notice: settles.then_some(notice.id),
         reaction: None,
     };
-    submit(&room, &key, CardOp::Reply(message, request_id), bot)
+    let (taken, answer) = tokio::sync::oneshot::channel();
+    submit(
+        &room,
+        &key,
+        CardOp::Reply(message, request_id),
+        bot,
+        move || {
+            let _ = taken.send(());
+        },
+    )?;
+    // Settled when the server took it; dropped when it did not.
+    Ok(answer.await.is_ok())
 }

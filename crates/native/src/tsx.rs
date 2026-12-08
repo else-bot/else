@@ -459,11 +459,11 @@ impl Chats {
         crate::room::state(bot_id(&bot)?)
     }
 
-    /// Sends `text` with the files picked, replying to the quoted message.
-    /// Clear the field once it resolves, unless the owner typed meanwhile.
-    pub fn send(bot: String, text: String, cx: &mut ModuleCx) -> Result<(), String> {
-        let _ = cx;
-        crate::room::send(bot_id(&bot)?, text)
+    /// Sends `text` with the files picked, replying to the quoted message;
+    /// whether the server took it. Clear the field only then, unless the
+    /// owner typed meanwhile: a refused or lost message keeps its words.
+    pub async fn send(bot: String, text: String) -> Result<bool, String> {
+        crate::room::send(bot_id(&bot)?, text).await
     }
 
     /// The owner changed the message: forgets why the last send failed.
@@ -526,6 +526,16 @@ impl Chats {
         crate::room::local_file(bot_id(&bot)?, uuid(&file, "file")?).await
     }
 
+    /// Opens a file of the chat in the share sheet, where Quick Look,
+    /// Files and other apps take it; fetched first.
+    pub async fn share_file(bot: String, file: String) -> Result<(), String> {
+        let path = crate::room::local_file(bot_id(&bot)?, uuid(&file, "file")?).await?;
+        // From Rust, as the Rust chat opens it: the app's cache is not a
+        // folder TSX may hand to the share sheet.
+        let _ = nsh_extra::share::show(nsh_extra::share::ShareRequest::new().file(path)).await;
+        Ok(())
+    }
+
     /// Answers a question card (`key`) with the choices picked: one,
     /// unless it takes several.
     pub fn answer_question(
@@ -540,9 +550,14 @@ impl Chats {
 
     /// Sends a draft card's draft as it is shown: approves it, or once its
     /// turn has ended asks the bot in the chat to send it. Confirm first.
-    pub fn send_draft(bot: String, key: String, cx: &mut ModuleCx) -> Result<(), String> {
+    pub fn send_draft(
+        bot: String,
+        key: String,
+        version: f64,
+        cx: &mut ModuleCx,
+    ) -> Result<(), String> {
         let _ = cx;
-        crate::room::send_draft(bot_id(&bot)?, &key)
+        crate::room::send_draft(bot_id(&bot)?, &key, version as i64)
     }
 
     /// Discards a draft card's draft.
@@ -596,7 +611,7 @@ impl Chats {
 
     /// Replies to a notice card with `words`, quoting it; a reply whose
     /// answer was lost is sent again as it was.
-    pub async fn reply_notice(bot: String, key: String, words: String) -> Result<(), String> {
+    pub async fn reply_notice(bot: String, key: String, words: String) -> Result<bool, String> {
         crate::room::reply_notice(bot_id(&bot)?, key, words).await
     }
 

@@ -260,7 +260,7 @@ fn follow(state: SocialState, setup: Uuid, chat: Signal<Chat>, key: String) {
     };
     let client = server.client.clone();
     state.pairing.set(None);
-    let asked = move || {
+    let asked = std::rc::Rc::new(move || {
         chat.try_get().is_some_and(|chat| {
             chat.conversation().is_some_and(|conversation| {
                 conversation::asks(conversation)
@@ -268,13 +268,19 @@ fn follow(state: SocialState, setup: Uuid, chat: Signal<Chat>, key: String) {
                     .any(|ask| ask.key() == key)
             })
         })
-    };
+    });
+    let still_asked = asked.clone();
     spawn(async move {
         social::follow_pairing(
             client,
             setup,
-            move |pairing| state.pairing.try_set(Some(pairing)) && untracked(&asked),
-            move |error| state.pairing_error.try_set(error.map(|e| server.redact(e))),
+            move |pairing| state.pairing.try_set(Some(pairing)) && untracked(|| asked()),
+            // A settled setup (declined, or finished elsewhere) stops the
+            // polling, whatever its last answer was.
+            move |error| {
+                state.pairing_error.try_set(error.map(|e| server.redact(e)))
+                    && untracked(|| still_asked())
+            },
         )
         .await;
     });
@@ -668,7 +674,10 @@ pub fn connection_press(bot: Uuid, key: &str, password: String) -> Result<(), St
                 let exchanging = move || {
                     phase.try_set(Phase::Exchanging);
                 };
-                phase.try_set(connection::sign_in(&flow, exchanging).await);
+                let confirming = move || {
+                    phase.try_set(Phase::Confirming);
+                };
+                phase.try_set(connection::sign_in(&flow, exchanging, confirming).await);
             });
         }
         Action::SavePassword => {

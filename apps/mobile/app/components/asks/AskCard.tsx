@@ -5,6 +5,7 @@
 import { computed, signal, Text, untracked, View } from "nsh";
 import { AlertDialog, Button, Input } from "nsh/base";
 import { type AskItem, Chats } from "else-native";
+import { showError } from "../../pages/Chat";
 import { ConnectionCard } from "./ConnectionCard";
 import { SkillCard } from "./SkillCard";
 import { SocialCard } from "./SocialCard";
@@ -136,10 +137,13 @@ function DraftCard(props: { bot: string; ask: AskItem }) {
   const subject = signal("");
   const body = signal("");
   const idle = () => !ask().busy;
+  const savesAtEdit = signal(0);
   const edit = () => {
     if (!idle()) return;
-    // A saved edit left the card accepted; a new edit starts afresh.
+    // A new edit starts afresh; it closes once a save beyond this count
+    // was taken.
     Chats.resetCard(props.bot, ask().key);
+    savesAtEdit.set(ask().saves);
     subject.set(draft().editSubject);
     body.set(draft().editBody);
     editing.set(true);
@@ -155,6 +159,9 @@ function DraftCard(props: { bot: string; ask: AskItem }) {
     editing.set(false);
   };
   const send = async () => {
+    // The version the owner confirms is the one on screen now: a draft
+    // changed while the dialog is up is refused, not sent.
+    const version = draft().version;
     const { action } = await AlertDialog.show({
       title: "Send it now?",
       description: `It goes to ${draft().confirmTo} exactly as shown.`,
@@ -163,10 +170,11 @@ function DraftCard(props: { bot: string; ask: AskItem }) {
         { id: "send", label: "Send" },
       ],
     });
-    if (action === "send") Chats.sendDraft(props.bot, ask().key);
+    if (action === "send") Chats.sendDraft(props.bot, ask().key, version).catch(showError("Couldn't send the draft"));
   };
-  // An accepted edit closes the editor.
-  const editorOpen = () => editing() && !(ask().accepted && !ask().busy);
+  // A saved edit closes the editor: the card's count of saves grew since
+  // it opened.
+  const editorOpen = () => editing() && ask().saves === savesAtEdit();
   return (
     <If
       when={editorOpen()}
@@ -309,7 +317,8 @@ function NoticeCard(props: { bot: string; ask: AskItem }) {
   const idle = () => !ask().busy;
   const reply = () =>
     Chats.replyNotice(props.bot, ask().key, words())
-      .then(() => words.set(""))
+      // Only once the server took it: a refused reply keeps its words.
+      .then((taken) => taken && words.set(""))
       .catch(() => {});
   return (
     <Frame>
