@@ -2,11 +2,9 @@
 //! who wrote it and its text; a tap shows the message among its neighbours,
 //! as iOS Messages shows a search result in context.
 
-use std::sync::Arc;
-
+use else_native::screens::search::{Results, around, find, in_context, shown};
 use else_wire::conversation::SearchHit;
 use else_wire::items::{Item, ItemKind};
-use futures_util::future::join_all;
 use nsh_base::{input, nav_page};
 use nsh_core::prelude::*;
 use uuid::Uuid;
@@ -14,66 +12,9 @@ use uuid::Uuid;
 use super::list;
 use super::parts::{self, colors};
 use super::session;
-use else_native::api::Client;
-
-/// The most matches listed; the count says how many there are.
-const SHOWN: usize = 30;
-/// Messages shown on each side of a match. A window's `older` counts the
-/// match itself.
-const AROUND: i64 = 6;
 
 pub fn open(bot: Uuid) {
     super::push(format!("search-{bot}"), move || screen(bot));
-}
-
-/// A match as the list shows it.
-#[derive(Debug, Clone, PartialEq)]
-struct Found {
-    hit: SearchHit,
-    item: Result<Item, String>,
-}
-
-/// What the search found, or why it couldn't.
-#[derive(Debug, Clone, PartialEq)]
-enum Results {
-    Idle,
-    Searching,
-    /// `total` is how many messages match.
-    Found {
-        total: usize,
-        found: Vec<Found>,
-    },
-    Failed(String),
-}
-
-/// The match's own message: a window's `older` counts the anchor.
-async fn item_of(client: Arc<Client>, bot: Uuid, hit: &SearchHit) -> Result<Item, String> {
-    let window = client
-        .window(bot, hit.seq, (1, 0), (None, None))
-        .await
-        .map_err(|err| err.to_string())?;
-    window
-        .items
-        .into_iter()
-        .find(|item| item.id == hit.item_id)
-        .ok_or_else(|| "This message is no longer shown.".to_owned())
-}
-
-fn who(item: &Item) -> &'static str {
-    match item.kind {
-        ItemKind::User => "You",
-        ItemKind::Assistant => "Bot",
-        _ => "Note",
-    }
-}
-
-/// What the owner wrote, without the quote a reply carries.
-fn shown(text: &str) -> &str {
-    else_client::reply::Replying::parse(text).map_or(text, |read| read.body)
-}
-
-fn one_line(text: &str) -> String {
-    shown(text).split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn screen(bot: Uuid) -> NavPage {
@@ -93,46 +34,25 @@ fn screen(bot: Uuid) -> NavPage {
         results.set(Results::Searching);
         let client = session::server().client.clone();
         spawn(async move {
-            let outcome = match client.clone().search(bot, wanted).await {
-                Ok(hits) => {
-                    // Matching messages; `total` counts occurrences.
-                    let messages = hits.hits.len();
-                    let shown: Vec<SearchHit> = hits.hits.into_iter().take(SHOWN).collect();
-                    let items =
-                        join_all(shown.iter().map(|hit| item_of(client.clone(), bot, hit))).await;
-                    Results::Found {
-                        total: messages,
-                        // A reaction shows as a mark in the chat, so its
-                        // feedback message is no match to open.
-                        found: shown
-                            .into_iter()
-                            .zip(items)
-                            .filter(|(_, item)| !item.as_ref().is_ok_and(|i| i.reaction.is_some()))
-                            .map(|(hit, item)| Found { hit, item })
-                            .collect(),
-                    }
-                }
-                Err(err) => Results::Failed(err.to_string()),
-            };
+            let outcome = find(client, bot, wanted).await;
             if round.try_get() == Some(this) {
                 results.try_set(outcome);
             }
         });
     };
     let body = dynamic(move || {
-        Some(match results.get() {
-            Results::Idle => parts::footnote("Search this chat's messages.").into_element(),
-            Results::Searching => parts::footnote("Searching…").into_element(),
-            Results::Failed(message) => parts::footnote(message).into_element(),
-            Results::Found { total: 0, .. } => parts::footnote("No messages match.").into_element(),
-            Results::Found { total, found } => {
+        let results = results.get();
+        if let Some(note) = results.note() {
+            return Some(parts::footnote(note).into_element());
+        }
+        let header = results.header();
+        let footer = results.footer();
+        Some(match results {
+            Results::Found { found, .. } => {
                 let rows: Vec<AnyElement> = found
                     .into_iter()
                     .map(|found| {
-                        let (title, snippet) = match &found.item {
-                            Ok(item) => (who(item).to_owned(), one_line(&item.text)),
-                            Err(err) => ("Message".to_owned(), err.clone()),
-                        };
+                        let (title, snippet) = found.title_and_snippet();
                         let hit = found.hit;
                         view()
                             .px_4()
@@ -157,14 +77,9 @@ fn screen(bot: Uuid) -> NavPage {
                             .into_element()
                     })
                     .collect();
-                let shown = rows.len();
-                list::section(
-                    Some(if total == 1 { "1 match" } else { "Matches" }),
-                    rows,
-                    (total > shown).then(|| format!("Showing the newest {shown} of {total}.")),
-                )
-                .into_element()
+                list::section(header, rows, footer).into_element()
             }
+            _ => return None,
         })
     });
     nav_page()
@@ -216,13 +131,7 @@ fn context(bot: Uuid, hit: SearchHit) -> NavPage {
         || Some(()),
         move |(), _| {
             let client = session::server().client.clone();
-            async move {
-                client
-                    .window(bot, hit.seq, (AROUND + 1, AROUND), (None, None))
-                    .await
-                    .map(|window| window.items)
-                    .map_err(|err| err.to_string())
-            }
+            async move { around(client, bot, hit).await }
         },
     );
     let body = dynamic(move || match (around.get(), around.error()) {
@@ -234,18 +143,11 @@ fn context(bot: Uuid, hit: SearchHit) -> NavPage {
         ),
         (None, Some(message)) => Some(view().py_4().child(parts::footnote(message)).into_element()),
         (Some(items), _) => {
-            // Reactions show as marks in the chat, not as messages.
-            let items: Vec<Item> = items
-                .into_iter()
-                .filter(|item| !item.text.trim().is_empty() && item.reaction.is_none())
-                .collect();
-            let Some(at) = items.iter().position(|item| item.id == hit.item_id) else {
-                return Some(
-                    view()
-                        .py_4()
-                        .child(parts::footnote("This message is no longer shown."))
-                        .into_element(),
-                );
+            let (items, at) = match in_context(items, hit.item_id) {
+                Ok(found) => found,
+                Err(message) => {
+                    return Some(view().py_4().child(parts::footnote(message)).into_element());
+                }
             };
             let count = items.len();
             let items = std::rc::Rc::new(items);

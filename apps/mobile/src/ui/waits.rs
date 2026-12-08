@@ -2,8 +2,8 @@
 //! MCP servers or its computer, and tasks it handed to other bots. Each
 //! row can be stopped on its own; the turn's update removes it.
 
-use else_client::model::Wait;
 use else_client::request::Request;
+use else_native::screens::waits::header;
 use nsh_core::prelude::*;
 use uuid::Uuid;
 
@@ -34,12 +34,6 @@ fn rows(chat: &Chat) -> Vec<Row> {
                 .collect()
         })
         .unwrap_or_default()
-}
-
-fn header(chat: &Chat, name: &str) -> Option<String> {
-    let conversation = chat.conversation()?;
-    let waits = conversation.waiting_on();
-    (!waits.is_empty()).then(|| format!("{name} is waiting on {}", Wait::summary(&waits)))
 }
 
 pub fn tray(bot: Uuid, name: String, chat: Signal<Chat>) -> impl IntoElement {

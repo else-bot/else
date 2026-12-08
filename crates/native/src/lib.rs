@@ -13,6 +13,7 @@ pub mod files;
 pub mod forms;
 pub mod mentions;
 pub mod room;
+pub mod screens;
 pub mod server;
 pub mod session;
 pub mod tsx;
@@ -25,5 +26,9 @@ fn native(registry: &mut nsh_core::prelude::Registry) {
         .module::<tsx::Session>()
         .module::<tsx::Chats>()
         .module::<bot_forms::BotForms>()
-        .module::<categories::Categories>();
+        .module::<categories::Categories>()
+        .module::<screens::search::Search>()
+        .module::<screens::mail::Mail>()
+        .module::<screens::waits::Waits>()
+        .module::<screens::swipe::Swipe>();
 }

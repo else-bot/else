@@ -8,6 +8,7 @@ import { type BotItem, BotAvatar, type BotLine, type ServerItem, Session } from 
 import { botList, link } from "else-native/session";
 import bellSlash from "../../assets/bell-slash.svg";
 import magnifyingGlass from "../../assets/magnifyingglass.svg";
+import { SwipeRow, type SwipeAction } from "../components/Swipe";
 import { nav } from "../nav";
 
 export function BotList() {
@@ -117,6 +118,14 @@ function BotRow(props: { bot: BotItem }) {
     { id: bot().muted ? "unmute" : "mute", label: bot().muted ? "Unmute" : "Mute", icon: bot().muted ? "bell" : "bell.slash" },
     ...(bot().main ? [] : [{ id: "delete", label: "Delete", icon: "trash", destructive: true }]),
   ];
+  // The same actions behind the row, as the Rust list colors them.
+  const leading = (): SwipeAction[] => [
+    { id: bot().read ? "mark-unread" : "mark-read", label: bot().read ? "Unread" : "Read", tint: "#2b88fb" },
+  ];
+  const trailing = (): SwipeAction[] => [
+    ...(bot().main ? [] : [{ id: "delete", label: "Delete", tint: "#ff3b30" }]),
+    { id: bot().muted ? "unmute" : "mute", label: bot().muted ? "Unmute" : "Mute", tint: "#5856d6" },
+  ];
   const act = ({ id }: { id: string }) => {
     const { id: botId, name } = bot();
     if (id === "mark-read" || id === "mark-unread") {
@@ -132,43 +141,48 @@ function BotRow(props: { bot: BotItem }) {
       items={items()}
       onSelect={act}
       trigger={
-        <Button
+        <SwipeRow
+          label={`${bot().name}, ${bot().subtitle}`}
+          leading={leading()}
+          trailing={trailing()}
           onPress={() => nav().push({ name: "chat", bot: bot().id, title: bot().name })}
-          accessibilityLabel={`${bot().name}, ${bot().subtitle}`}
-          class="flex-row items-center pl-4 active:bg-muted"
+          onAction={(id) => act({ id })}
+          resetKey={`${bot().id}:${bot().read}:${bot().muted}:${bot().main}`}
         >
-          <View class="w-3.5 items-center">
-            <If when={bot().unread}>
-              <View class="size-2.5 rounded-full bg-primary" />
-            </If>
-          </View>
-          <View class="ml-1">
-            <BotAvatar shape={bot().avatarShape} color={bot().avatarColor} size={48} />
-          </View>
-          <View class="ml-3 flex-1 gap-0.5 border-b-[0.5px] border-border py-[11px] pr-4">
-            <View class="flex-row items-center gap-2">
-              <Text class="line-clamp-1 flex-1 text-[17px] font-semibold text-foreground">
-                {bot().name}
-              </Text>
-              <If when={bot().muted}>
-                <Image
-                    src={bellSlash}
-                    accessibilityLabel="Muted"
-                    class="size-3.5"
-                    style={{ tintColor: token("muted-foreground") }}
-                  />
+          <View class="flex-row items-center pl-4">
+            <View class="w-3.5 items-center">
+              <If when={bot().unread}>
+                <View class="size-2.5 rounded-full bg-primary" />
               </If>
-              <Text class="text-[15px] text-muted-foreground">{bot().time}</Text>
             </View>
-            <Text
-                          class={`line-clamp-2 text-[15px] leading-5 ${
-                bot().needsYou ? "text-warning" : bot().problem ? "text-destructive" : "text-muted-foreground"
-              }`}
-            >
-              {bot().subtitle}
-            </Text>
+            <View class="ml-1">
+              <BotAvatar shape={bot().avatarShape} color={bot().avatarColor} size={48} />
+            </View>
+            <View class="ml-3 flex-1 gap-0.5 border-b-[0.5px] border-border py-[11px] pr-4">
+              <View class="flex-row items-center gap-2">
+                <Text class="line-clamp-1 flex-1 text-[17px] font-semibold text-foreground">
+                  {bot().name}
+                </Text>
+                <If when={bot().muted}>
+                  <Image
+                      src={bellSlash}
+                      accessibilityLabel="Muted"
+                      class="size-3.5"
+                      style={{ tintColor: token("muted-foreground") }}
+                    />
+                </If>
+                <Text class="text-[15px] text-muted-foreground">{bot().time}</Text>
+              </View>
+              <Text
+                            class={`line-clamp-2 text-[15px] leading-5 ${
+                  bot().needsYou ? "text-warning" : bot().problem ? "text-destructive" : "text-muted-foreground"
+                }`}
+              >
+                {bot().subtitle}
+              </Text>
+            </View>
           </View>
-        </Button>
+        </SwipeRow>
       }
     />
   );

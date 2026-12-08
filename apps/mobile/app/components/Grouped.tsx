@@ -22,7 +22,7 @@ export function Card(props: { rows: JSX.Element[] }) {
 }
 
 /** A card with its title above and its footnote below. */
-export function Section(props: { title?: string; rows: JSX.Element[]; footer?: string | null }) {
+export function Section(props: { title?: string | null; rows: JSX.Element[]; footer?: string | null }) {
   return (
     <View>
       <If when={props.title}>
@@ -35,8 +35,12 @@ export function Section(props: { title?: string; rows: JSX.Element[]; footer?: s
 }
 
 /** A section's footnote under its card. */
-export function Footnote(props: { text: string }) {
-  return <Text class="mx-4 px-4 pt-[6px] text-[13px] leading-[18px] text-muted-foreground">{props.text}</Text>;
+export function Footnote(props: { text?: string; children?: string }) {
+  return (
+    <Text class="mx-4 px-4 pt-[6px] text-[13px] leading-[18px] text-muted-foreground">
+      {props.text ?? props.children ?? ""}
+    </Text>
+  );
 }
 
 /** A row that opens another screen: its title, its value, and a chevron
@@ -137,4 +141,18 @@ export function NameField(props: {
 /** A request's problem, in red under what it concerns. */
 export function Problem(props: { text: string }) {
   return <Text class="mx-4 text-[13px] leading-[18px] text-destructive">{props.text}</Text>;
+}
+
+export function ValueRow(props: { title: string; value: string }) {
+  return (
+    <View
+      role="button"
+      accessibilityState={{ disabled: true }}
+      accessibilityLabel={`${props.title}, ${props.value}`}
+      class="min-h-11 flex-row items-center gap-3 px-4 py-[11px]"
+    >
+      <Text class="line-clamp-1 text-[17px] text-foreground">{props.title}</Text>
+      <Text class="line-clamp-1 flex-1 text-right text-[17px] text-muted-foreground">{props.value}</Text>
+    </View>
+  );
 }

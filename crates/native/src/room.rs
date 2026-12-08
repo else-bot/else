@@ -122,6 +122,13 @@ fn room(bot: Uuid) -> Result<std::rc::Rc<Room>, String> {
         .ok_or_else(|| "This chat is closed.".to_owned())
 }
 
+/// `bot`'s open chat and the owner it lives under, for the screens built
+/// on it (`crate::screens`).
+pub(crate) fn chat(bot: Uuid) -> Result<(Owner, Signal<Chat>), String> {
+    let room = room(bot)?;
+    Ok((room.owner, room.chat))
+}
+
 /// Opens `bot`'s chat, or counts one more page of it.
 pub fn open(bot: Uuid) -> Result<(), String> {
     if let Ok(room) = room(bot) {
@@ -274,12 +281,14 @@ pub struct ExchangeItem {
 /// One email that woke the bot.
 #[derive(Debug, Clone, Default, PartialEq, JsObject)]
 pub struct MailItem {
-    /// What `Mail.open` takes for it.
+    /// What `Mail.read` takes for it.
     pub id: String,
     /// "From …".
     pub from: String,
     /// Its subject, or "(no subject)".
     pub subject: String,
+    /// Its reader's title: its subject, or "Email".
+    pub title: String,
     /// Where it is now ("Archived", "Moved to Receipts").
     pub place: Option<String>,
     /// It was deleted, so it cannot open.
@@ -434,28 +443,23 @@ fn exchange_item(exchange: &conversation::Exchange) -> ExchangeItem {
 }
 
 fn mail_items(mails: &[else_wire::email::TurnMail]) -> Vec<MailItem> {
-    use else_wire::email::MailLocation;
+    use crate::screens::mail;
     mails
         .iter()
-        .map(|mail| MailItem {
-            id: serde_json::to_string(&(mail.account_id, &mail.message)).unwrap_or_default(),
+        .map(|item| MailItem {
+            id: mail::key(item),
             from: format!(
                 "From {}",
-                mail.sender.clone().unwrap_or_else(|| "Someone".to_owned())
+                item.sender.clone().unwrap_or_else(|| "Someone".to_owned())
             ),
-            subject: mail
+            subject: item
                 .subject
                 .clone()
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| "(no subject)".to_owned()),
-            place: match &mail.location {
-                MailLocation::Arrived | MailLocation::Unknown => None,
-                MailLocation::Archived(_) => Some("Archived".to_owned()),
-                MailLocation::Trashed(_) => Some("In Trash".to_owned()),
-                MailLocation::Moved(moved) => Some(format!("Moved to {}", moved.folder)),
-                MailLocation::Deleted(_) => Some("Deleted".to_owned()),
-            },
-            gone: matches!(mail.location, MailLocation::Deleted(_)),
+            title: mail::title(item),
+            place: mail::place(&item.location),
+            gone: matches!(item.location, else_wire::email::MailLocation::Deleted(_)),
         })
         .collect()
 }

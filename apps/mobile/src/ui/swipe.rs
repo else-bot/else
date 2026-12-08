@@ -7,6 +7,7 @@
 
 use std::rc::Rc;
 
+use else_native::screens::swipe::{Rest, WIDTH, rest};
 use nsh_core::prelude::*;
 
 /// One action behind the row.
@@ -27,36 +28,8 @@ impl Action {
     }
 }
 
-/// The width of each action.
-const WIDTH: f32 = 76.0;
-/// How far past its actions a swipe runs the first one.
-const FULL: f32 = 2.4;
-
 fn spring() -> Spring {
     Spring::new(320.0)
-}
-
-/// Where the row rests after a drag that ended at `x`: open on one side,
-/// a full swipe that runs that side's first action, or closed.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Rest {
-    Closed,
-    Leading,
-    Trailing,
-    RunLeading,
-    RunTrailing,
-}
-
-fn rest(x: f32, leading: usize, trailing: usize) -> Rest {
-    let lead = leading as f32 * WIDTH;
-    let trail = trailing as f32 * WIDTH;
-    match x {
-        x if leading > 0 && x > lead * FULL.max(1.0) => Rest::RunLeading,
-        x if trailing > 0 && x < -(trail.max(WIDTH) * FULL) => Rest::RunTrailing,
-        x if leading > 0 && x > lead / 2.0 => Rest::Leading,
-        x if trailing > 0 && x < -trail / 2.0 => Rest::Trailing,
-        _ => Rest::Closed,
-    }
 }
 
 /// `content` with `leading` actions behind its left edge and `trailing`
@@ -252,19 +225,4 @@ pub fn to_reply(content: impl IntoElement, reply: impl Fn() + 'static) -> impl I
                 .w(px(EDGE))
                 .accessibility_elements_hidden(true),
         )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_drag_rests_open_past_half_and_runs_the_first_action_when_long() {
-        assert_eq!(rest(10.0, 1, 2), Rest::Closed);
-        assert_eq!(rest(-80.0, 1, 2), Rest::Trailing);
-        assert_eq!(rest(-400.0, 1, 2), Rest::RunTrailing);
-        assert_eq!(rest(50.0, 1, 2), Rest::Leading);
-        assert_eq!(rest(200.0, 1, 2), Rest::RunLeading);
-        assert_eq!(rest(200.0, 0, 2), Rest::Closed, "no leading actions");
-    }
 }
