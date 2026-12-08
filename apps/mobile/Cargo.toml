@@ -15,8 +15,11 @@ path = "src/lib.rs"
 else-client = { path = "../../crates/client" }
 else-tailnet = { path = "../../crates/tailnet" }
 else-wire = { path = "../../crates/wire" }
-nsh-core = "0.6.1"
-nsh-base = "0.6.1"
+nsh-core = "0.8.1"
+nsh-base = "0.8.1"
+nsh-extra = { version = "0.8.1", features = ["share"] }
+nsh-oauth2 = "0.2.0"
+nsh-system-controls = "0.2.0"
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 futures-util = "0.3.34"
 log = "0.4"
@@ -32,4 +35,4 @@ security-framework = "3.7.0"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 env_logger = "0.11"
-nsh-platform-macos = { version = "0.6.1", default-features = false, features = ["svg"] }
+nsh-platform-macos = { version = "0.8.1", default-features = false, features = ["svg"] }

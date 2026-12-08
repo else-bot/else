@@ -50,7 +50,7 @@ pub fn open() {
     super::sheet::present(KEY, || super::sheet::page(screen(Handle::current())));
 }
 
-fn screen(sheet: Handle) -> Screen {
+fn screen(sheet: Handle) -> NavPage {
     let name = signal(String::new());
     let start = Avatar {
         shape: AvatarShape::ALL[usize::from(Uuid::new_v4().as_bytes()[0]) % 12],
@@ -329,7 +329,7 @@ fn model_row(
     })
 }
 
-fn picker_screen(providers: Vec<ProviderInfo>, model: Signal<Option<ProfileChoice>>) -> Screen {
+fn picker_screen(providers: Vec<ProviderInfo>, model: Signal<Option<ProfileChoice>>) -> NavPage {
     nav_page()
         .key(format!("{KEY}-model"))
         .title("Model")

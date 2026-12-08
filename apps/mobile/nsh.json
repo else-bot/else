@@ -7,5 +7,15 @@
   "root": "App",
   "icon": "icon.png",
   "appearance": "system",
-  "theme": "theme.json"
+  "theme": "theme.json",
+  "dependencies": {
+    "nsh-oauth2": "^0.2.0",
+    "nsh-system-controls": "^0.2.0",
+    "nsh-extra": {
+      "version": "^0.8.1",
+      "features": [
+        "share"
+      ]
+    }
+  }
 }

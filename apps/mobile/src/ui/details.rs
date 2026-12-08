@@ -41,7 +41,7 @@ enum Lists {
     },
 }
 
-fn screen(bot: Uuid, chat: Signal<Chat>) -> Screen {
+fn screen(bot: Uuid, chat: Signal<Chat>) -> NavPage {
     let lists = computed(move || {
         chat.with(|c| match c {
             Chat::Loading => Lists::Loading,

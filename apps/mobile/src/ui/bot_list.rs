@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use crate::bots::{self, BotRow, Line, Reading, Status};
 
-pub fn screen() -> Screen {
+pub fn screen() -> NavPage {
     // Collapsed categories, for this visit of the list.
     let collapsed = signal(HashSet::<Option<Uuid>>::new());
     let query = signal(String::new());

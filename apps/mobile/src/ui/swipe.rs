@@ -2,7 +2,7 @@
 //! drag sideways uncovers the actions on that side; letting go past half
 //! of them leaves them open, a long swipe runs the first one, and a tap on
 //! an action runs it. The drag follows the finger natively; the row
-//! springs to rest. Screen readers get the actions as the row's own
+//! springs to rest. NavPage readers get the actions as the row's own
 //! (VoiceOver's Actions rotor), not as buttons hidden behind it.
 
 use std::rc::Rc;
@@ -86,7 +86,7 @@ pub fn row(
             Rest::Leading
         };
         view()
-            // Screen readers reach a side's buttons only while it is open.
+            // NavPage readers reach a side's buttons only while it is open.
             .accessibility_elements_hidden(move || shown.get() != open)
             .absolute()
             .top_0()
@@ -125,7 +125,7 @@ pub fn row(
             )
     };
     let all: Vec<Action> = leading.iter().chain(&trailing).cloned().collect();
-    let offered = all
+    let offered: Vec<_> = all
         .iter()
         .map(|action| nsh_core::AccessibilityActionDef {
             name: action.label.into(),

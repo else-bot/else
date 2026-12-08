@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use futures_util::future::{Either, select};
 use nsh_base::input;
-use nsh_core::auth_session::{AuthSessionOutcome, AuthSessionRequest};
 use nsh_core::prelude::*;
+use nsh_oauth2::{AuthSessionOutcome, AuthSessionRequest, close_auth_session, open_auth_session};
 use uuid::Uuid;
 
 use super::super::parts::colors;
@@ -296,7 +296,7 @@ async fn signed_in(flow: &Flow, phase: Signal<Phase>) -> Result<(), String> {
     };
     let received = {
         let received = signin.received();
-        futures_util::pin_mut!(received, settled);
+        futures_util::pin_mut!(received, sheet, settled);
         match select(received, select(sheet, settled)).await {
             Either::Left((received, _)) => {
                 close_auth_session();

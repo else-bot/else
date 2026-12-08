@@ -168,10 +168,10 @@ pub fn switch_row(
                 .text_color(colors::label()),
         )
         .child(
-            nsh_core::mobile::switch()
+            nsh_system_controls::switch()
                 .checked(checked)
                 .disabled(move || !enabled())
-                .accessibility_label(title)
+                .accessibility_label(Some(title.into()))
                 .on_change(move |on: &bool| on_change(*on)),
         )
         .into_element()

@@ -99,7 +99,7 @@ fn open(mail: TurnMail) {
 }
 
 /// One email as the inbox has it now.
-fn reader(mail: TurnMail, key: String) -> Screen {
+fn reader(mail: TurnMail, key: String) -> NavPage {
     let account: Uuid = mail.account_id;
     let message = mail.message.clone();
     let email = resource(

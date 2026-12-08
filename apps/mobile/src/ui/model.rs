@@ -194,7 +194,7 @@ pub fn open(bot: Uuid) {
     super::push(key(bot), move || screen(bot));
 }
 
-fn screen(bot: Uuid) -> Screen {
+fn screen(bot: Uuid) -> NavPage {
     let load = resource(
         || Some(()),
         move |(), _| load_profile(session::server().client.clone(), bot),

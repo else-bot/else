@@ -44,7 +44,7 @@ pub fn open() {
     super::push(LIST, list_screen);
 }
 
-fn list_screen() -> Screen {
+fn list_screen() -> NavPage {
     let body = dynamic(move || {
         let rows: Vec<AnyElement> = categories()
             .into_iter()
@@ -105,7 +105,7 @@ enum Edit {
 
 /// Creates a category (`None`) or edits one: its name, its place in the
 /// list, or deleting it, which moves its bots to Unassigned.
-fn editor(category: Option<Uuid>) -> Screen {
+fn editor(category: Option<Uuid>) -> NavPage {
     let existing = category.and_then(|id| categories().into_iter().find(|c| c.id == id));
     let name = signal(
         existing
@@ -331,7 +331,7 @@ pub fn open_picker(bot: Uuid) {
     super::push(format!("category-of-{bot}"), move || picker(bot));
 }
 
-fn picker(bot: Uuid) -> Screen {
+fn picker(bot: Uuid) -> NavPage {
     let request = signal(Request::<Option<Uuid>>::Idle);
     let current = computed(move || {
         session::bots().with(|b| {

@@ -29,7 +29,7 @@ pub fn open_add() {
     super::push(ADD_KEY, || page(false));
 }
 
-fn page(first: bool) -> Screen {
+fn page(first: bool) -> NavPage {
     let address = signal(String::new());
     let key = signal(String::new());
     let step = signal(Step::Editing);

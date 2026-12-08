@@ -76,7 +76,7 @@ fn one_line(text: &str) -> String {
     shown(text).split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn screen(bot: Uuid) -> Screen {
+fn screen(bot: Uuid) -> NavPage {
     let query = signal(String::new());
     let results = signal(Results::Idle);
     // Each search supersedes the one before: only the newest lands.
@@ -211,7 +211,7 @@ fn open_context(bot: Uuid, hit: SearchHit) {
 }
 
 /// The match among its neighbours, the match marked.
-fn context(bot: Uuid, hit: SearchHit) -> Screen {
+fn context(bot: Uuid, hit: SearchHit) -> NavPage {
     let around = resource(
         || Some(()),
         move |(), _| {

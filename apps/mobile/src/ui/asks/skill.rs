@@ -300,7 +300,7 @@ fn open_files(bot: Uuid, install: SkillInstall) {
     });
 }
 
-fn files_screen(bot: Uuid, install: SkillInstall, key: String) -> Screen {
+fn files_screen(bot: Uuid, install: SkillInstall, key: String) -> NavPage {
     let id = install.id;
     let load = resource(
         || Some(()),

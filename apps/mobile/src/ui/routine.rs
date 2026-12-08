@@ -67,7 +67,7 @@ fn why_paused(routine: &Routine) -> Option<String> {
     })
 }
 
-fn screen(bot: Uuid, id: Uuid, chat: Signal<Chat>) -> Screen {
+fn screen(bot: Uuid, id: Uuid, chat: Signal<Chat>) -> NavPage {
     let routine = computed(move || {
         chat.with(|c| {
             c.conversation().and_then(|conversation| {
