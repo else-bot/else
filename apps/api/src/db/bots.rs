@@ -265,6 +265,8 @@ const SELECT_BOT: &str = concat!(
         SELECT d.id FROM outgoing_drafts d JOIN turns t ON t.id = d.turn_id
         WHERE d.bot_id = b.id AND d.status = 'pending'
             AND t.status IN ('queued', 'preparing', 'sending', 'running', 'waiting')
+            AND NOT EXISTS (SELECT 1 FROM turns r WHERE r.id = d.context_turn_id
+                AND r.status IN ('queued', 'preparing', 'sending', 'running', 'waiting'))
         ORDER BY d.created_at, d.id LIMIT 1)
     LEFT JOIN owner_notices notice ON notice.id = (
         SELECT n.id FROM owner_notices n

@@ -520,7 +520,8 @@ pub(super) fn turn_card_rows(c: &Conversation) -> Vec<(Uuid, CardKey, Option<Uui
                         .iter()
                         .filter(|d| d.status != DraftStatus::Superseded)
                         .filter_map(move |draft| {
-                            let anchor = c.question_anchor(turn.id, draft.settled_at);
+                            let anchor =
+                                c.draft_anchor(turn.id, draft.created_at, draft.settled_at);
                             (draft.settled_at.is_none() || anchor.is_some())
                                 .then_some((CardKey::Draft(draft.id), anchor))
                         }),

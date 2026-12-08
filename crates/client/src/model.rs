@@ -611,15 +611,51 @@ impl Conversation {
     /// last earlier item of any turn. It has no anchor when that item may be
     /// on an unloaded older page.
     pub fn question_anchor(&self, turn: Uuid, settled_at: Option<DateTime<Utc>>) -> Option<Uuid> {
-        if let Some(item) = self.items.values().rev().find(|item| {
+        self.anchor_before(turn, settled_at, settled_at, i64::MAX)
+    }
+
+    /// Where a draft card reads: as [`Self::question_anchor`], but before
+    /// the first owner message sent after it was shown. That message answered
+    /// it, and the bot's reply to it closes the card later. A card its turn
+    /// wrote nothing before follows the last earlier item of any turn.
+    pub fn draft_anchor(
+        &self,
+        turn: Uuid,
+        shown_at: Option<DateTime<Utc>>,
+        settled_at: Option<DateTime<Utc>>,
+    ) -> Option<Uuid> {
+        let Some(shown) = shown_at else {
+            return self.question_anchor(turn, settled_at);
+        };
+        let reply = self
+            .items
+            .values()
+            .find(|item| {
+                item.kind == ItemKind::User && item.created_at.is_some_and(|at| at > shown)
+            })
+            .map(|item| item.seq);
+        match reply {
+            Some(reply) => self.anchor_before(turn, settled_at, Some(shown), reply),
+            None => self.question_anchor(turn, settled_at),
+        }
+    }
+
+    fn anchor_before(
+        &self,
+        turn: Uuid,
+        settled_at: Option<DateTime<Utc>>,
+        earlier_than: Option<DateTime<Utc>>,
+        before_seq: i64,
+    ) -> Option<Uuid> {
+        let earlier = || self.items.range(..before_seq).map(|(_, item)| item);
+        if let Some(item) = earlier().rev().find(|item| {
             item.turn_id == turn
                 && settled_at.is_none_or(|at| item.created_at.is_none_or(|created| created <= at))
         }) {
             return Some(item.id);
         }
-        let at = settled_at?;
-        self.items
-            .values()
+        let at = earlier_than?;
+        earlier()
             .rev()
             .find(|item| item.created_at.is_some_and(|created| created <= at))
             .or_else(|| {
@@ -1906,6 +1942,39 @@ mod tests {
         assert_eq!(
             conversation.question_anchor(Uuid::from_u128(901), None),
             Some(Uuid::from_u128(3))
+        );
+    }
+
+    #[test]
+    fn a_draft_answered_in_chat_reads_before_the_owner_reply() {
+        let task = Uuid::from_u128(901);
+        let mut asked = item(2, 2, "assistant", "Drafting the forward.");
+        asked["turn_id"] = json!(task);
+        let mut skip = item(3, 3, "user", "Skip this one.");
+        skip["created_at"] = json!("2026-11-02T00:00:02Z");
+        let mut skipped = item(4, 4, "assistant", "Skipped at your request.");
+        skipped["turn_id"] = json!(task);
+        skipped["created_at"] = json!("2026-11-02T00:00:03Z");
+        let conversation = Conversation::from_snapshot(snapshot(
+            4,
+            vec![item(1, 1, "user", "Hello."), asked, skip, skipped],
+            None,
+        ))
+        .unwrap();
+        let shown = Some("2026-11-02T00:00:01Z".parse().unwrap());
+        let closed = Some("2026-11-02T00:00:04Z".parse().unwrap());
+        assert_eq!(
+            conversation.draft_anchor(task, shown, None),
+            Some(Uuid::from_u128(2))
+        );
+        assert_eq!(
+            conversation.draft_anchor(task, shown, closed),
+            Some(Uuid::from_u128(2))
+        );
+        assert_eq!(
+            conversation.draft_anchor(Uuid::from_u128(999), shown, closed),
+            Some(Uuid::from_u128(2)),
+            "a card its turn wrote nothing before keeps its place in time"
         );
     }
 
