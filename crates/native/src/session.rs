@@ -404,6 +404,11 @@ fn start(server: Rc<Server>) {
 }
 
 /// Whether `server` is still the one in use.
+pub fn is_current_server(server: &Rc<Server>) -> bool {
+    is_current(server)
+}
+
+/// Whether `server` is still the one in use.
 fn is_current(server: &Rc<Server>) -> bool {
     matches!(link().get_untracked(), Link::Connected(current) if Rc::ptr_eq(&current, server))
 }

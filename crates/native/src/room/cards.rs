@@ -338,6 +338,7 @@ fn submit(
     let client = session::server_checked()?.client.clone();
     let request = request(room, key);
     let key_owned = key.to_owned();
+    let chat = room.chat;
     room.owner.run(|| {
         session::submit(
             request,
@@ -362,7 +363,17 @@ fn submit(
                         client.send(bot, reply.request(request_id)).await.map(drop)
                     }
                     CardOp::Discard => client.discard_draft(bot, id('d')).await.map(drop),
-                    CardOp::Edit(edit) => client.edit_draft(bot, id('d'), edit).await.map(drop),
+                    // The saved version shows at once, without waiting for
+                    // the live update (which a proxy may block).
+                    CardOp::Edit(edit) => {
+                        client.edit_draft(bot, id('d'), edit).await.map(|saved| {
+                            session::try_update(chat, |c| {
+                                if let Some(conversation) = c.conversation_mut() {
+                                    conversation.update_draft(saved);
+                                }
+                            });
+                        })
+                    }
                     CardOp::Secret(secret) => {
                         client.answer_secret(bot, id('s'), secret).await.map(drop)
                     }
@@ -440,6 +451,7 @@ pub fn discard_draft(bot: Uuid, key: &str) -> Result<(), String> {
 pub fn edit_draft(
     bot: Uuid,
     key: &str,
+    version: i64,
     subject: Option<String>,
     body: String,
 ) -> Result<bool, String> {
@@ -447,6 +459,14 @@ pub fn edit_draft(
     let Ask::Draft(draft) = ask(&room, key)? else {
         return Err("This card is not a draft.".into());
     };
+    // Edits apply to the version the editor opened on; one changed since
+    // (another device edited it) is not overwritten with older text.
+    if draft.version != version {
+        return Err(
+            "The draft changed while you were editing. Cancel to see it, then edit it again."
+                .into(),
+        );
+    }
     let original = draft.edit();
     let edit = DraftEdit {
         subject: original.subject.as_ref().and(subject),

@@ -529,7 +529,14 @@ impl Chats {
     /// Opens a file of the chat in the share sheet, where Quick Look,
     /// Files and other apps take it; fetched first.
     pub async fn share_file(bot: String, file: String) -> Result<(), String> {
-        let path = crate::room::local_file(bot_id(&bot)?, uuid(&file, "file")?).await?;
+        let bot = bot_id(&bot)?;
+        let server = session::server_checked()?;
+        let path = crate::room::local_file(bot, uuid(&file, "file")?).await?;
+        // A slow download for a server switched away from, or a chat closed
+        // meanwhile, opens nothing over what shows now.
+        if !session::is_current_server(&server) || crate::room::chat(bot).is_err() {
+            return Ok(());
+        }
         // From Rust, as the Rust chat opens it: the app's cache is not a
         // folder TSX may hand to the share sheet.
         let _ = nsh_extra::share::show(nsh_extra::share::ShareRequest::new().file(path)).await;
@@ -571,12 +578,13 @@ impl Chats {
     pub fn edit_draft(
         bot: String,
         key: String,
+        version: f64,
         subject: Option<String>,
         body: String,
         cx: &mut ModuleCx,
     ) -> Result<bool, String> {
         let _ = cx;
-        crate::room::edit_draft(bot_id(&bot)?, &key, subject, body)
+        crate::room::edit_draft(bot_id(&bot)?, &key, version as i64, subject, body)
     }
 
     /// Forgets a card's last request, as Cancel in its editor does.

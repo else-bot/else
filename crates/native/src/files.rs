@@ -36,7 +36,7 @@ pub async fn fetch(bot: Uuid, file: &Attachment) -> Result<PathBuf, String> {
     let bytes = client
         .attachment_bytes(bot, file.id)
         .await
-        .map_err(|err| err.to_string())?;
+        .map_err(|err| session::redact_keys(err.to_string()))?;
     let dir = path.parent().expect("a cached file has a folder");
     std::fs::create_dir_all(dir).map_err(|err| err.to_string())?;
     // Written beside it first, so a file cut short is never taken as kept.

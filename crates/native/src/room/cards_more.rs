@@ -168,10 +168,7 @@ fn problem<Op: Clone>(request: &Request<Op>) -> Option<String> {
 
 /// The server's error without the owner key.
 fn redacted(error: impl ToString) -> String {
-    match session::server_checked() {
-        Ok(server) => server.redact(error.to_string()),
-        Err(_) => error.to_string(),
-    }
+    session::redact_keys(error.to_string())
 }
 
 // ---- What the cards show -----------------------------------------------------
@@ -315,7 +312,7 @@ pub(super) fn social(item: &mut AskItem, setup: &SocialSetup, room: &Room) {
             }
             Some(Pairing::Expired) => "expired".into(),
             Some(Pairing::Failed { message }) => {
-                shown.message = Some(message);
+                shown.message = Some(session::redact_keys(message));
                 "failed".into()
             }
             Some(_) => "unsupported".into(),
@@ -389,7 +386,7 @@ pub(super) fn connection(item: &mut AskItem, bot: Uuid, question: &Question, roo
         can_decline: phase.can_decline(),
         password: takes_password && matches!(phase, Phase::Ready(_)),
         note_failed: note.as_ref().is_some_and(|(_, failed)| *failed),
-        note: note.map(|(message, _)| message),
+        note: note.map(|(message, _)| session::redact_keys(message)),
     });
 }
 

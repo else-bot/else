@@ -58,10 +58,11 @@ export function Composer(props: { bot: string; state: ChatState }) {
     if (composing()) return offers.set([]);
     const text = draft();
     Chats.mentionOffers(text, start, end).then(
-      // An answer about text the field moved on from, or that came while
-      // the keyboard composes, is dropped.
+      // An answer about text or a caret the field moved on from, or that
+      // came while the keyboard composes, is dropped.
       (offered) => {
-        if (!composing() && draft() === text) offers.set(offered);
+        const now = selection();
+        if (!composing() && draft() === text && now.start === start && now.end === end) offers.set(offered);
       },
       () => offers.set([]),
     );
@@ -70,9 +71,11 @@ export function Composer(props: { bot: string; state: ChatState }) {
     const { start, end } = selection();
     const text = draft();
     const picked = await Chats.pickMention(text, start, end, bot);
-    // The field moved on and no longer offers that bot, or the owner typed
-    // while the pick was worked out: their new words win.
-    if (!picked || draft() !== text) return;
+    // The field moved on and no longer offers that bot, or the owner typed,
+    // moved the caret or started composing while the pick was worked out:
+    // what they did since wins.
+    const now = selection();
+    if (!picked || draft() !== text || now.start !== start || now.end !== end || composing()) return;
     draft.set(picked.text);
     field?.setSelection(picked.caret, picked.caret);
     offers.set([]);

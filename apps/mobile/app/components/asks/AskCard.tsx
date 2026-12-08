@@ -138,18 +138,30 @@ function DraftCard(props: { bot: string; ask: AskItem }) {
   const body = signal("");
   const idle = () => !ask().busy;
   const savesAtEdit = signal(0);
+  // The version the editor opened on: a draft changed since is refused.
+  const editVersion = signal(0);
   const edit = () => {
     if (!idle()) return;
     // A new edit starts afresh; it closes once a save beyond this count
     // was taken.
     Chats.resetCard(props.bot, ask().key);
     savesAtEdit.set(ask().saves);
+    editVersion.set(draft().version);
     subject.set(draft().editSubject);
     body.set(draft().editBody);
     editing.set(true);
   };
   const save = async () => {
-    const sent = await Chats.editDraft(props.bot, ask().key, draft().hasSubject ? subject() : null, body());
+    const sent = await Chats.editDraft(
+      props.bot,
+      ask().key,
+      editVersion(),
+      draft().hasSubject ? subject() : null,
+      body(),
+    ).catch((error) => {
+      showError("Couldn't save the draft")(error);
+      return true;
+    });
     // Nothing changed: nothing to wait for. Else the server's update shows
     // the saved version; the editor closes once it accepted the edit.
     if (!sent) editing.set(false);
@@ -315,11 +327,14 @@ function NoticeCard(props: { bot: string; ask: AskItem }) {
   const replying = signal(false);
   const words = signal("");
   const idle = () => !ask().busy;
-  const reply = () =>
-    Chats.replyNotice(props.bot, ask().key, words())
-      // Only once the server took it: a refused reply keeps its words.
-      .then((taken) => taken && words.set(""))
+  const reply = () => {
+    const sent = words();
+    return Chats.replyNotice(props.bot, ask().key, sent)
+      // Only once the server took it, and only the words it carried: a
+      // refused reply keeps its words, and words typed meanwhile stay.
+      .then((taken) => taken && words() === sent && words.set(""))
       .catch(() => {});
+  };
   return (
     <Frame>
       <Eyebrow label={ask().eyebrow} />

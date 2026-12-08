@@ -107,7 +107,12 @@ fn wait_row(bot: Uuid, row: ReadSignal<Row>) -> impl IntoElement {
             },
             // Read the chat again: the live update that removes the row may
             // not come (a proxy can serve HTTP while it blocks WebSockets).
-            move |()| session::reload_chat(bot),
+            move |()| {
+                // Ready again: a snapshot read before the server stopped it
+                // may still list it, and Stop must not stay disabled.
+                request.try_set(Request::Idle);
+                session::reload_chat(bot);
+            },
         );
     };
     view()

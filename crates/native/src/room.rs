@@ -837,7 +837,14 @@ pub async fn react(bot: Uuid, item: Uuid, up: bool) -> Result<(), String> {
         .await
     {
         Ok(sent) => {
-            REACTIONS.with(|r| r.borrow_mut().remove(&key));
+            // Only the ID this send used: a newer one recorded meanwhile
+            // (after another tap's success cleared this) stays.
+            REACTIONS.with(|r| {
+                let mut r = r.borrow_mut();
+                if r.get(&key) == Some(&request_id) {
+                    r.remove(&key);
+                }
+            });
             session::try_update(room.chat, |c| {
                 if let Some(conversation) = c.conversation_mut() {
                     conversation.insert_item(sent.item);
@@ -979,11 +986,11 @@ fn upload(room: &Room, file: Attachment, data: Arc<Vec<u8>>) {
                         Upload::Done
                     }
                     Err(err) => Upload::Failed {
-                        message: match err {
+                        message: session::redact_keys(match err {
                             ClientError::Api { message, .. } => message,
                             err if err.outcome_unknown() => format!("{err} Tap to try again."),
-                            err => server.redact(err.to_string()),
-                        },
+                            err => err.to_string(),
+                        }),
                         data,
                     },
                 };

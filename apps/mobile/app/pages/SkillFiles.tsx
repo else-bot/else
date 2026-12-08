@@ -43,7 +43,7 @@ export function SkillFiles(props: { bot: string; askKey: string; title: string }
                           <If when={index > 0}>
                             <View class="ml-4 h-[0.5px] bg-border" />
                           </If>
-                          <FileRow file={file} />
+                          <FileRow bot={props.bot} file={file} />
                         </View>
                       ))}
                     </View>
@@ -61,12 +61,12 @@ export function SkillFiles(props: { bot: string; askKey: string; title: string }
 }
 
 /** A file: its path and size, opening its text when the server sent it. */
-function FileRow(props: { file: SkillFileItem }) {
+function FileRow(props: { bot: string; file: SkillFileItem }) {
   const body = props.file.body;
   return (
     <Button
       onPress={() => {
-        if (body != null) nav().push({ name: "skill-file", path: props.file.path, body });
+        if (body != null) nav().push({ name: "skill-file", bot: props.bot, path: props.file.path, body });
       }}
       disabled={body == null}
       accessibilityLabel={`${props.file.path}, ${props.file.detail}`}

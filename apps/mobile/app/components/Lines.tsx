@@ -51,7 +51,7 @@ function lineView(bot: string, line: () => ChatLine) {
     case "exchange":
       return <Exchange exchange={line().exchange!} />;
     case "mail":
-      return <Mail mails={line().mails} />;
+      return <Mail bot={props.bot} mails={line().mails} />;
     case "ask":
       return <AskCard bot={props.bot} ask={line().ask!} />;
     default:
@@ -242,13 +242,13 @@ function Exchange(props: { exchange: ExchangeItem }) {
 }
 
 /** Email that woke the bot; a tap reads it. */
-function Mail(props: { mails: MailItem[] }) {
+function Mail(props: { bot: string; mails: MailItem[] }) {
   return (
     <View class="mx-4 my-2 gap-3 rounded-2xl border border-border bg-card p-4">
       <Text class="text-[13px] font-semibold text-primary">NEW EMAIL</Text>
       {props.mails.map((mail) => (
         <Button
-          onPress={() => !mail.gone && nav().push({ name: "mail", mail: mail.id, subject: mail.title })}
+          onPress={() => !mail.gone && nav().push({ name: "mail", bot: props.bot, mail: mail.id, subject: mail.title })}
           accessibilityLabel={`Email ${mail.from.replace(/^From /, "from ")}: ${mail.subject}`}
           class="gap-0.5 active:opacity-60"
         >
