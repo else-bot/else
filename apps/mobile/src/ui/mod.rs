@@ -38,7 +38,7 @@ use session::Link;
 #[derive(Clone)]
 pub struct Route {
     pub key: SharedString,
-    pub screen: Rc<dyn Fn() -> Screen>,
+    pub screen: Rc<dyn Fn() -> NavPage>,
 }
 
 impl PartialEq for Route {
@@ -54,7 +54,7 @@ pub fn routes() -> Signal<Routes> {
     global::<Routes>()
 }
 
-pub fn push(key: impl Into<SharedString>, screen: impl Fn() -> Screen + 'static) {
+pub fn push(key: impl Into<SharedString>, screen: impl Fn() -> NavPage + 'static) {
     let route = Route {
         key: key.into(),
         screen: Rc::new(screen),
@@ -76,13 +76,22 @@ pub fn App() -> impl IntoElement {
     }
     // Keyed by the server itself, so switching servers builds a new stack.
     let link = computed(|| session::link().get());
-    view()
-        .flex_1()
-        .bg(parts::colors::background())
-        .child(dynamic(move || match link.get() {
-            Link::Connected(_) => untracked(connected_stack).into_element(),
-            Link::None => untracked(connect::screen).into_element(),
-        }))
+    // Closing the Mac window ends `cargo run`; nothing reopens it.
+    nsh_core::element::desktop::set_quit_mode(nsh_core::desktop::QuitMode::LastWindowClosed);
+    // A Rust root shows nothing on the Mac without a window; on iOS the
+    // window is the app's one surface.
+    nsh_core::element::desktop::window()
+        .title("else.bot")
+        .default_size(size(px(402.0), px(874.0)))
+        .content(move || {
+            view()
+                .flex_1()
+                .bg(parts::colors::background())
+                .child(dynamic(move || match link.get() {
+                    Link::Connected(_) => untracked(connected_stack).into_element(),
+                    Link::None => untracked(connect::screen).into_element(),
+                }))
+        })
 }
 
 fn connected_stack() -> impl IntoElement {

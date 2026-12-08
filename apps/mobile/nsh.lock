@@ -1,0 +1,29 @@
+{
+  "version": 2,
+  "packages": [
+    {
+      "name": "nsh-extra",
+      "version": "0.8.1",
+      "source": "crates.io",
+      "checksum": "sha256-2ac8746abd111c6656def26d6735191c0462515f8a3a8a13a678f3d6ff53e5f3",
+      "dir": "nsh-extra/0.8.1",
+      "module": "nsh-extra"
+    },
+    {
+      "name": "nsh-oauth2",
+      "version": "0.2.0",
+      "source": "crates.io",
+      "checksum": "sha256-09f0cc09a05560578c9fcce3636e15de5d50c5a1e0e5cee0fa46fe4f279986e2",
+      "dir": "nsh-oauth2/0.2.0",
+      "module": "nsh-oauth2"
+    },
+    {
+      "name": "nsh-system-controls",
+      "version": "0.2.0",
+      "source": "crates.io",
+      "checksum": "sha256-0a7f5b2ee99e12ae4538a0515a480a1f5374fa1c2b2fea6cb356ef822268483f",
+      "dir": "nsh-system-controls/0.2.0",
+      "module": "nsh-system-controls"
+    }
+  ]
+}

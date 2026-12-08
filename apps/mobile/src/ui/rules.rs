@@ -51,7 +51,7 @@ fn byline(bot: Uuid, version: &RulesVersion) -> String {
     line
 }
 
-fn screen(bot: Uuid, rules: Resource<RulesFile, String>) -> Screen {
+fn screen(bot: Uuid, rules: Resource<RulesFile, String>) -> NavPage {
     // Shown from the Details screen's read, so a rule the bot changes
     // updates here too.
     let body = dynamic(move || {
@@ -157,7 +157,7 @@ fn target(file: &RulesFile, version: i64) -> Option<(i64, String)> {
     }
 }
 
-fn version_screen(bot: Uuid, number: i64, rules: Resource<RulesFile, String>) -> Screen {
+fn version_screen(bot: Uuid, number: i64, rules: Resource<RulesFile, String>) -> NavPage {
     let request = signal(Request::<(i64, i64)>::Idle);
     let restore = move |target: i64, expected: i64, label: String| {
         session::spawn_held(async move {

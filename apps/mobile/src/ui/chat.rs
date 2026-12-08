@@ -20,7 +20,7 @@ use else_client::request::Request;
 use crate::api::Message;
 use crate::conversation::{self, Ask, Outcome, Retry, Row};
 
-pub fn screen(bot: Uuid, name: String) -> Screen {
+pub fn screen(bot: Uuid, name: String) -> NavPage {
     let chat = session::open_chat(bot);
     let rows = computed(move || {
         chat.with(|c| c.conversation().map(conversation::rows).unwrap_or_default())
@@ -610,7 +610,7 @@ fn with_menu(
                 "up" => react(bot, chat, id, text, ReactionKind::ThumbsUp),
                 "down" => react(bot, chat, id, text, ReactionKind::ThumbsDown),
                 "reply" => quote.set(Some(Quote { owner, text })),
-                "copy" => set_clipboard(text),
+                "copy" => drop(set_clipboard(text)),
                 _ => {}
             }
         });

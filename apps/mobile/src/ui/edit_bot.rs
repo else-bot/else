@@ -23,7 +23,7 @@ pub fn open(bot: Bot) {
     });
 }
 
-fn screen(bot: Bot, sheet: Handle) -> Screen {
+fn screen(bot: Bot, sheet: Handle) -> NavPage {
     let id = bot.id;
     let name = signal(bot.name.clone());
     let shape = signal(bot.avatar.shape);

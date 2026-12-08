@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use else_wire::items::Attachment;
 use nsh_core::prelude::*;
-use nsh_core::share::ShareRequest;
+use nsh_extra::share::{self, ShareRequest};
 use uuid::Uuid;
 
 use super::parts::colors;
@@ -64,7 +64,7 @@ async fn fetch(bot: Uuid, file: &Attachment) -> Result<PathBuf, String> {
 fn open(bot: Uuid, file: Attachment) {
     spawn(async move {
         if let Ok(path) = fetch(bot, &file).await {
-            let _ = share(ShareRequest::new().file(path)).await;
+            let _ = share::show(ShareRequest::new().file(path)).await;
         }
     });
 }

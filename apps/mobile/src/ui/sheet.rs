@@ -136,7 +136,7 @@ impl Handle {
     }
 
     /// Pushes `screen` inside the sheet.
-    pub fn push(self, key: impl Into<SharedString>, screen: impl Fn() -> Screen + 'static) {
+    pub fn push(self, key: impl Into<SharedString>, screen: impl Fn() -> NavPage + 'static) {
         let page = Route {
             key: key.into(),
             screen: Rc::new(screen),
@@ -153,7 +153,7 @@ impl Handle {
 }
 
 /// Presents `root` in a sheet, unless a sheet is already shown.
-pub fn present(key: impl Into<SharedString>, root: impl Fn() -> Screen + 'static) {
+pub fn present(key: impl Into<SharedString>, root: impl Fn() -> NavPage + 'static) {
     let root = Route {
         key: key.into(),
         screen: Rc::new(root),
@@ -204,7 +204,7 @@ fn cancel() {
 }
 
 /// A sheet page's header: Cancel at its start, off while the form saves.
-pub fn page(screen: Screen) -> Screen {
+pub fn page(screen: NavPage) -> NavPage {
     let saving =
         computed(|| sheet().with(|s| s.form().is_some_and(|(_, form)| form == Form::Saving)));
     screen

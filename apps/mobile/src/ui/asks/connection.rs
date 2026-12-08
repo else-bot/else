@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use futures_util::future::{Either, select};
 use nsh_base::input;
-use nsh_core::auth_session::{AuthSessionOutcome, AuthSessionRequest};
 use nsh_core::prelude::*;
+use nsh_oauth2::{AuthSessionOutcome, AuthSessionRequest, close_auth_session, open_auth_session};
 use uuid::Uuid;
 
 use super::super::parts::colors;
@@ -296,13 +296,12 @@ async fn signed_in(flow: &Flow, phase: Signal<Phase>) -> Result<(), String> {
     };
     let received = {
         let received = signin.received();
-        futures_util::pin_mut!(received, settled);
-        match select(received, select(sheet, settled)).await {
-            Either::Left((received, _)) => {
-                close_auth_session();
-                received
-            }
-            Either::Right((Either::Left((outcome, _)), received)) => match outcome {
+        futures_util::pin_mut!(received, sheet, settled);
+        // The sheet is polled first so it has started before anything can
+        // close it, and polled again after a close: only then does iOS
+        // dismiss it.
+        match select(select(sheet.as_mut(), settled), received).await {
+            Either::Left((Either::Left((outcome, _)), received)) => match outcome {
                 // The listener redirected to the app: its callback is in,
                 // or about to be.
                 Ok(AuthSessionOutcome::Completed(_)) => received.await,
@@ -310,9 +309,15 @@ async fn signed_in(flow: &Flow, phase: Signal<Phase>) -> Result<(), String> {
                 Ok(_) => return Err("Sign-in was closed before it finished.".into()),
                 Err(error) => return Err(format!("The sign-in page could not open: {error}")),
             },
-            Either::Right((Either::Right(((), _)), _)) => {
+            Either::Left((Either::Right(((), _)), _)) => {
                 close_auth_session();
+                let _ = sheet.await;
                 return Err("The connection request was withdrawn.".into());
+            }
+            Either::Right((received, _)) => {
+                close_auth_session();
+                let _ = sheet.await;
+                received
             }
         }
     }

@@ -125,7 +125,7 @@ pub fn row(
             )
     };
     let all: Vec<Action> = leading.iter().chain(&trailing).cloned().collect();
-    let offered = all
+    let offered: Vec<_> = all
         .iter()
         .map(|action| nsh_core::AccessibilityActionDef {
             name: action.label.into(),
