@@ -8,6 +8,7 @@ import { type ChatLine, type ChatState, Chats, BotAvatar } from "else-native";
 import { bots } from "else-native/session";
 import { Composer } from "../components/Composer";
 import { Line } from "../components/Lines";
+import { WaitsTray } from "../components/Waits";
 import { nav } from "../nav";
 
 const EMPTY: ChatState = {
@@ -91,6 +92,7 @@ export function Chat(props: { bot: string; title: string }) {
             <Transcript bot={props.bot} lines={chat().lines} />
           </If>
         </View>
+        <WaitsTray bot={props.bot} name={props.title} />
         <Composer bot={props.bot} state={chat()} />
       </View>
     </NavPage>

@@ -7,6 +7,7 @@ export type Route =
   | { name: "chat"; bot: string; title: string }
   | { name: "details"; bot: string }
   | { name: "search"; bot: string }
+  | { name: "match"; bot: string; item: string; seq: number }
   | { name: "mail"; mail: string; subject: string }
   | { name: "add-server" };
 

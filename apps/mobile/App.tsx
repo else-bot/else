@@ -9,6 +9,8 @@ import { link, ready } from "else-native/session";
 import { newStack } from "./app/nav";
 import { BotList } from "./app/pages/BotList";
 import { Chat } from "./app/pages/Chat";
+import { Email } from "./app/pages/Mail";
+import { ChatSearch, Match } from "./app/pages/Search";
 import { Soon } from "./app/pages/Soon";
 import { Connect } from "./app/pages/Connect";
 
@@ -37,9 +39,11 @@ function Connected() {
           case "details":
             return <Soon title="Details" />;
           case "search":
-            return <Soon title="Search" />;
+            return <ChatSearch bot={route.bot} />;
+          case "match":
+            return <Match bot={route.bot} item={route.item} seq={route.seq} />;
           case "mail":
-            return <Soon title={route.subject} />;
+            return <Email mail={route.mail} title={route.subject} />;
           case "add-server":
             return <Connect first={false} />;
         }

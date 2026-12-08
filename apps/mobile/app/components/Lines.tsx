@@ -10,6 +10,7 @@ import { showError } from "../pages/Chat";
 import { nav } from "../nav";
 import { AskCard } from "./asks/AskCard";
 import { Files } from "./Files";
+import { ToReply } from "./Swipe";
 
 export function Line(props: { bot: string; line: ChatLine }) {
   // A list cell shows other lines as it is reused: the view follows the
@@ -152,7 +153,7 @@ function Typing() {
 }
 
 /** A message with the system's long-press menu: react to the bot's message,
- * reply to either, or copy its text. */
+ * reply to either, or copy its text; a drag to the right replies too. */
 function WithMenu(props: { bot: string; line: ChatLine; children: ReturnType<typeof View> }) {
   const owner = () => props.line.kind === "owner";
   const items = () => [
@@ -174,7 +175,11 @@ function WithMenu(props: { bot: string; line: ChatLine; children: ReturnType<typ
     if (id === "reply") Chats.replyTo(props.bot, item);
     if (id === "copy") Clipboard.writeText(text);
   };
-  return <ContextMenu items={items()} onSelect={act} trigger={props.children} />;
+  return (
+    <ToReply onReply={() => Chats.replyTo(props.bot, props.line.id)}>
+      <ContextMenu items={items()} onSelect={act} trigger={props.children} />
+    </ToReply>
+  );
 }
 
 /** Work handed between bots: its header opens the other bot's chat; a long
@@ -234,7 +239,7 @@ function Mail(props: { mails: MailItem[] }) {
       <Text class="text-[13px] font-semibold text-primary">NEW EMAIL</Text>
       {props.mails.map((mail) => (
         <Button
-          onPress={() => !mail.gone && nav().push({ name: "mail", mail: mail.id, subject: mail.subject })}
+          onPress={() => !mail.gone && nav().push({ name: "mail", mail: mail.id, subject: mail.title })}
           accessibilityLabel={`Email ${mail.from.replace(/^From /, "from ")}: ${mail.subject}`}
           class="gap-0.5 active:opacity-60"
         >
