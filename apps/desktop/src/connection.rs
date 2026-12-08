@@ -158,6 +158,7 @@ pub struct Shell {
     icon_fetches: HashSet<Uuid>,
     server_updates: updates::View,
     remote_updates: HashMap<Uuid, updates::View>,
+    dock: crate::dock::Dock,
     front: Front,
     settings_focus: FocusHandle,
     updates: updates::View,
@@ -246,6 +247,7 @@ impl Shell {
             connection_error: loaded.err().or(rail_error),
             server_updates,
             remote_updates: HashMap::new(),
+            dock: Default::default(),
             names: Default::default(),
             icon_writes: Default::default(),
             icon_fetches: HashSet::new(),
@@ -404,6 +406,7 @@ impl Shell {
                 && session.attention != attention
             {
                 session.attention = attention;
+                shell.sync_dock();
                 cx.notify();
             }
             shell.cache_session_bots(id, &app, cx);

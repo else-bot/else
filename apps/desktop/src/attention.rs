@@ -1,6 +1,6 @@
-//! What one server's bots want from the owner, for its rail badges: unread
-//! replies from bots that are not muted, and the requests waiting on the
-//! owner, muted bots included.
+//! What one server's bots want from the owner, for its rail badges and the
+//! Dock badge: unread replies and failed tasks from bots that are not muted,
+//! and the requests waiting on the owner, muted bots included.
 
 use else_wire::bots::Bot;
 
@@ -10,6 +10,9 @@ use else_wire::bots::SidebarStatus;
 pub struct Attention {
     pub unread: u32,
     pub unread_bots: u32,
+    /// Bots whose latest task failed or may not have finished, until the
+    /// owner reads it.
+    pub failed: u32,
     /// In the server's bot order.
     pub requests: Vec<Request>,
 }
@@ -71,6 +74,14 @@ impl Attention {
                     .max(1);
                 attention.unread = attention.unread.saturating_add(replies);
                 attention.unread_bots += 1;
+            }
+            if !bot.muted
+                && matches!(
+                    bot.sidebar_status,
+                    Some(SidebarStatus::Failed | SidebarStatus::Uncertain)
+                )
+            {
+                attention.failed += 1;
             }
             if let Some(ask) = bot.sidebar_status.as_ref().and_then(Ask::of) {
                 attention.requests.push(Request {
@@ -177,7 +188,20 @@ mod tests {
     }
 
     #[test]
-    fn a_quiet_server_has_nothing_to_show() {
+    fn failed_and_uncertain_tasks_count_unless_the_bot_is_muted() {
+        let mut muted = bot("Muted", None, Some(SidebarStatus::Failed));
+        muted.muted = true;
+        let bots = [
+            bot("Failed", None, Some(SidebarStatus::Failed)),
+            bot("Uncertain", None, Some(SidebarStatus::Uncertain)),
+            bot("Stopped", None, Some(SidebarStatus::Stopped)),
+            muted,
+        ];
+        assert_eq!(Attention::of(&bots, marked).failed, 2);
+    }
+
+    #[test]
+    fn a_failed_task_leaves_the_rail_card_empty() {
         let failed = bot("Failed", None, Some(SidebarStatus::Failed));
         let attention = Attention::of(&[failed], marked);
         assert!(attention.is_empty());

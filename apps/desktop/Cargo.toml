@@ -43,6 +43,11 @@ uuid = { workspace = true, features = ["v4", "serde"] }
 vte = "0.14.1"
 xkeysym = "0.2.1"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 notify = "8.2.1"
 zbus = { version = "5.19.0", default-features = false, features = ["async-io"] }

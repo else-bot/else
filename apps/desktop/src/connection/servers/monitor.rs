@@ -1,7 +1,9 @@
 //! Each saved server's health, checked in the background every 30 seconds
-//! or on request.
+//! or on request, and what its bots want from the owner, kept live from its
+//! `bots` channel.
 
 use super::*;
+use crate::api::{Live, LiveEvent};
 use else_wire::maintenance::Report;
 use else_wire::settings::{Capabilities, ServerInfo};
 
@@ -73,6 +75,15 @@ impl Observation {
                 self.working = None;
             }
         }
+    }
+
+    /// A `bots` channel update, so a read or a settled request on another
+    /// client shows here without waiting for the next check.
+    fn listed(&mut self, bots: &[else_wire::bots::Bot]) {
+        self.attention = Some(crate::attention::Attention::of(
+            bots,
+            crate::inbox::saved_unread,
+        ));
     }
 }
 
@@ -152,6 +163,14 @@ async fn observe(client: Arc<Client>) -> Result<Observed, (Health, String)> {
         .await
 }
 
+/// Waits forever once the live connection is gone; polling carries on.
+async fn next_event(live: &mut Option<Live>) -> Option<LiveEvent> {
+    match live {
+        Some(live) => live.events.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
 fn monitor(
     profile: Profile,
     runtime: &tokio::runtime::Handle,
@@ -160,6 +179,7 @@ fn monitor(
     let (states, snapshots) = watch::channel(Observation::default());
     runtime.spawn(async move {
         let client = Client::new(profile.origin, &profile.token, tokio::runtime::Handle::current()).map(Arc::new);
+        let mut live = client.as_ref().ok().map(|client| client.clone().live());
         let mut timer = tokio::time::interval(Duration::from_secs(30));
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
@@ -167,6 +187,14 @@ fn monitor(
                 _ = states.closed() => break,
                 request = requests.recv() => if request.is_none() { break },
                 _ = timer.tick() => {},
+                event = next_event(&mut live) => {
+                    match event {
+                        Some(LiveEvent::Bots(list)) => states.send_modify(|state| state.listed(&list.bots)),
+                        Some(_) => {}
+                        None => live = None,
+                    }
+                    continue;
+                }
             }
             let asked = Instant::now();
             let result = match &client {
@@ -239,6 +267,7 @@ impl Connections {
                             shell.cache_bots(id, bots, *fetched, cx);
                         }
                         shell.servers.entries.insert(id, snapshot);
+                        shell.sync_dock();
                         shell.adopt_server_name(id, cx);
                         shell.adopt_server_icon(id, cx);
                         cx.notify();
@@ -300,6 +329,34 @@ mod tests {
         );
         assert_eq!(state.health, Health::Offline);
         assert_eq!(state.bots, Some((first, vec![bot])));
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_bots_update_clears_what_another_client_read_or_settled() {
+        let bot = |unread: bool, status: serde_json::Value| -> else_wire::bots::Bot {
+            serde_json::from_value(json!({
+                "id": Uuid::nil(),
+                "name": "Writer",
+                "sidebar_status": status,
+                "read_state": {
+                    "latest": null,
+                    "read_through": {"item_seq": 0, "text_bytes": 0},
+                    "marked_unread": unread,
+                    "unread": unread,
+                    "unread_replies": if unread { json!(2) } else { json!(null) },
+                },
+            }))
+            .unwrap()
+        };
+        let badge = |state: &Observation| crate::dock::Badge::of(state.attention.as_ref()).label();
+        let mut state = Observation::default();
+        state.listed(&[bot(
+            true,
+            json!({"kind": "needs_approval", "preview": "Send it?"}),
+        )]);
+        assert_eq!(badge(&state).as_deref(), Some("2!"));
+        state.listed(&[bot(false, json!(null))]);
+        assert_eq!(badge(&state), None);
     }
 
     async fn fixture(

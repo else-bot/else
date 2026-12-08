@@ -201,6 +201,7 @@ impl Shell {
         }
         self.servers
             .refresh(&self.registry, &self.runtime, window, cx);
+        self.sync_dock();
         cx.notify();
     }
 
