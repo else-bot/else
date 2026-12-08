@@ -1,6 +1,6 @@
 mod view;
 use crate::controls::{Control as _, Scale, Tier};
-use view::{Preview, show_preview};
+pub(super) use view::{Preview, show_preview};
 pub(super) use view::{chip, draft_chip};
 
 use super::{Draft, ElseApp};

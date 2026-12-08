@@ -371,6 +371,11 @@ pub struct McpWaitInProgress {
     pub tool: String,
     pub purpose: String,
     pub checks: i64,
+    /// When the status was last checked; `None` for a wait parked before
+    /// this was recorded, until its next check.
+    pub checked_at: Option<String>,
+    /// When the status is checked next; in the past while checks are late.
+    pub next_check_at: String,
 }
 
 pub use super::questions::{Choice as QuestionChoice, Outcome as QuestionOutcome};

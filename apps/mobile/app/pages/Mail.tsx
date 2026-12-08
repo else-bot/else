@@ -3,7 +3,7 @@
 import { Scroll, signal, Text, View } from "nsh";
 import { NavPage } from "nsh/base";
 import { type EmailView, Mail } from "else-native";
-import { Footnote, Group, Section, ValueRow } from "../components/Grouped";
+import { Footnote, Group, LinkRow, Section, ValueRow } from "../components/Grouped";
 
 type Loaded = { kind: "loading" } | { kind: "failed"; message: string } | { kind: "shown"; email: EmailView };
 
@@ -21,7 +21,7 @@ export function Email(props: { mail: string; title: string }) {
             const now = loaded();
             if (now.kind === "loading") return <Footnote>Loading…</Footnote>;
             if (now.kind === "failed") return <Footnote>{now.message}</Footnote>;
-            return <Shown email={now.email} />;
+            return <Shown mail={props.mail} email={now.email} />;
           }}
         </View>
       </Scroll>
@@ -29,8 +29,19 @@ export function Email(props: { mail: string; title: string }) {
   );
 }
 
-function Shown(props: { email: EmailView }) {
+function Shown(props: { mail: string; email: EmailView }) {
   const email = props.email;
+  // The attachment download under way, or why the last failed.
+  const status = signal<{ running: boolean; line: string } | null>(null);
+  const open = (index: number) => {
+    if (status()?.running) return;
+    const name = email.names[index];
+    status.set({ running: true, line: `Downloading ${name}…` });
+    Mail.openAttachment(props.mail, email.parts[index], name).then(
+      () => status.set(null),
+      (error) => status.set({ running: false, line: error instanceof Error ? error.message : String(error) }),
+    );
+  };
   return (
     <View class="gap-6">
       <Section rows={email.headers.map((header) => <ValueRow title={header.title} value={header.value} />)} />
@@ -43,9 +54,12 @@ function Shown(props: { email: EmailView }) {
       {email.files.length > 0 ? (
         <Section
           title="Attachments"
-          rows={email.files.map((file) => <ValueRow title={file.title} value={file.value} />)}
+          rows={email.files.map((file, index) => (
+            <LinkRow title={file.title} value={file.value} onPress={() => open(index)} />
+          ))}
         />
       ) : null}
+      <If when={status()}>{(now) => <Footnote>{now().line}</Footnote>}</If>
     </View>
   );
 }

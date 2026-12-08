@@ -1,9 +1,10 @@
 //! Email in the chat: the mail that woke a bot, before what it did with it,
 //! with where each one is now; a tap reads the email as the server fetches
 //! it from the inbox: who sent it to whom, when, its text and its files.
+//! A tap on a file downloads it, without a bot, and opens the share sheet.
 
 use else_native::screens::mail::{date_label, people, place, title};
-use else_wire::email::{EmailMessage, MailLocation, TurnMail};
+use else_wire::email::{EmailAttachment, EmailMessage, MailLocation, TurnMail};
 use nsh_base::nav_page;
 use nsh_core::prelude::*;
 use uuid::Uuid;
@@ -83,6 +84,7 @@ fn open(mail: TurnMail) {
 /// One email as the inbox has it now.
 fn reader(mail: TurnMail, key: String) -> NavPage {
     let account: Uuid = mail.account_id;
+    let shown_mail = mail.clone();
     let message = mail.message.clone();
     let email = resource(
         || Some(()),
@@ -100,7 +102,7 @@ fn reader(mail: TurnMail, key: String) -> NavPage {
     let body = dynamic(move || match (email.get(), email.error()) {
         (None, None) => Some(parts::footnote("Loading…").into_element()),
         (None, Some(message)) => Some(parts::footnote(message).into_element()),
-        (Some(email), _) => Some(untracked(|| shown(email)).into_element()),
+        (Some(email), _) => Some(untracked(|| shown(&shown_mail, email)).into_element()),
     });
     nav_page()
         .key(key)
@@ -114,7 +116,22 @@ fn reader(mail: TurnMail, key: String) -> NavPage {
         )
 }
 
-fn shown(email: EmailMessage) -> impl IntoElement {
+/// Downloads one attachment and offers it in the share sheet (shared with
+/// the TSX reader).
+async fn open_file(mail: &TurnMail, file: &EmailAttachment) -> Result<(), String> {
+    else_native::screens::mail::open_attachment(mail.account_id, mail.message.clone(), file).await
+}
+
+/// The attachment download under way on this screen, or why the last failed.
+#[derive(Clone, PartialEq)]
+enum Download {
+    Idle,
+    Running(String),
+    Failed(String),
+}
+
+fn shown(mail: &TurnMail, email: EmailMessage) -> impl IntoElement {
+    let status = signal(Download::Idle);
     let header = |title: &'static str, value: String| list::link_row(title, value, None::<fn()>);
     let mut headers = vec![header("From", people(&email.from))];
     if !email.to.is_empty() {
@@ -130,13 +147,26 @@ fn shown(email: EmailMessage) -> impl IntoElement {
         .attachments
         .iter()
         .map(|file| {
-            header(
+            let name = file.name.clone().unwrap_or_else(|| "Unnamed".to_owned());
+            let (mail, file) = (mail.clone(), file.clone());
+            list::link_row(
                 "File",
-                format!(
-                    "{} · {}",
-                    file.name.clone().unwrap_or_else(|| "Unnamed".to_owned()),
-                    size_label(file.size)
-                ),
+                format!("{name} · {}", size_label(file.size)),
+                Some(move || {
+                    if matches!(status.get(), Download::Running(_)) {
+                        return;
+                    }
+                    let (mail, file, name) = (mail.clone(), file.clone(), name.clone());
+                    status.set(Download::Running(format!("Downloading {name}…")));
+                    spawn(async move {
+                        status.set(match open_file(&mail, &file).await {
+                            Ok(()) => Download::Idle,
+                            Err(error) => {
+                                Download::Failed(format!("Could not download {name}: {error}"))
+                            }
+                        });
+                    });
+                }),
             )
         })
         .collect();
@@ -158,4 +188,8 @@ fn shown(email: EmailMessage) -> impl IntoElement {
             parts::footnote("The text is cut short here; the full email is in the inbox.")
         }))
         .child((!files.is_empty()).then(|| list::section(Some("Attachments"), files, None)))
+        .child(dynamic(move || match status.get() {
+            Download::Idle => None,
+            Download::Running(line) | Download::Failed(line) => Some(parts::footnote(line)),
+        }))
 }

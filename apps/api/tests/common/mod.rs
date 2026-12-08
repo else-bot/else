@@ -372,6 +372,7 @@ pub struct Reply {
     pub status: axum::http::StatusCode,
     pub headers: axum::http::HeaderMap,
     pub body: serde_json::Value,
+    pub bytes: axum::body::Bytes,
 }
 
 impl TestApp {
@@ -535,6 +536,7 @@ impl TestApp {
             status,
             headers,
             body: serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+            bytes,
         }
     }
 

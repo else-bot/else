@@ -2,7 +2,9 @@
 //! email itself as the server fetches it from the inbox: who sent it to
 //! whom, when, its text and its files.
 
-use else_wire::email::{EmailMessage, EmailPerson, MailLocation, MessageRef, TurnMail};
+use else_wire::email::{
+    EmailAttachment, EmailMessage, EmailPerson, MailLocation, MessageRef, TurnMail,
+};
 use nsh_core::prelude::*;
 use uuid::Uuid;
 
@@ -83,6 +85,10 @@ pub struct EmailView {
     pub truncated_note: Option<String>,
     /// Its files, each "File" with its name and size.
     pub files: Vec<EmailHeader>,
+    /// Each file's part in the message, as `openAttachment` takes it.
+    pub parts: Vec<f64>,
+    /// Each file's name, as the download note says it ("Unnamed").
+    pub names: Vec<String>,
 }
 
 impl EmailView {
@@ -121,8 +127,55 @@ impl EmailView {
                     )
                 })
                 .collect(),
+            parts: email
+                .attachments
+                .iter()
+                .map(|file| file.part as f64)
+                .collect(),
+            names: email
+                .attachments
+                .iter()
+                .map(|file| file.name.clone().unwrap_or_else(|| "Unnamed".to_owned()))
+                .collect(),
         }
     }
+}
+
+/// Downloads an email's attachment, without a bot, into a folder of its own
+/// under the server's files, and offers it in the share sheet, where Quick
+/// Look, Files and other apps take it.
+pub async fn open_attachment(
+    account: Uuid,
+    message: MessageRef,
+    file: &EmailAttachment,
+) -> Result<(), String> {
+    let server = session::server_checked()?;
+    let bytes = server
+        .client
+        .clone()
+        .email_attachment(account, message, file.part)
+        .await
+        .map_err(|err| session::redact_keys(err.to_string()))?;
+    let name = file
+        .name
+        .as_deref()
+        .unwrap_or("attachment")
+        .replace(['/', '\\'], "_");
+    let name = match name.trim_start_matches('.') {
+        "" => "attachment",
+        name => name,
+    };
+    let dir = session::files_dir(server.profile.origin.as_str())
+        .join("mail")
+        .join(Uuid::new_v4().to_string());
+    std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
+    let path = dir.join(name);
+    std::fs::write(&path, &bytes).map_err(|err| err.to_string())?;
+    // A switch of servers during the download shows nothing over the next.
+    if session::is_current_server(&server) {
+        let _ = nsh_extra::share::show(nsh_extra::share::ShareRequest::new().file(path)).await;
+    }
+    Ok(())
 }
 
 /// Reading the email that woke a bot.
@@ -143,6 +196,21 @@ impl Mail {
             .await
             .map(|email| EmailView::of(&email))
             .map_err(|err| server.redact(err.to_string()))
+    }
+
+    /// Downloads the email's attachment `part` (named `name`) and opens it
+    /// in the share sheet; rejects with "Could not download …" and why.
+    pub async fn open_attachment(id: String, part: f64, name: String) -> Result<(), String> {
+        let (account, message) = parse_key(&id)?;
+        let file = EmailAttachment {
+            part: part as usize,
+            name: (name != "Unnamed").then_some(name.clone()),
+            media_type: String::new(),
+            size: 0,
+        };
+        open_attachment(account, message, &file)
+            .await
+            .map_err(|error| format!("Could not download {name}: {error}"))
     }
 }
 

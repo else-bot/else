@@ -3,20 +3,23 @@
 //! through the bot, and stays unread. Its HTML renders offline in the
 //! visual worker: remote content never loads and scripts never run. Its
 //! `http`, `https` and `mailto` links open in place, in the system's browser
-//! or mail client, and show where they go on hover.
+//! or mail client, and show where they go on hover. A click on an
+//! attachment downloads it for the owner, again without a bot.
 
 use super::ElseApp;
 use crate::api::Client;
 use crate::attachments::byte_size;
 use crate::controls::{Control as _, Scale, Tier};
-use else_wire::email::{EmailMessage, EmailPerson, MailLocation, MessageRef, TurnMail};
+use else_wire::email::{
+    EmailAttachment, EmailMessage, EmailPerson, MailLocation, MessageRef, TurnMail,
+};
 use futures_util::FutureExt as _;
 use futures_util::future::{Either, Shared};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Selectable as _, Sizable as _, Theme, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Selectable as _, Theme, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -65,6 +68,15 @@ impl From<crate::api::ClientError> for FetchError {
 }
 
 type Fetch = Shared<Task<Result<Arc<EmailMessage>, FetchError>>>;
+
+/// An attachment the owner clicked: still downloading, or why it failed.
+enum Download {
+    /// Dropping the task cancels the download.
+    Running {
+        _task: Task<()>,
+    },
+    Failed(String),
+}
 
 /// One email of one inbox on one server connection.
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -225,6 +237,8 @@ pub(super) struct EmailReader {
     /// page it sat on: a redraw at another width moves it.
     revealed: Option<(Key, usize)>,
     scroll: ScrollHandle,
+    /// The shown email's attachments the owner clicked, by part.
+    downloads: HashMap<usize, Download>,
 }
 
 impl EmailReader {
@@ -243,6 +257,7 @@ impl EmailReader {
             link_focus: HashMap::new(),
             revealed: None,
             scroll: ScrollHandle::new(),
+            downloads: HashMap::new(),
         };
         reader.load(0, false, cx);
         reader
@@ -259,6 +274,7 @@ impl EmailReader {
         self.html = None;
         self.link_focus.clear();
         self.revealed = None;
+        self.downloads.clear();
         cx.notify();
         if let Some(Ok(message)) = fetch.peek() {
             self.loaded(message.clone());
@@ -399,6 +415,56 @@ impl EmailReader {
             stale,
             _task: task,
         });
+    }
+
+    /// Downloads `file` from the shown email and shows it as chat files
+    /// show, with Save and, for documents and media, Open.
+    fn download(&mut self, file: &EmailAttachment, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(mail) = self.mails.get(self.index) else {
+            return;
+        };
+        if matches!(
+            self.downloads.get(&file.part),
+            Some(Download::Running { .. })
+        ) {
+            return;
+        }
+        let client = self.client.clone();
+        let (account, message, part) = (mail.account_id, mail.message.clone(), file.part);
+        let name = file.name.clone().unwrap_or_else(|| "attachment".into());
+        let media_type = file.media_type.clone();
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let result = client.email_attachment(account, message, part).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                match result {
+                    Ok(bytes) => {
+                        this.downloads.remove(&part);
+                        let file = else_wire::items::Attachment {
+                            id: uuid::Uuid::nil(),
+                            name,
+                            media_type,
+                            size: bytes.len() as u64,
+                        };
+                        let preview = super::attachments::Preview::from_bytes(&file, bytes.clone());
+                        super::attachments::show_preview(
+                            file,
+                            preview,
+                            Some(Arc::new(bytes)),
+                            window,
+                            cx,
+                        );
+                    }
+                    Err(error) => {
+                        this.downloads
+                            .insert(part, Download::Failed(error.to_string()));
+                    }
+                }
+                cx.notify();
+            });
+        });
+        self.downloads
+            .insert(part, Download::Running { _task: task });
+        cx.notify();
     }
 
     fn show(&mut self, shown: Shown, cx: &mut Context<Self>) {
@@ -743,26 +809,43 @@ impl Render for EmailReader {
                         .text_xs()
                         .text_color(theme.muted_foreground)
                         .child(format!(
-                            "Attachments ({}). Ask the bot to open one; you approve it first.",
+                            "Attachments ({}). Click one to open it.",
                             message.attachments.len()
                         )),
                 )
                 .children(message.attachments.iter().map(|file| {
-                    h_flex()
-                        .gap_2()
-                        .text_sm()
-                        .child(Icon::new(IconName::FileText).small())
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .child(file.name.clone().unwrap_or_else(|| "attachment".into())),
-                        )
-                        .child(div().text_color(theme.muted_foreground).child(format!(
+                    let name = file.name.clone().unwrap_or_else(|| "attachment".into());
+                    let download = self.downloads.get(&file.part);
+                    let detail = match download {
+                        Some(Download::Running { .. }) => div()
+                            .text_color(theme.muted_foreground)
+                            .child("Downloading…"),
+                        Some(Download::Failed(error)) => div()
+                            .text_color(theme.danger)
+                            .child(format!("Could not download it: {error}")),
+                        None => div().text_color(theme.muted_foreground).child(format!(
                             "{} · {}",
                             file.media_type,
                             byte_size(file.size)
-                        )))
+                        )),
+                    };
+                    let clicked = file.clone();
+                    h_flex()
+                        .gap_2()
+                        .text_sm()
+                        .child(
+                            Button::new(("email-attachment", file.part))
+                                .control(Tier::Ghost, Scale::Compact, false, cx)
+                                .flush_start(Scale::Compact)
+                                .icon(IconName::FileText)
+                                .label(name.clone())
+                                .accessibility_label(format!("Open {name}"))
+                                .loading(matches!(download, Some(Download::Running { .. })))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.download(&clicked, window, cx)
+                                })),
+                        )
+                        .child(div().min_w_0().truncate().child(detail))
                 }))
         });
         v_flex()

@@ -6,8 +6,15 @@ use super::*;
 const RAW: &str = "From: Coupon Co <hello@coupons.test>\r\nSubject: Verify your email\r\n\
     Message-ID: <fixture@coupons.test>\r\n\
     MIME-Version: 1.0\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>Hi</p>";
+/// Message 12: a note with the board's minutes attached.
+const WITH_FILE: &str = "From: Board <board@example.test>\r\nSubject: Minutes\r\n\
+    MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n\
+    --b\r\nContent-Type: text/plain\r\n\r\nAttached.\r\n\
+    --b\r\nContent-Type: application/pdf; name=\"Q3 minutes.pdf\"\r\n\
+    Content-Disposition: attachment; filename=\"Q3 minutes.pdf\"\r\n\
+    Content-Transfer-Encoding: base64\r\n\r\nJVBERi0xLjQgYm9hcmQgbWludXRlcw==\r\n--b--\r\n";
 
-/// Holds messages 9 and 11 in any folder, counting the sessions it signs
+/// Holds messages 9, 11 and 12 in any folder, counting the sessions it signs
 /// in and the messages it serves. `trash` moves a message to Trash as UID
 /// 21, `archive` to Archive as UID 31 without saying so, `gone` lists messages that left their folder, and `locate` finds
 /// the message in `found` unless it is `unsearchable`. `folders` says it is `holding` and waits for
@@ -42,12 +49,13 @@ impl Inbox {
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let found = self.found.lock().unwrap().as_ref() == Some(message);
         if !found
-            && (![9, 11].contains(&message.uid) || self.gone.lock().unwrap().contains(message))
+            && (![9, 11, 12].contains(&message.uid) || self.gone.lock().unwrap().contains(message))
         {
             return Err(MailError::new(MailErrorCode::MessageNotFound));
         }
+        let raw = if message.uid == 12 { WITH_FILE } else { RAW };
         Ok(Fetched {
-            raw: RAW.as_bytes().into(),
+            raw: raw.as_bytes().into(),
             received_at: None,
         })
     }
@@ -736,4 +744,74 @@ async fn opening_an_email_from_before_the_upgrade_keeps_its_message_id() {
             Some("Coupon Co".into())
         )
     );
+}
+
+fn attachment_path(account: Uuid, uid: u32, part: usize) -> String {
+    format!(
+        "/v1/connectors/email/accounts/{account}/messages/attachments/{part}?folder=INBOX%20%5Bgate%5D&uid_validity=1&uid={uid}"
+    )
+}
+
+#[tokio::test]
+async fn the_owner_downloads_an_attachment_and_its_bot_cannot() {
+    let mailbox = Arc::new(Mailbox::default());
+    let (h, _, account, turn) = mail_turn(&mailbox).await;
+
+    let read = h
+        .app
+        .owner("GET", &messages_path(account.id, 12), None)
+        .await;
+    assert_eq!(
+        read.body["attachments"],
+        json!([{"part":0,"name":"Q3 minutes.pdf","media_type":"application/pdf","size":22}])
+    );
+    let file = h
+        .app
+        .owner("GET", &attachment_path(account.id, 12, 0), None)
+        .await;
+    assert_eq!(file.status, StatusCode::OK);
+    assert_eq!(&file.bytes[..], b"%PDF-1.4 board minutes");
+    let header = |name: &str| file.headers[name].to_str().unwrap().to_owned();
+    assert_eq!(header("content-type"), "application/pdf");
+    assert_eq!(
+        header("content-disposition"),
+        "attachment; filename*=UTF-8''Q3%20minutes.pdf"
+    );
+    assert_eq!(header("x-content-type-options"), "nosniff");
+    assert_eq!(header("cache-control"), "private, no-store");
+    assert_eq!(fetches(&mailbox), 1, "the download reads the cached email");
+
+    let (_, token) = h.started(turn).await;
+    let refused = h
+        .app
+        .call(
+            "GET",
+            &attachment_path(account.id, 12, 0),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
+    assert_eq!(refused.body["error"]["code"], "task_grant_forbidden");
+}
+
+#[tokio::test]
+async fn a_missing_attachment_or_email_says_why() {
+    let mailbox = Arc::new(Mailbox::default());
+    let (h, _, account, _) = mail_turn(&mailbox).await;
+
+    let no_part = h
+        .app
+        .owner("GET", &attachment_path(account.id, 12, 1), None)
+        .await;
+    assert_eq!(no_part.status, StatusCode::NOT_FOUND, "{}", no_part.body);
+    assert_eq!(no_part.body["error"]["code"], "attachment_not_found");
+
+    mailbox.leave(&arrived(), None);
+    let deleted = h
+        .app
+        .owner("GET", &attachment_path(account.id, 9, 0), None)
+        .await;
+    assert_eq!(deleted.status, StatusCode::NOT_FOUND, "{}", deleted.body);
+    assert_eq!(deleted.body["error"]["code"], "message_deleted");
 }
