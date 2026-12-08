@@ -69,6 +69,8 @@ pub struct Config {
     /// Cursor CLI path; otherwise the one Cursor's installer links in
     /// `~/.local/bin`, else `cursor-agent` on `PATH`.
     pub cursor_bin: Option<PathBuf>,
+    /// Antigravity CLI path (`ELSE_ANTIGRAVITY_BIN`); otherwise `agy` on `PATH`.
+    pub antigravity_bin: Option<PathBuf>,
     /// Explicit `msb` path; otherwise `PATH` or `~/.microsandbox/bin`.
     pub msb_bin: Option<PathBuf>,
     pub computers: crate::computers::ComputerConfig,
@@ -158,6 +160,10 @@ impl Config {
         };
         let cursor_bin = match source.get("ELSE_CURSOR_BIN") {
             Some(path) => Some(absolute_path("ELSE_CURSOR_BIN", path)?),
+            None => None,
+        };
+        let antigravity_bin = match source.get("ELSE_ANTIGRAVITY_BIN") {
+            Some(path) => Some(absolute_path("ELSE_ANTIGRAVITY_BIN", path)?),
             None => None,
         };
         let msb_bin = match source.get("ELSE_MSB_BIN") {
@@ -303,6 +309,7 @@ impl Config {
             claude_bin,
             grok_bin,
             cursor_bin,
+            antigravity_bin,
             backup,
             s3,
             github_oauth,

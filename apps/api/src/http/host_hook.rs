@@ -10,13 +10,14 @@
 //! rather than letting a command through.
 //!
 //! Managed Claude Code settings that disable non-managed hooks also disable
-//! this one; such a host is prompt-only, like the other providers.
+//! this one; such a host is prompt-only, like Codex, Cursor and Grok.
+//! Antigravity's command hook posts to its own route in its own format.
 
 use std::path::Path;
 use std::sync::Arc;
 
 use axum::Json;
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::http::HeaderMap;
 use serde_json::{Value, json};
 
@@ -30,29 +31,115 @@ pub async fn pre_tool_use(
     headers: HeaderMap,
     Json(event): Json<Value>,
 ) -> Json<Value> {
-    let Some(command) = event["tool_input"]["command"].as_str() else {
-        return deny("else.bot could not read this command, so it did not run.".into());
+    let command = event["tool_input"]["command"].as_str();
+    match refusal(&state, &headers, command, event["cwd"].as_str()).await {
+        None => Json(json!({})),
+        Some(reason) => Json(json!({
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": reason,
+            }
+        })),
+    }
+}
+
+/// The same gate for Antigravity's `run_command`, in its hook format:
+/// `POST /hooks/v1/antigravity/pre-tool-use?project=<dir>`. Antigravity
+/// runs command hooks, so the bot's hook script posts the event here and
+/// denies on its own when the API does not answer. A command runs in the
+/// tool's `Cwd`, or else in else.bot's private directory for the bot. A
+/// `Cwd` is checked, and approved, as part of the command, `cd <dir> &&
+/// <command>`, so an approval covers the one directory it names.
+pub async fn antigravity_pre_tool_use(
+    State(state): State<Arc<AppState>>,
+    Query(at): Query<Project>,
+    headers: HeaderMap,
+    Json(event): Json<Value>,
+) -> Json<Value> {
+    let args = &event["toolCall"]["args"];
+    let project = at
+        .project
+        .as_deref()
+        .or(event["cwd"].as_str())
+        .map(resolved);
+    let command =
+        args["CommandLine"]
+            .as_str()
+            .map(|command| match args["Cwd"].as_str().map(resolved) {
+                Some(dir) => format!("cd {} && {command}", shell_word(&dir.to_string_lossy())),
+                None => command.to_owned(),
+            });
+    let checked = command.as_deref();
+    match refusal(
+        &state,
+        &headers,
+        checked,
+        project.as_deref().and_then(Path::to_str),
+    )
+    .await
+    {
+        None => Json(json!({ "decision": "allow" })),
+        Some(reason) => match checked.filter(|c| *c != args["CommandLine"]) {
+            Some(named) => Json(json!({ "decision": "deny", "reason": format!(
+                "{reason} Name its directory: ask with exactly\n```\n{named}\n```"
+            ) })),
+            None => Json(json!({ "decision": "deny", "reason": reason })),
+        },
+    }
+}
+
+/// `path` with symlinks resolved when it exists, so a link inside the
+/// project that leads out of it is outside.
+fn resolved(path: &str) -> std::path::PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.into())
+}
+
+/// `word` as one shell word.
+fn shell_word(word: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+".contains(c);
+    if !word.is_empty() && word.chars().all(plain) {
+        word.to_owned()
+    } else {
+        format!("'{}'", word.replace('\'', "'\\''"))
+    }
+}
+
+/// The bot's project, which the hook names because Antigravity runs in a
+/// private directory: a command the tool runs elsewhere is checked as
+/// outside it.
+#[derive(serde::Deserialize)]
+pub struct Project {
+    project: Option<String>,
+}
+
+/// Why `command` may not run now, or `None` when it may.
+async fn refusal(
+    state: &AppState,
+    headers: &HeaderMap,
+    command: Option<&str>,
+    project: Option<&str>,
+) -> Option<String> {
+    let Some(command) = command else {
+        return Some("else.bot could not read this command, so it did not run.".into());
     };
-    let project = event["cwd"].as_str().map(Path::new);
-    let Some(flagged) = host_command::classify(command, project) else {
-        return Json(json!({}));
-    };
-    let grant = match bearer(&headers) {
+    let flagged = host_command::classify(command, project.map(Path::new))?;
+    let grant = match bearer(headers) {
         Some(token) => state.grants.resolve(token).await,
         None => None,
     };
     if let Some(grant) = grant
-        && approved(&state, grant.turn_id, command, flagged.danger).await
+        && approved(state, grant.turn_id, command, flagged.danger).await
         && state.grants.holds(&grant).await
     {
-        return Json(json!({}));
+        return None;
     }
     let what = match flagged.danger {
         Danger::Disk => "changes a disk",
         Danger::Delete => "deletes files outside your project",
     };
     tracing::info!(program = %flagged.program, "host hook blocked an unapproved command");
-    deny(format!(
+    Some(format!(
         "else.bot blocked this command: it {what} ({}), and the owner has not approved it in \
          this attempt. Call ask_permission with kind destructive and exactly this command in a \
          fenced code block as action. If it parks, end this attempt; the owner's approval lets \
@@ -78,14 +165,4 @@ async fn approved(state: &AppState, turn_id: uuid::Uuid, command: &str, danger: 
             false
         }
     }
-}
-
-fn deny(reason: String) -> Json<Value> {
-    Json(json!({
-        "hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": reason,
-        }
-    }))
 }

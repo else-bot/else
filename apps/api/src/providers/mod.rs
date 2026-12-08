@@ -1,4 +1,6 @@
 pub mod access;
+pub mod antigravity;
+pub mod antigravity_home;
 pub mod attachments;
 pub mod claude;
 pub mod claude_home;
@@ -194,6 +196,7 @@ mod registration_tests {
             ("ELSE_CLAUDE_BIN", path("missing/claude")),
             ("ELSE_GROK_BIN", path("missing/grok")),
             ("ELSE_CURSOR_BIN", path("missing/cursor-agent")),
+            ("ELSE_ANTIGRAVITY_BIN", path("missing/agy")),
             ("ELSE_SYNTHETIC_PROVIDER", "true".into()),
         ]))
         .unwrap();
@@ -201,7 +204,10 @@ mod registration_tests {
 
         let ids: Vec<&str> = registry.all().iter().map(|p| p.id()).collect();
         let mut expected: Vec<&str> = definitions::DEFINITIONS.iter().map(|d| d.id).collect();
-        assert_eq!(expected, ["codex", "claude", "grok", "cursor"]);
+        assert_eq!(
+            expected,
+            ["codex", "claude", "grok", "cursor", "antigravity"]
+        );
         expected.push(synthetic::ID);
         assert_eq!(ids, expected);
 
@@ -270,6 +276,7 @@ mod registration_tests {
             ("ELSE_CLAUDE_BIN", path("claude")),
             ("ELSE_GROK_BIN", path("missing/grok")),
             ("ELSE_CURSOR_BIN", path("cursor-agent")),
+            ("ELSE_ANTIGRAVITY_BIN", path("missing/agy")),
         ]))
         .unwrap();
         build(&config, None).await;

@@ -28,7 +28,7 @@ Bots stop and ask when they need you. The request shows up as a card in the conv
 - A password or API key, typed into a private field instead of the chat.
 - Help on its computer, such as solving a captcha or signing in.
 
-Some actions always need a card unless you saved a permission that covers them: formatting, partitioning or wiping a disk, even one on another machine reached over SSH. On Claude Code, else.bot also blocks a shell command that does this, or that deletes a folder outside the bot's project, until you approve that exact command, and each approval lets it run once. On Codex, Cursor and Grok, and on a Claude Code whose managed settings turn off other hooks, only the bot's instructions require the card.
+Some actions always need a card unless you saved a permission that covers them: formatting, partitioning or wiping a disk, even one on another machine reached over SSH. On Claude Code and Antigravity, else.bot also blocks a shell command that does this, or that deletes a folder outside the bot's project, until you approve that exact command, and each approval lets it run once. On Codex, Cursor and Grok, and on a Claude Code whose managed settings turn off other hooks, only the bot's instructions require the card.
 
 ## Run work on a schedule
 

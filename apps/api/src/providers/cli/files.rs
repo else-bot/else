@@ -6,7 +6,9 @@ use std::path::Path;
 use uuid::Uuid;
 
 /// Environment variable carrying the turn's task grant; provider
-/// configurations reference it, so the grant is never written to disk.
+/// configurations reference it, so the grant is not written to disk.
+/// Antigravity, which expands no variables in its MCP config, is the
+/// exception: its file holds the grant until the attempt ends.
 pub const GRANT_ENV: &str = "ELSE_TASK_GRANT";
 
 /// Replace `dir/name` atomically with a private (0600) file. The temporary

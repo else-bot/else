@@ -965,7 +965,7 @@ ensure_bots_dir() {
 }
 
 refresh_provider_paths() {
-	local codex claude grok cursor
+	local codex claude grok cursor agy
 	codex="$(command -v codex 2>/dev/null || true)"
 	claude="$(command -v claude 2>/dev/null || true)"
 	if [ -n "$codex" ]; then config_set ELSE_CODEX_BIN "$codex"; fi
@@ -974,6 +974,8 @@ refresh_provider_paths() {
 	if [ -n "$grok" ]; then config_set ELSE_GROK_BIN "$grok"; fi
 	cursor="$(command -v cursor-agent 2>/dev/null || true)"
 	if [ -n "$cursor" ]; then config_set ELSE_CURSOR_BIN "$cursor"; fi
+	agy="$(command -v agy 2>/dev/null || true)"
+	if [ -n "$agy" ]; then config_set ELSE_ANTIGRAVITY_BIN "$agy"; fi
 }
 
 # msb records a released maintenance lease with no holder and an expiry equal
@@ -1266,6 +1268,11 @@ check_providers() {
 		ok "cursor-agent $(cursor-agent --version 2>/dev/null)"
 	else
 		info "Cursor CLI not found (optional). Install it with: curl https://cursor.com/install -fsS | bash, then run cursor-agent login."
+	fi
+	if have agy; then
+		ok "agy $(agy --version 2>/dev/null)"
+	else
+		info "Antigravity CLI not found (optional). Install it from https://antigravity.google, then run agy once to sign in."
 	fi
 }
 
