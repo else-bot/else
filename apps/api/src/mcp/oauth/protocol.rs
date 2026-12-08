@@ -1,3 +1,4 @@
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use rmcp::transport::auth::{
@@ -9,6 +10,7 @@ use rmcp::transport::auth::{
 
 use super::store::{Credential, now};
 use super::{Error, RegisteredClient};
+use pinned::Pinned;
 
 #[derive(Clone)]
 pub(super) struct Discovery {
@@ -254,18 +256,48 @@ async fn manager(
     Ok((manager, tokens, states))
 }
 
-/// rmcp lets discovered metadata name a private address only when asked to.
-/// A self-hosted MCP on a LAN or tailnet usually serves its authorization
-/// server there too, so an MCP at a private IP gets that policy. A hostname
-/// keeps the strict default, since its DNS answers could later name a public
-/// server that then steers discovery to private addresses.
+/// rmcp lets OAuth requests reach a private address only when asked to. A
+/// self-hosted MCP on a LAN or tailnet serves its authorization server there
+/// too, so an MCP at a private IP gets that policy. An MCP at a hostname that
+/// resolves only to private addresses may reach that host there, through
+/// [`Pinned`], since rmcp can't widen its policy for a hostname. Any other MCP
+/// keeps the strict default, so a public server can't steer discovery to
+/// private addresses.
 async fn unregistered_manager(resource: &str) -> Result<AuthorizationManager, AuthError> {
     let url = reqwest::Url::parse(resource)?;
-    if url.host_str().is_some_and(else_tailnet::is_private_host) {
-        AuthorizationManager::new_allowing_private_addresses(url).await
-    } else {
-        AuthorizationManager::new(url).await
+    let addresses = match url.host_str() {
+        Some(host) if !else_tailnet::is_private_host(host) => resolve(host).await,
+        _ => Vec::new(),
+    };
+    manager_at(url, &addresses).await
+}
+
+/// `addresses` are the DNS answers for `url`'s host, when it is a hostname.
+async fn manager_at(
+    url: reqwest::Url,
+    addresses: &[IpAddr],
+) -> Result<AuthorizationManager, AuthError> {
+    match url.host_str() {
+        Some(host) if else_tailnet::is_private_host(host) => {
+            AuthorizationManager::new_allowing_private_addresses(url).await
+        }
+        Some(host) if only_private(addresses) => {
+            let client = Arc::new(Pinned::new(host, addresses)?);
+            AuthorizationManager::new_with_oauth_http_client(url, client).await
+        }
+        _ => AuthorizationManager::new(url).await,
     }
+}
+
+async fn resolve(host: &str) -> Vec<IpAddr> {
+    tokio::net::lookup_host((host.trim_matches(['[', ']']), 0))
+        .await
+        .map(|addrs| addrs.map(|addr| addr.ip()).collect())
+        .unwrap_or_default()
+}
+
+fn only_private(addresses: &[IpAddr]) -> bool {
+    !addresses.is_empty() && addresses.iter().copied().all(else_tailnet::is_private_ip)
 }
 
 /// GitHub rejects a revoked refresh token with HTTP 200 and
@@ -291,6 +323,12 @@ impl OAuthHttpClient for GitHubErrors {
 /// Provider error text can echo request fields, so only the kind is logged.
 pub(super) fn auth_error(error: AuthError) -> Error {
     let (kind, mapped) = match error {
+        _ if refused_address(&error) => (
+            "refused_address",
+            Error::Invalid(
+                "else.bot's network address policy blocked a request from this MCP's sign-in to a private, local, or reserved address.",
+            ),
+        ),
         AuthError::HttpError(_)
         | AuthError::DiscoveryRequestFailed { .. }
         | AuthError::TokenRefreshFailed(_)
@@ -318,5 +356,20 @@ pub(super) fn auth_error(error: AuthError) -> Error {
     mapped
 }
 
+/// rmcp's address policy refused a request: its resolver dropped every
+/// answer, or an IP-literal URL was outside the policy. rmcp exposes neither
+/// as a type, so this matches the messages of the pinned version.
+fn refused_address(error: &AuthError) -> bool {
+    std::iter::successors(Some(error as &dyn std::error::Error), |error| {
+        error.source()
+    })
+    .any(|error| {
+        let message = error.to_string();
+        message.contains("is allowed for OAuth requests from this resource")
+            || message.contains("address not allowed for this resource")
+    })
+}
+
+mod pinned;
 #[cfg(test)]
 mod tests;

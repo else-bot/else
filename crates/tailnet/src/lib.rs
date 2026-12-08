@@ -12,13 +12,17 @@ pub fn is_tailscale_ip(ip: IpAddr) -> bool {
     }
 }
 
-/// Whether a URL host is an IP literal on a LAN or tailnet: RFC 1918,
-/// `100.64.0.0/10`, or `fc00::/7`. Hostnames never match, since their DNS
-/// answers can change after the check.
+/// Whether a URL host is an IP literal on a LAN or tailnet. Hostnames never
+/// match, since their DNS answers can change after the check.
 pub fn is_private_host(host: &str) -> bool {
-    let Ok(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>() else {
-        return false;
-    };
+    host.trim_matches(['[', ']'])
+        .parse::<IpAddr>()
+        .is_ok_and(is_private_ip)
+}
+
+/// Whether an address is on a LAN or tailnet: RFC 1918, `100.64.0.0/10`, or
+/// `fc00::/7`.
+pub fn is_private_ip(ip: IpAddr) -> bool {
     match ip.to_canonical() {
         IpAddr::V4(v4) => v4.is_private() || is_tailscale_ip(IpAddr::V4(v4)),
         IpAddr::V6(v6) => v6.is_unique_local(),
