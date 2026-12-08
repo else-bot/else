@@ -169,8 +169,16 @@ async fn open_file(mail: &TurnMail, file: &EmailAttachment) -> Result<(), String
     Ok(())
 }
 
+/// The attachment download under way on this screen, or why the last failed.
+#[derive(Clone, PartialEq)]
+enum Download {
+    Idle,
+    Running(String),
+    Failed(String),
+}
+
 fn shown(mail: &TurnMail, email: EmailMessage) -> impl IntoElement {
-    let status = signal(None::<String>);
+    let status = signal(Download::Idle);
     let header = |title: &'static str, value: String| list::link_row(title, value, None::<fn()>);
     let mut headers = vec![header("From", people(&email.from))];
     if !email.to.is_empty() {
@@ -199,12 +207,17 @@ fn shown(mail: &TurnMail, email: EmailMessage) -> impl IntoElement {
                 "File",
                 format!("{name} · {}", size_label(file.size)),
                 Some(move || {
+                    if matches!(status.get(), Download::Running(_)) {
+                        return;
+                    }
                     let (mail, file, name) = (mail.clone(), file.clone(), name.clone());
-                    status.set(Some(format!("Downloading {name}…")));
+                    status.set(Download::Running(format!("Downloading {name}…")));
                     spawn(async move {
                         status.set(match open_file(&mail, &file).await {
-                            Ok(()) => None,
-                            Err(error) => Some(format!("Could not download {name}: {error}")),
+                            Ok(()) => Download::Idle,
+                            Err(error) => {
+                                Download::Failed(format!("Could not download {name}: {error}"))
+                            }
                         });
                     });
                 }),
@@ -229,5 +242,8 @@ fn shown(mail: &TurnMail, email: EmailMessage) -> impl IntoElement {
             parts::footnote("The text is cut short here; the full email is in the inbox.")
         }))
         .child((!files.is_empty()).then(|| list::section(Some("Attachments"), files, None)))
-        .child(dynamic(move || status.get().map(parts::footnote)))
+        .child(dynamic(move || match status.get() {
+            Download::Idle => None,
+            Download::Running(line) | Download::Failed(line) => Some(parts::footnote(line)),
+        }))
 }

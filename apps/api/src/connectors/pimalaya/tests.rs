@@ -1409,3 +1409,27 @@ async fn imap_and_smtp_name_the_same_cause_for_a_refused_connection() {
     }
     drop(closed);
 }
+
+#[test]
+fn a_text_attachment_downloads_in_its_own_charset() {
+    let raw = b"From: a@example.test\r\nMIME-Version: 1.0\r\n\
+        Content-Type: multipart/mixed; boundary=b\r\n\r\n\
+        --b\r\nContent-Type: text/plain\r\n\r\nHi\r\n\
+        --b\r\nContent-Type: text/csv; charset=windows-1252\r\n\
+        Content-Disposition: attachment; filename=prices.csv\r\n\
+        Content-Transfer-Encoding: 8bit\r\n\r\ncaf\xe9;3\r\n\
+        --b\r\nContent-Type: text/csv; charset=windows-1252\r\n\
+        Content-Disposition: attachment; filename=quoted.csv\r\n\
+        Content-Transfer-Encoding: quoted-printable\r\n\r\ncaf=E9;4\r\n\
+        --b--\r\n"
+        .to_vec();
+    let fetched = Fetched {
+        raw: raw.into(),
+        received_at: None,
+    };
+    let plain = attachment(&fetched, 0).unwrap();
+    assert_eq!(plain.name.as_deref(), Some("prices.csv"));
+    assert_eq!(plain.media_type, "text/csv");
+    assert_eq!(plain.data, b"caf\xe9;3");
+    assert_eq!(attachment(&fetched, 1).unwrap().data, b"caf\xe9;4");
+}

@@ -61,7 +61,7 @@ impl Client {
         part: usize,
     ) -> Result<Vec<u8>, ClientError> {
         let this = self.clone();
-        self.run(async move {
+        self.run_while_awaited(async move {
             let path = format!(
                 "/v1/connectors/email/accounts/{account}/messages/attachments/{part}?{}",
                 message_query(&message)
