@@ -126,35 +126,62 @@ async fn stopping_a_continued_reply_ends_the_message_then_the_reply_closes_its_c
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_reply_that_moves_on_keeps_its_card_for_the_owner() {
+async fn a_reply_that_moves_on_closes_its_card_and_finishes_the_delegated_task() {
     let h = harness(TestApp::builder()).await;
     let app = &h.app;
-    let main = app.main_bot().await;
-    let (first, token) = h.running(&main, GATE_EVERY_ATTEMPT).await;
+    let (leaf, root, task, child) = delegated_task(&h).await;
+    let (_, token) = h.started(child).await;
     let id = draft(app, &token, family_message()).await;
-    h.release(first).await;
-    app.wait_turn(first, &["waiting"]).await;
-    let (done, _) = joined(
+    h.release(child).await;
+    app.wait_turn(child, &["waiting"]).await;
+    assert_eq!(sidebar_status(app, &leaf).await["kind"], "needs_approval");
+
+    let (reply, _) = joined(
         &h,
-        &main,
-        first,
+        &leaf,
+        child,
         &token,
-        "Make it a poll instead.",
+        "Skip this one, it's not about the school.",
         Some(json!({ "id": id, "version": 1 })),
     )
     .await;
-    h.release(first).await;
-    app.wait_turn(first, &["waiting"]).await;
-    assert_eq!(status(app, done).await, "queued", "it ends with its reply");
-    let card = shown(app, &main, first).await[0].clone();
-    assert_eq!(card["status"], "pending", "{card}");
-    assert_eq!(card["can_approve"], true, "the reply still waits on it");
-
-    let discarded = owner_action(app, &main, id, "discard", json!({})).await;
-    assert_eq!(discarded.status, StatusCode::OK, "{}", discarded.body);
-    h.release(first).await;
-    app.wait_turn(first, &["completed"]).await;
-    app.wait_turn(done, &["completed"]).await;
+    assert_eq!(
+        sidebar_status(app, &leaf).await,
+        Value::Null,
+        "the card continued in the reply no longer waits on the owner"
+    );
+    h.release(child).await;
+    app.wait_turn(child, &["completed"]).await;
+    app.wait_turn(reply, &["completed"]).await;
+    let card = shown(app, &leaf, child).await[0].clone();
+    assert_eq!(card["status"], "discarded", "{card}");
+    assert_eq!(
+        card["result_detail"], "Your reply moved on without sending it.",
+        "{card}"
+    );
+    assert_eq!(card["can_approve"], false, "{card}");
+    let outcome: String = sqlx::query_scalar("SELECT status FROM delegations WHERE id = ?1")
+        .bind(task)
+        .fetch_one(&app.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(outcome, "completed", "the delegating bot gets its result");
+    assert_ne!(
+        status(app, root).await,
+        "waiting",
+        "the delegating request continues"
+    );
+    let main = app.main_bot().await;
+    assert!(
+        app.owner("GET", "/v1/bots", None).await.body["bots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["id"] == main)
+            .unwrap()["waiting_on"]
+            .is_null(),
+        "the delegating bot no longer waits for the task"
+    );
 }
 
 async fn sidebar_status(app: &TestApp, bot: &str) -> Value {
