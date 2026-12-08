@@ -57,8 +57,11 @@ export function SwipeRow(props: {
   const ended = async (event: PanEvent) => {
     // A drag the system cancelled does nothing.
     if (event.cancelled) return close();
-    const { leading, trailing } = props;
+    const { leading, trailing, resetKey } = props;
     const to = await Swipe.rest(endedAt(event), leading.length, trailing.length);
+    // The cell may show another row by now (a live update reordered the
+    // list, or the row's actions changed): this swipe was not for it.
+    if (props.resetKey !== resetKey) return;
     const target = to === "leading" ? leading.length * WIDTH : to === "trailing" ? -trailing.length * WIDTH : 0;
     shown.set(to === "leading" || to === "trailing" ? to : "closed");
     x.spring(target, SPRING);

@@ -120,7 +120,7 @@ impl Waits {
                                         status: wait.status(),
                                         stoppable: wait.stoppable(),
                                         stopping: request.busy(),
-                                        problem: request.error().map(str::to_owned),
+                                        problem: super::problem(&request),
                                     }
                                 })
                                 .collect()
@@ -160,7 +160,10 @@ impl Waits {
                         result => result,
                     }
                 },
-                |()| {},
+                // Read the chat again: the live update that removes the row
+                // may not come (a proxy can serve HTTP while it blocks
+                // WebSockets).
+                move |()| session::reload_chat(bot),
             );
         });
         Ok(())

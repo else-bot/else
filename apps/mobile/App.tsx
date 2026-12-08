@@ -1,11 +1,12 @@
 // The app in TSX, on the shared client layer (`else-native`). It grows
 // beside the shipped Rust app (`src/ui`, `nsh.json` "root") until it
 // replaces it: run it with `nsh run App.tsx --target ios`.
-import { computed, mount, signal, View } from "nsh";
+import { computed, effect, mount, signal, untracked, View } from "nsh";
 import { createNavStack, NavStack } from "nsh/base";
 import { Window } from "nsh/desktop";
 import { Session } from "else-native";
 import { link, ready } from "else-native/session";
+import { follow } from "./app/follow";
 import { newStack } from "./app/nav";
 import { BotList } from "./app/pages/BotList";
 import { FormSheet } from "./app/pages/BotForm";
@@ -35,6 +36,15 @@ const session = computed(() => link().session);
 
 function Connected() {
   const stack = newStack();
+  // A bot deleted while its screens are open, here or on another device:
+  // they close, as the Rust app's `close_bot_screens` does.
+  const deleted = follow(Session.deletions(), { bot: null, serial: 0 }, () => ({ bot: null, serial: 0 }));
+  effect(() => {
+    const bot = deleted().bot;
+    if (!bot) return;
+    const kept = untracked(() => stack.routes()).filter((route) => !("bot" in route) || route.bot !== bot);
+    if (kept.length !== untracked(() => stack.routes()).length) stack.setRoutes(kept);
+  });
   return (
     <View class="flex-1">
       <NavStack state={stack} class="flex-1">

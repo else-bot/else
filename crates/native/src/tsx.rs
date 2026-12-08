@@ -159,6 +159,20 @@ fn bot_id(id: &str) -> Result<Uuid, String> {
     Uuid::parse_str(id).map_err(|_| format!("{id} is not a bot id."))
 }
 
+/// The last bot deleted while the app had it open, from this device or
+/// another: screens of that bot close.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct Deletion {
+    /// The bot; none before the first.
+    pub bot: Option<String>,
+    /// Counts deletions, so the same bot deleted twice is seen twice.
+    pub serial: u32,
+}
+
+fn deletions() -> Signal<Deletion> {
+    global::<Deletion>()
+}
+
 /// How the server spells a unit enum such as an avatar's shape.
 pub(crate) fn wire_name(value: &impl serde::Serialize) -> String {
     match serde_json::to_value(value) {
@@ -280,6 +294,19 @@ impl Session {
                     .collect()
             })
         })
+    }
+
+    /// The bots deleted while the app had them open, live: close their
+    /// screens on each change.
+    pub fn deletions(cx: &mut ModuleCx) -> Memo<Deletion> {
+        let _ = cx;
+        session::on_bot_deleted(|bot| {
+            deletions().update(|d| {
+                d.bot = Some(bot.to_string());
+                d.serial += 1;
+            });
+        });
+        computed(|| deletions().get())
     }
 
     /// The bot list laid out in sections, or narrowed by the search, live.

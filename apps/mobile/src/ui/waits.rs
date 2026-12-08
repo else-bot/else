@@ -105,7 +105,9 @@ fn wait_row(bot: Uuid, row: ReadSignal<Row>) -> impl IntoElement {
                     result => result,
                 }
             },
-            |()| {},
+            // Read the chat again: the live update that removes the row may
+            // not come (a proxy can serve HTTP while it blocks WebSockets).
+            move |()| session::reload_chat(bot),
         );
     };
     view()
@@ -132,7 +134,7 @@ fn wait_row(bot: Uuid, row: ReadSignal<Row>) -> impl IntoElement {
                     })
                 }))
                 .child(dynamic(move || {
-                    request.with(|r| r.error().map(str::to_owned)).map(|error| {
+                    request.with(else_native::screens::problem).map(|error| {
                         text(error)
                             .text_size(px(13.0))
                             .text_color(colors::destructive())

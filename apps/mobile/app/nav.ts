@@ -11,8 +11,6 @@ export type Route =
   | { name: "rules"; bot: string }
   | { name: "rules-version"; bot: string; version: number }
   | { name: "routine"; bot: string; routine: string }
-  | { name: "category-picker"; bot: string }
-  | { name: "edit-bot"; bot: string }
   | { name: "search"; bot: string }
   | { name: "match"; bot: string; item: string; seq: number }
   | { name: "mail"; mail: string; subject: string }

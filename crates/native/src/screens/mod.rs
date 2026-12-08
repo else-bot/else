@@ -32,7 +32,7 @@ pub(crate) fn redact(text: String) -> String {
 }
 
 /// What a request's footnote says: why it failed, without the owner key.
-pub(crate) fn problem<Op>(request: &Request<Op>) -> Option<String> {
+pub fn problem<Op>(request: &Request<Op>) -> Option<String> {
     request.error().map(|error| redact(error.to_owned()))
 }
 
