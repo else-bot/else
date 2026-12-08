@@ -76,6 +76,8 @@ pub fn App() -> impl IntoElement {
     }
     // Keyed by the server itself, so switching servers builds a new stack.
     let link = computed(|| session::link().get());
+    // Closing the Mac window ends `cargo run`; nothing reopens it.
+    nsh_core::element::desktop::set_quit_mode(nsh_core::desktop::QuitMode::LastWindowClosed);
     // A Rust root shows nothing on the Mac without a window; on iOS the
     // window is the app's one surface.
     nsh_core::element::desktop::window()
