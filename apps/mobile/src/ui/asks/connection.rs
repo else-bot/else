@@ -4,67 +4,17 @@
 //! the app catches its redirect, and the API redeems it. The listener then
 //! sends the sheet to the app's scheme, which closes it.
 
-use else_client::api::ClientError;
-use else_client::connect::{Consent, Flow, Resolution, SignIn};
-use else_client::oauth::callback::Finish;
+use else_client::connect::Consent;
+use else_native::asks::connection::{self as shared, Action, Phase};
 use else_wire::questions::Question;
-use std::time::Duration;
 
-use futures_util::future::{Either, select};
 use nsh_base::input;
 use nsh_core::prelude::*;
-use nsh_oauth2::{AuthSessionOutcome, AuthSessionRequest, close_auth_session, open_auth_session};
 use uuid::Uuid;
 
 use super::super::parts::colors;
 use super::super::session;
 use super::{Fill, button, eyebrow, frame};
-
-/// The scheme the loopback listener redirects to once the provider sent
-/// the owner back; the sheet closes on it.
-const SCHEME: &str = "elsebot-signin";
-
-/// Where the card is, as the owner sees it.
-#[derive(Debug, Clone, PartialEq)]
-enum Phase {
-    /// Reading whether the account is already connected.
-    Checking,
-    /// Waiting for the owner, with why the last attempt did not finish.
-    Ready(Option<String>),
-    SigningIn,
-    /// The provider sent the owner back; the API redeems the sign-in.
-    Exchanging,
-    Confirming,
-    /// Connected, but approving the card failed: confirm again.
-    ConfirmationRequired(String),
-    CheckFailed(String),
-    Cancelling,
-    /// Settled; the question's update replaces the card.
-    Done,
-}
-
-impl Phase {
-    fn of(result: Result<Resolution, ClientError>, hint: Option<String>) -> Self {
-        match result {
-            Ok(Resolution::Disconnected) => Self::Ready(hint),
-            Ok(Resolution::ConfirmationRequired(error)) => Self::ConfirmationRequired(error),
-            Ok(Resolution::Recorded | Resolution::Cancelled) => Self::Done,
-            Err(error) => Self::CheckFailed(error.to_string()),
-        }
-    }
-
-    fn working(&self) -> Option<&'static str> {
-        match self {
-            Self::Checking => Some("Checking the connection…"),
-            Self::SigningIn => Some("Waiting for the sign-in…"),
-            Self::Exchanging => Some("Finishing the sign-in…"),
-            Self::Confirming => Some("Connecting…"),
-            Self::Cancelling => Some("Declining…"),
-            Self::Done => Some("Done"),
-            Self::Ready(_) | Self::ConfirmationRequired(_) | Self::CheckFailed(_) => None,
-        }
-    }
-}
 
 /// Whether `question` asks to connect an account this card handles.
 pub(super) fn handles(question: &Question) -> bool {
@@ -73,23 +23,17 @@ pub(super) fn handles(question: &Question) -> bool {
 
 pub(super) fn card(bot: Uuid, question: Question) -> impl IntoElement {
     let consent = Consent::of(&question).expect("a connection question");
-    let flow = Flow {
-        client: session::server().client.clone(),
+    let flow = shared::flow(
+        session::server().client.clone(),
         bot,
-        question: question.id,
-        consent: consent.clone(),
-        finish: Finish::Redirect(format!("{SCHEME}://done")),
-    };
+        question.id,
+        consent.clone(),
+    );
     let phase = signal(Phase::Checking);
     let password = signal(String::new());
-    let mut copy = flow.ready_copy();
-    // The page opens in a sheet over the app, not in a browser.
-    if copy.opens_browser {
-        if copy.action == "Connect in browser" {
-            copy.action = "Sign in";
-        }
-        copy.hint = "Opens the provider's sign-in page";
-    }
+    let copy = shared::copy(&flow);
+    // The note's own, as its closure keeps one.
+    let note_copy = shared::copy(&flow);
     let takes_password = flow.takes_password();
     let flow = stored(flow);
 
@@ -108,11 +52,13 @@ pub(super) fn card(bot: Uuid, question: Question) -> impl IntoElement {
         phase.set(Phase::SigningIn);
         let flow = flow.get();
         session::spawn_held(async move {
-            let hint = match signed_in(&flow, phase).await {
+            let exchanging = move || {
+                phase.try_set(Phase::Exchanging);
+            };
+            let hint = match shared::signed_in(&flow, exchanging).await {
                 Ok(()) => {
                     phase.try_set(Phase::Confirming);
-                    let result = flow.confirm().await;
-                    phase.try_set(Phase::of(result, None));
+                    phase.try_set(shared::confirm(&flow).await);
                     return;
                 }
                 Err(error) => error,
@@ -134,22 +80,17 @@ pub(super) fn card(bot: Uuid, question: Question) -> impl IntoElement {
         phase.set(Phase::Exchanging);
         let flow = flow.get();
         session::spawn_held(async move {
-            let (result, hint) = match flow.save_password(typed).await {
-                Ok(()) => {
-                    phase.try_set(Phase::Confirming);
-                    (flow.confirm().await, None)
-                }
-                Err(error) => (flow.recover().await, Some(error.to_string())),
+            let confirming = move || {
+                phase.try_set(Phase::Confirming);
             };
-            phase.try_set(Phase::of(result, hint));
+            phase.try_set(shared::save_password(&flow, typed, confirming).await);
         });
     };
     let confirm = move || {
         phase.set(Phase::Confirming);
         let flow = flow.get();
         session::spawn_held(async move {
-            let result = flow.confirm().await;
-            phase.try_set(Phase::of(result, None));
+            phase.try_set(shared::confirm(&flow).await);
         });
     };
     let decline = move || {
@@ -163,36 +104,23 @@ pub(super) fn card(bot: Uuid, question: Question) -> impl IntoElement {
 
     // An MCP card's context already names the provider and its scopes;
     // an inbox card names the address.
-    let account = match &consent {
-        Consent::Mcp(_) => None,
-        Consent::Email(email) => Some(format!(
-            "{} · {}{}",
-            email.address,
-            email.provider.label(),
-            if email.replaces.is_some() {
-                ". Replaces its current sign-in."
-            } else {
-                ""
-            }
-        )),
-    };
+    let account = shared::account(&consent);
     let actions =
         dynamic(move || {
             let current = phase.get();
-            if let Some(label) = current.working() {
-                return text(label)
+            let Some((label, action)) = current.action(&copy, takes_password) else {
+                return text(current.working().unwrap_or_default())
                     .text_size(px(15.0))
                     .text_color(colors::secondary())
                     .into_element();
-            }
-            let (label, press): (&'static str, Box<dyn Fn()>) = match &current {
-                Phase::ConfirmationRequired(_) => ("Confirm", Box::new(confirm)),
-                Phase::CheckFailed(_) => ("Check again", Box::new(check)),
-                Phase::Ready(Some(_)) if !takes_password => (copy.retry, Box::new(sign_in)),
-                Phase::Ready(_) if takes_password => (copy.action, Box::new(save_password)),
-                _ => (copy.action, Box::new(sign_in)),
             };
-            let can_decline = matches!(current, Phase::Ready(_) | Phase::CheckFailed(_));
+            let press: Box<dyn Fn()> = match action {
+                Action::Confirm => Box::new(confirm),
+                Action::Check => Box::new(check),
+                Action::SignIn => Box::new(sign_in),
+                Action::SavePassword => Box::new(save_password),
+            };
+            let can_decline = current.can_decline();
             untracked(|| {
                 view()
                     .gap_2()
@@ -228,12 +156,7 @@ pub(super) fn card(bot: Uuid, question: Question) -> impl IntoElement {
             })
         });
     let note = dynamic(move || {
-        let (message, failed) = match phase.get() {
-            Phase::Ready(Some(hint)) => (hint, true),
-            Phase::ConfirmationRequired(error) | Phase::CheckFailed(error) => (error, true),
-            Phase::Ready(None) => (copy.hint.to_owned(), false),
-            _ => return None,
-        };
+        let (message, failed) = phase.get().note(&note_copy)?;
         Some(
             text(message)
                 .text_size(px(13.0))
@@ -274,72 +197,4 @@ pub(super) fn card(bot: Uuid, question: Question) -> impl IntoElement {
         }))
         .child(actions)
         .child(note)
-}
-
-/// Opens the provider's page in a sign-in sheet and waits for the
-/// provider to send the owner back. Until then, closing the sheet or the
-/// question settling elsewhere abandons the sign-in; once the callback is
-/// in, it is redeemed whatever the sheet does, so an exchange the server
-/// started is never dropped. The error is the hint the card shows next.
-async fn signed_in(flow: &Flow, phase: Signal<Phase>) -> Result<(), String> {
-    // The card's own view may be scrolled away; the question decides.
-    let withdrawn = || session::question_pending(flow.bot, flow.question) == Some(false);
-    let mut signin: SignIn = flow.sign_in().await.map_err(|e| e.to_string())?;
-    if withdrawn() {
-        return Err("The connection request was withdrawn.".into());
-    }
-    let sheet = open_auth_session(AuthSessionRequest::new(signin.url(), SCHEME));
-    let settled = async {
-        while !withdrawn() {
-            timer(Duration::from_secs(1)).await;
-        }
-    };
-    let received = {
-        let received = signin.received();
-        futures_util::pin_mut!(received, sheet, settled);
-        // The sheet is polled first so it has started before anything can
-        // close it, and polled again after a close: only then does iOS
-        // dismiss it.
-        match select(select(sheet.as_mut(), settled), received).await {
-            Either::Left((Either::Left((outcome, _)), received)) => match outcome {
-                // The listener redirected to the app: its callback is in,
-                // or about to be.
-                Ok(AuthSessionOutcome::Completed(_)) => received.await,
-                // Closed by the owner, or replaced by another sheet.
-                Ok(_) => return Err("Sign-in was closed before it finished.".into()),
-                Err(error) => return Err(format!("The sign-in page could not open: {error}")),
-            },
-            Either::Left((Either::Right(((), _)), _)) => {
-                close_auth_session();
-                let _ = sheet.await;
-                return Err("The connection request was withdrawn.".into());
-            }
-            Either::Right((received, _)) => {
-                close_auth_session();
-                let _ = sheet.await;
-                received
-            }
-        }
-    }
-    .map_err(|e| e.to_string())?;
-    phase.try_set(Phase::Exchanging);
-    signin.redeem(received).await.map_err(|e| e.to_string())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_disconnected_account_returns_to_ready_with_the_reason() {
-        assert_eq!(
-            Phase::of(Ok(Resolution::Disconnected), Some("Closed.".into())),
-            Phase::Ready(Some("Closed.".into()))
-        );
-        assert_eq!(Phase::of(Ok(Resolution::Recorded), None), Phase::Done);
-        assert_eq!(
-            Phase::of(Err(ClientError::Protocol("offline".into())), None),
-            Phase::CheckFailed("Unexpected response from the API: offline".into())
-        );
-    }
 }

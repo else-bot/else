@@ -4,11 +4,11 @@
 //! already has can be used instead. Done, the setup records which
 //! connection the bot may use.
 
-use std::time::Duration;
-
-use else_client::api::socials::PairingTarget;
 use else_client::request::Request;
-use else_wire::socials::{Connection, Pairing, Provider, SocialSetup};
+use else_native::asks::social::{
+    self as shared, SCAN_HELP, Step, Token, eyebrow as social_eyebrow, qr, use_label,
+};
+use else_wire::socials::{Connection, Pairing, SocialSetup};
 use nsh_base::input;
 use nsh_core::element::ImageSrc;
 use nsh_core::prelude::*;
@@ -17,25 +17,6 @@ use uuid::Uuid;
 use super::super::parts::colors;
 use super::super::session;
 use super::{Fill, button, eyebrow, failure, frame};
-
-/// A bot token typed for the setup. It never prints, even in a debug log.
-#[derive(Clone, PartialEq)]
-struct Token(String);
-
-impl std::fmt::Debug for Token {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Token(..)")
-    }
-}
-
-/// How the card settles the setup. Both are safe to repeat: the server
-/// returns the settled setup again for the same connection.
-#[derive(Debug, Clone, PartialEq)]
-enum Step {
-    /// Finish with this connection.
-    Use(Uuid),
-    Cancel,
-}
 
 pub(super) fn card(setup: SocialSetup) -> impl IntoElement {
     // Creating the connection is its own request: once it exists, a retry
@@ -51,33 +32,15 @@ pub(super) fn card(setup: SocialSetup) -> impl IntoElement {
         move |(), _| {
             let client = session::server().client.clone();
             async move {
-                client
-                    .social_connections()
+                shared::existing(client, provider)
                     .await
-                    .map(|all| {
-                        all.into_iter()
-                            .filter(|c| c.provider == provider)
-                            .collect::<Vec<Connection>>()
-                    })
                     .map_err(|err| err.to_string())
             }
         },
     );
     let send = move |step: Step| {
         let client = session::server().client.clone();
-        session::submit(
-            request,
-            step,
-            move |step| async move {
-                match step {
-                    Step::Use(connection) => {
-                        client.complete_social_setup(id, connection, None).await
-                    }
-                    Step::Cancel => client.cancel_social_setup(id).await,
-                }
-            },
-            |()| {},
-        );
+        session::submit(request, step, move |step| step.send(client, id), |()| {});
     };
     let connect = move |typed: Token| {
         // The token leaves the field with the request, and the request
@@ -87,15 +50,11 @@ pub(super) fn card(setup: SocialSetup) -> impl IntoElement {
         session::submit(
             create,
             typed,
-            move |Token(token)| async move {
-                // Derived from the setup and the token, so the same token
-                // sent again, even from a reopened card, returns the
-                // connection an earlier try created.
-                let request_id = Uuid::new_v5(&id, token.as_bytes());
-                match client.connect_social(provider, token, request_id).await {
+            move |typed| async move {
+                match shared::connect(client, id, provider, typed).await {
                     // The bot is already connected under another request:
                     // list it so the owner can use it.
-                    Err(err) if err.code() == Some("social_conflict") => {
+                    Err(err) if shared::is_conflict(&err) => {
                         existing.refetch();
                         Err(err)
                     }
@@ -124,10 +83,7 @@ pub(super) fn card(setup: SocialSetup) -> impl IntoElement {
                     connections
                         .into_iter()
                         .map(|connection| {
-                            let label = match &connection.username {
-                                Some(user) => format!("Use {} (@{user})", connection.display_name),
-                                None => format!("Use {}", connection.display_name),
-                            };
+                            let label = use_label(&connection);
                             button(label, Fill::Plain, idle, move || {
                                 send(Step::Use(connection.id))
                             })
@@ -188,10 +144,7 @@ pub(super) fn card(setup: SocialSetup) -> impl IntoElement {
             .into_element()
     };
     frame()
-        .child(eyebrow(match provider {
-            Provider::WhatsApp => "LINK WHATSAPP",
-            _ => "CONNECT A BOT ACCOUNT",
-        }))
+        .child(eyebrow(social_eyebrow(provider)))
         .child(
             text(format!("Connect {}", provider.label()))
                 .text_size(px(17.0))
@@ -229,34 +182,16 @@ fn pairing(setup: Uuid, request: Signal<Request<Step>>) -> impl IntoElement {
         round.get();
         state.set(None);
         let client = session::server().client.clone();
-        spawn(async move {
-            let target = PairingTarget::Setup(setup);
-            let mut next = client.clone().start_social_pairing(target).await;
-            loop {
-                match next {
-                    Ok(view) => {
-                        error.try_set(None);
-                        let finished = view.pairing.finished();
-                        if !state.try_set(Some(view.pairing)) || finished {
-                            return;
-                        }
-                        next = client.clone().social_pairing(target, view.revision).await;
-                    }
-                    Err(err) => {
-                        if !error.try_set(Some(err.to_string())) {
-                            return;
-                        }
-                        timer(Duration::from_secs(3)).await;
-                        next = client.clone().start_social_pairing(target).await;
-                    }
-                }
-            }
-        });
+        spawn(shared::follow_pairing(
+            client,
+            setup,
+            move |pairing| state.try_set(Some(pairing)),
+            move |message| error.try_set(message),
+        ));
     });
     let body = dynamic(move || {
         let shown = state.get();
-        untracked(|| {
-            match shown {
+        untracked(|| match shown {
             None | Some(Pairing::Starting) => text("Getting a code…")
                 .text_size(px(15.0))
                 .text_color(colors::secondary())
@@ -273,7 +208,7 @@ fn pairing(setup: Uuid, request: Signal<Request<Step>>) -> impl IntoElement {
                         .label("WhatsApp pairing code")
                 }))
                 .child(
-                    text("In WhatsApp on the phone that has your account, open Settings → Linked devices → Link a device, then scan this code.")
+                    text(SCAN_HELP)
                         .text_size(px(13.0))
                         .line_height(px(18.0))
                         .text_center()
@@ -301,9 +236,12 @@ fn pairing(setup: Uuid, request: Signal<Request<Step>>) -> impl IntoElement {
                         .text_size(px(15.0))
                         .text_color(colors::secondary()),
                 )
-                .child(button("New code", Fill::Prominent, || true, move || {
-                    round.update(|r| *r += 1)
-                }))
+                .child(button(
+                    "New code",
+                    Fill::Prominent,
+                    || true,
+                    move || round.update(|r| *r += 1),
+                ))
                 .into_element(),
             Some(Pairing::Failed { message }) => view()
                 .gap_2()
@@ -312,15 +250,17 @@ fn pairing(setup: Uuid, request: Signal<Request<Step>>) -> impl IntoElement {
                         .text_size(px(15.0))
                         .text_color(colors::destructive()),
                 )
-                .child(button("Try again", Fill::Prominent, || true, move || {
-                    round.update(|r| *r += 1)
-                }))
+                .child(button(
+                    "Try again",
+                    Fill::Prominent,
+                    || true,
+                    move || round.update(|r| *r += 1),
+                ))
                 .into_element(),
             Some(_) => text("This pairing state is not supported by this app.")
                 .text_size(px(15.0))
                 .text_color(colors::secondary())
                 .into_element(),
-        }
         })
     });
     view()
@@ -352,16 +292,4 @@ fn finish(setup: Uuid, request: Signal<Request<Step>>, connection: Uuid) {
         move |_| client.complete_social_setup(setup, connection, None),
         |()| {},
     );
-}
-
-/// `code` as a QR code's SVG, with its quiet zone.
-fn qr(code: &str) -> Option<String> {
-    Some(
-        qrcode::QrCode::new(code.as_bytes())
-            .ok()?
-            .render::<qrcode::render::svg::Color>()
-            .min_dimensions(220, 220)
-            .quiet_zone(true)
-            .build(),
-    )
 }

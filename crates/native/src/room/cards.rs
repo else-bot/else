@@ -138,6 +138,12 @@ pub struct AskItem {
     pub secret: Option<SecretCard>,
     /// A notice's.
     pub notice: Option<NoticeCard>,
+    /// A skill install's.
+    pub skill: Option<super::SkillCard>,
+    /// A social setup's.
+    pub social: Option<super::SocialCard>,
+    /// A connection question's.
+    pub connection: Option<super::ConnectionCard>,
 }
 
 /// The card's request, made under the room's owner the first time.
@@ -172,6 +178,7 @@ pub(super) fn item(ask: &Ask, room: &Room) -> AskItem {
             item.id = question.id.to_string();
             item.eyebrow = "CONNECT AN ACCOUNT".into();
             item.title = question.title.clone();
+            super::cards_more::connection(&mut item, room.bot, question, room);
         }
         Ask::Question(question) => {
             let approval = question.kind != QuestionKind::Choice;
@@ -249,12 +256,14 @@ pub(super) fn item(ask: &Ask, room: &Room) -> AskItem {
             item.id = install.id.to_string();
             item.eyebrow = "WANTS TO INSTALL A SKILL".into();
             item.title = install.name.clone();
+            super::cards_more::skill(&mut item, install, room.bot, room);
         }
         Ask::Social(setup) => {
             item.kind = "social".into();
             item.id = setup.id.to_string();
             item.eyebrow = "WANTS A CONNECTION".into();
             item.title = setup.reason.clone();
+            super::cards_more::social(&mut item, setup, room);
         }
     }
     item

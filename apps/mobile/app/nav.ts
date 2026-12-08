@@ -10,6 +10,8 @@ export type Route =
   | { name: "search"; bot: string }
   | { name: "match"; bot: string; item: string; seq: number }
   | { name: "mail"; mail: string; subject: string }
+  | { name: "skill-files"; bot: string; key: string; title: string }
+  | { name: "skill-file"; path: string; body: string }
   | { name: "add-server" }
   | { name: "new-bot" }
   | { name: "edit-bot"; bot: string }

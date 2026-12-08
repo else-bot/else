@@ -1,7 +1,7 @@
 // The lines of a chat's transcript: the owner's bubbles, the bot's Markdown
 // replies, notes, the typing line, work between bots, email and the cards
 // the bot waits on.
-import { Clipboard, Image, signal, Text, token, View } from "nsh";
+import { Clipboard, computed, Image, signal, Text, token, untracked, View } from "nsh";
 import { Button, ContextMenu, TextView } from "nsh/base";
 import { Haptics } from "nsh/mobile";
 import { type ChatLine, Chats, type ExchangeItem, type MailItem, type OutcomeItem } from "else-native";
@@ -14,8 +14,17 @@ import { ToReply } from "./Swipe";
 
 export function Line(props: { bot: string; line: ChatLine }) {
   // A list cell shows other lines as it is reused: the view follows the
-  // line's kind.
-  return <View>{() => lineView(props.bot, () => props.line)}</View>;
+  // line's kind and key. An update of the same line reaches its view
+  // through its props, so a card keeps what is typed into it.
+  const shape = computed(() => `${props.line.kind}:${props.line.key}`);
+  return (
+    <View>
+      {() => {
+        shape();
+        return untracked(() => lineView(props.bot, () => props.line));
+      }}
+    </View>
+  );
 }
 
 function lineView(bot: string, line: () => ChatLine) {

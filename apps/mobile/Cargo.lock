@@ -1221,7 +1221,6 @@ dependencies = [
  "nsh-oauth2",
  "nsh-platform-macos",
  "nsh-system-controls",
- "qrcode",
  "serde_json",
  "uuid",
 ]
@@ -1238,6 +1237,8 @@ dependencies = [
  "libc",
  "log",
  "nsh-core",
+ "nsh-oauth2",
+ "qrcode",
  "security-framework",
  "serde",
  "serde_json",

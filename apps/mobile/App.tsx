@@ -15,6 +15,7 @@ import { Email } from "./app/pages/Mail";
 import { ChatSearch, Match } from "./app/pages/Search";
 import { Soon } from "./app/pages/Soon";
 import { Connect } from "./app/pages/Connect";
+import { SkillFile, SkillFiles } from "./app/pages/SkillFiles";
 
 // Nothing shows until the saved server is open, so the connect form never
 // flashes before it.
@@ -47,6 +48,10 @@ function Connected() {
               return <Match bot={route.bot} item={route.item} seq={route.seq} />;
             case "mail":
               return <Email mail={route.mail} title={route.subject} />;
+            case "skill-files":
+              return <SkillFiles bot={route.bot} askKey={route.key} title={route.title} />;
+            case "skill-file":
+              return <SkillFile path={route.path} body={route.body} />;
             case "add-server":
               return <Connect first={false} />;
             // Presented in the form sheet (`nav().push` diverts them).

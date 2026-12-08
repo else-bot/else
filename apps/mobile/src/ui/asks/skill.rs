@@ -3,74 +3,20 @@
 //! Decline.
 
 use std::collections::BTreeMap;
-use std::fmt;
 
-use else_wire::skills::{SkillFile, SkillInstall, SkillScope};
+use else_native::asks::skill::{
+    Answer, bot_name, file_detail, files_line, install_label, keys, keys_note, scripts_line,
+};
+use else_wire::skills::{SkillInstall, SkillScope};
 use nsh_base::{input, nav_page};
 use nsh_core::prelude::*;
 use uuid::Uuid;
 
-use super::super::files::size_label;
 use super::super::list;
 use super::super::parts::colors;
 use super::super::session;
 use super::{Fill, button, eyebrow, failure, frame};
 use else_client::request::Request;
-
-/// Keys typed for the skill. They never print, even in a debug log.
-#[derive(Clone, PartialEq)]
-struct Keys(BTreeMap<String, String>);
-
-impl fmt::Debug for Keys {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_list().entries(self.0.keys()).finish()
-    }
-}
-
-/// What the card asks of the server: install for `scope`, with keys or
-/// without them, or decline.
-#[derive(Debug, Clone, PartialEq)]
-enum Answer {
-    Install {
-        scope: SkillScope,
-        keys: Option<Keys>,
-    },
-    Decline,
-}
-
-/// The keys as typed: none at all to add them later, or every one.
-fn keys(names: &[String], typed: &BTreeMap<String, String>) -> Result<Option<Keys>, String> {
-    let filled: BTreeMap<String, String> = names
-        .iter()
-        .map(|name| (name.clone(), typed.get(name).cloned().unwrap_or_default()))
-        .collect();
-    if filled.values().all(String::is_empty) {
-        return Ok(None);
-    }
-    if filled.values().any(String::is_empty) {
-        return Err("Fill in every key, or leave them all empty to add them later.".into());
-    }
-    Ok(Some(Keys(filled)))
-}
-
-fn bot_name(bot: Uuid) -> String {
-    session::bots().with_untracked(|b| {
-        b.list
-            .iter()
-            .find(|it| it.id == bot)
-            .map_or_else(|| "this bot".to_owned(), |it| it.name.clone())
-    })
-}
-
-/// "3 files · 4.2 kB".
-fn files_line(files: &[SkillFile]) -> String {
-    format!(
-        "{} {} · {}",
-        files.len(),
-        if files.len() == 1 { "file" } else { "files" },
-        size_label(files.iter().map(|file| file.size).sum())
-    )
-}
 
 pub(super) fn card(bot: Uuid, install: SkillInstall) -> impl IntoElement {
     let request = signal(Request::<Answer>::Idle);
@@ -89,12 +35,8 @@ pub(super) fn card(bot: Uuid, install: SkillInstall) -> impl IntoElement {
             request,
             answer,
             move |answer| async move {
-                let approval = match answer {
-                    Answer::Install { scope, keys } => Some((scope, keys.map(|k| k.0))),
-                    Answer::Decline => None,
-                };
                 client
-                    .answer_skill_install(bot, id, approval)
+                    .answer_skill_install(bot, id, answer.approval())
                     .await
                     .map(drop)
             },
@@ -102,8 +44,8 @@ pub(super) fn card(bot: Uuid, install: SkillInstall) -> impl IntoElement {
             // for the server's update to replace it.
             move |()| {
                 session::try_update(request, |r| {
-                    if let Request::Accepted(Answer::Install { keys, .. }) = r {
-                        *keys = None;
+                    if let Request::Accepted(answer) = r {
+                        answer.forget_keys();
                     }
                 });
             },
@@ -135,7 +77,7 @@ pub(super) fn card(bot: Uuid, install: SkillInstall) -> impl IntoElement {
             install_from_fields()
         }
     };
-    let scripts = install.files.iter().filter(|file| file.script).count();
+    let scripts = scripts_line(&install.files);
     let review = {
         let install = install.clone();
         move || open_files(bot, install.clone())
@@ -147,13 +89,9 @@ pub(super) fn card(bot: Uuid, install: SkillInstall) -> impl IntoElement {
     let install_label = {
         let name = name.clone();
         move || {
-            if request.with(|r| matches!(r.unconfirmed_op(), Some(Answer::Install { .. }))) {
-                return SharedString::from("Send the install again");
-            }
-            SharedString::from(match scope.get() {
-                SkillScope::Bot => format!("Install for {name}"),
-                SkillScope::All | SkillScope::Unknown => "Install for all bots".to_owned(),
-            })
+            let resend =
+                request.with(|r| matches!(r.unconfirmed_op(), Some(Answer::Install { .. })));
+            SharedString::from(install_label(scope.get(), resend, &name))
         }
     };
     frame()
@@ -188,14 +126,11 @@ pub(super) fn card(bot: Uuid, install: SkillInstall) -> impl IntoElement {
                 .text_size(px(13.0))
                 .text_color(colors::secondary()),
         )
-        .child((scripts > 0).then(|| {
-            text(format!(
-                "{scripts} {} runs code on the bot's computer",
-                if scripts == 1 { "script" } else { "scripts" }
-            ))
-            .text_size(px(13.0))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(colors::warning())
+        .child(scripts.map(|line| {
+            text(line)
+                .text_size(px(13.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(colors::warning())
         }))
         .child(button("Review files", Fill::Plain, || true, review))
         .child(
@@ -235,13 +170,10 @@ pub(super) fn card(bot: Uuid, install: SkillInstall) -> impl IntoElement {
         )
         .child((!fields.is_empty()).then(|| {
             view().gap_3().children(fields).child(
-                text(format!(
-                    "Saved as the task secret {}. You can leave the keys empty and add them later.",
-                    install.secret
-                ))
-                .text_size(px(13.0))
-                .line_height(px(18.0))
-                .text_color(colors::secondary()),
+                text(keys_note(&install.secret))
+                    .text_size(px(13.0))
+                    .line_height(px(18.0))
+                    .text_color(colors::secondary()),
             )
         }))
         .child(
@@ -341,10 +273,7 @@ fn files_screen(bot: Uuid, install: SkillInstall, key: String) -> NavPage {
                 .map(|file| {
                     let body = contents.get(&file.path).cloned();
                     let path = file.path.clone();
-                    let mut value = size_label(file.size);
-                    if file.script {
-                        value = format!("Runs code · {value}");
-                    }
+                    let value = file_detail(file);
                     list::link_row(
                         file.path.clone(),
                         value,
@@ -391,26 +320,4 @@ fn open_file(install: Uuid, path: String, body: String) {
                 ),
             )
     });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn keys_are_all_or_none() {
-        let names = vec!["API_KEY".to_owned(), "API_SECRET".to_owned()];
-        let typed = |pairs: &[(&str, &str)]| {
-            pairs
-                .iter()
-                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-                .collect::<BTreeMap<_, _>>()
-        };
-        assert_eq!(keys(&names, &typed(&[])), Ok(None));
-        assert!(keys(&names, &typed(&[("API_KEY", "a")])).is_err());
-        assert_eq!(
-            keys(&names, &typed(&[("API_KEY", "a"), ("API_SECRET", "b")])),
-            Ok(Some(Keys(typed(&[("API_KEY", "a"), ("API_SECRET", "b")]))))
-        );
-    }
 }
