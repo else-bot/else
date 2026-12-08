@@ -102,8 +102,15 @@ pub(crate) fn mcp_waits_in_progress_block(input: &TurnInput) -> String {
     }
     for wait in waits {
         text.push_str(&format!(
-            "<mcp_wait id=\"{}\" mcp=\"{}\" tool=\"{}\" checks=\"{}\">{}</mcp_wait>\n",
-            wait.id, wait.mcp_id, wait.tool, wait.checks, wait.purpose
+            "<mcp_wait id=\"{}\" mcp=\"{}\" tool=\"{}\" checks=\"{}\" last_check=\"{}\" \
+             next_check=\"{}\">{}</mcp_wait>\n",
+            wait.id,
+            wait.mcp_id,
+            wait.tool,
+            wait.checks,
+            wait.checked_at.as_deref().unwrap_or("unknown"),
+            wait.next_check_at,
+            wait.purpose
         ));
     }
     text.push('\n');

@@ -1,6 +1,6 @@
 //! `mcp_wait`: park a request on a long-running job in an installed MCP,
-//! and the watcher that repeats its status call until the job stops, or
-//! wakes on an MCP event that says it did.
+//! and the watcher that repeats its status call until the job stops, and
+//! also wakes on an MCP event that says it did.
 
 mod events;
 
@@ -13,7 +13,6 @@ use std::collections::{HashMap, HashSet};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
@@ -31,7 +30,7 @@ const NAME: &str = ToolId::McpWait.def().name;
 
 const SCAN_INTERVAL: Duration = Duration::from_secs(2);
 const CONCURRENT_CHECKS: usize = 4;
-/// Event subscriptions held at once; other event waits use status calls.
+/// Event subscriptions held at once; other event waits have status calls only.
 const MAX_SUBSCRIPTIONS: usize = 32;
 const MAX_MATCHES: usize = 8;
 
@@ -631,18 +630,17 @@ async fn check_and_record(state: Arc<AppState>, wait: Due) {
 
 /// Check due waits until `stop`. Each package has at most one check in
 /// flight, since its actor serves requests one at a time, so a slow server
-/// holds one slot. Each event wait gets one subscription task, and a wait
-/// whose subscription is live needs no status calls. Waits are durable: a
-/// restart picks up where the last check or event left off, and stopping
-/// abandons checks and subscriptions in flight.
+/// holds one slot. Each event wait also gets one subscription task, which
+/// can settle it early; its status calls run on schedule all the same,
+/// since a server may accept a subscription and never send the event.
+/// Waits are durable: a restart picks up where the last check or event left
+/// off, and stopping abandons checks and subscriptions in flight.
 pub async fn run(state: Arc<AppState>, stop: CancellationToken) {
     let mut checks = JoinSet::new();
     let mut busy: HashMap<tokio::task::Id, String> = HashMap::new();
     let mut subscriptions = JoinSet::new();
     let mut watched: HashMap<tokio::task::Id, Uuid> = HashMap::new();
     let mut by_wait: HashMap<Uuid, tokio::task::AbortHandle> = HashMap::new();
-    let (report, mut reports) = mpsc::channel(64);
-    let mut live: HashSet<Uuid> = HashSet::new();
     let mut scan = tokio::time::interval(SCAN_INTERVAL);
     scan.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -663,17 +661,6 @@ pub async fn run(state: Arc<AppState>, stop: CancellationToken) {
                 };
                 if let Some(wait) = watched.remove(&id) {
                     by_wait.remove(&wait);
-                    live.remove(&wait);
-                }
-                continue;
-            }
-            Some(events::Liveness { task, live: now }) = reports.recv() => {
-                if let Some(&wait) = watched.get(&task) {
-                    if now {
-                        live.insert(wait);
-                    } else {
-                        live.remove(&wait);
-                    }
                 }
                 continue;
             }
@@ -697,8 +684,7 @@ pub async fn run(state: Arc<AppState>, stop: CancellationToken) {
                     if by_wait.contains_key(&id) || by_wait.len() >= MAX_SUBSCRIPTIONS {
                         continue;
                     }
-                    let task =
-                        subscriptions.spawn(events::watch(state.clone(), wait, report.clone()));
+                    let task = subscriptions.spawn(events::watch(state.clone(), wait));
                     watched.insert(task.id(), id);
                     by_wait.insert(id, task);
                 }
@@ -710,8 +696,7 @@ pub async fn run(state: Arc<AppState>, stop: CancellationToken) {
             continue;
         }
         let busy_packages: Vec<String> = busy.values().cloned().collect();
-        let live_waits: Vec<Uuid> = live.iter().copied().collect();
-        let due = match mcp_waits::due(&state.db, &busy_packages, &live_waits, free).await {
+        let due = match mcp_waits::due(&state.db, &busy_packages, free).await {
             Ok(due) => due,
             Err(error) => {
                 tracing::warn!(%error, "listing due MCP waits failed");

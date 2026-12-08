@@ -37,6 +37,22 @@ async fn a_request_waiting_on_a_running_mcp_job_continues_by_itself_when_it_fini
     check_now(app).await;
     wait_for_check(app, turn, 2).await;
     assert_eq!(wait_row(app, turn).await.0, "pending", "the job still runs");
+    let mut conn = app.db.pool.acquire().await.unwrap();
+    let jobs = else_api::db::mcp_waits::in_progress(&mut conn, turn)
+        .await
+        .unwrap();
+    drop(conn);
+    let checked = jobs[0].checked_at.clone().expect("the check's time");
+    let gap: f64 = sqlx::query_scalar("SELECT round((julianday(?2) - julianday(?1)) * 86400)")
+        .bind(&checked)
+        .bind(&jobs[0].next_check_at)
+        .fetch_one(&app.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        gap, 15.0,
+        "the jobs block shows the next check one interval on"
+    );
     assert_eq!(app.wait_turn(turn, &["waiting"]).await, "waiting");
     let shown = shown_waits(app, &main, turn).await;
     assert_eq!(shown.as_array().map(Vec::len), Some(1), "{shown}");
@@ -212,11 +228,11 @@ async fn a_busy_package_with_many_due_waits_does_not_hide_another_package() {
         ids.sort();
         ids
     };
-    let busy = else_api::db::mcp_waits::due(&app.db.pool, &["t3-code".into()], &[], 3)
+    let busy = else_api::db::mcp_waits::due(&app.db.pool, &["t3-code".into()], 3)
         .await
         .unwrap();
     assert_eq!(packages(busy), ["linear"]);
-    let idle = else_api::db::mcp_waits::due(&app.db.pool, &[], &[], 3)
+    let idle = else_api::db::mcp_waits::due(&app.db.pool, &[], 3)
         .await
         .unwrap();
     assert_eq!(packages(idle), ["linear", "t3-code"], "one per package");

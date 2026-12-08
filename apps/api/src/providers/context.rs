@@ -180,11 +180,17 @@ mod tests {
             tool: "t3_thread_wait".into(),
             purpose: "Review the PR once the thread finishes.".into(),
             checks: 3,
+            checked_at: Some("2026-12-08T12:46:00.000+00:00".into()),
+            next_check_at: "2026-12-08T12:51:00.000+00:00".into(),
         }];
         let waiting = for_session(&turn, Some(&session(idle.applied.clone())));
         let text = waiting.text.unwrap();
         assert!(
-            text.contains("mcp=\"t3-code\" tool=\"t3_thread_wait\" checks=\"3\""),
+            text.contains(
+                "mcp=\"t3-code\" tool=\"t3_thread_wait\" checks=\"3\" \
+                 last_check=\"2026-12-08T12:46:00.000+00:00\" \
+                 next_check=\"2026-12-08T12:51:00.000+00:00\""
+            ),
             "{text}"
         );
         assert!(
