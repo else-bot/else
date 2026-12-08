@@ -132,10 +132,10 @@ async fn ready(
 /// key the API refused, or a CLI that printed no model.
 async fn listing(ready: &Ready<Login>) -> Result<Vec<Listed>, String> {
     let refused = |why: &str| match &ready.login {
-        Login::ApiKey(_) => format!(
-            "Antigravity could not list models with GEMINI_API_KEY: {why} Check the key, or \
-             switch this bot to another model."
-        ),
+        // The CLI's own words could quote the key.
+        Login::ApiKey(_) => "Antigravity could not list models with GEMINI_API_KEY. Check the \
+                             key, or switch this bot to another model."
+            .into(),
         _ if antigravity_home::signed_out(why) => SIGNED_OUT.into(),
         _ => format!("Antigravity could not list its models: {why}"),
     };
@@ -315,7 +315,7 @@ impl Stream for AntigravityCli {
     }
 
     fn workspace(&self, dirs: &BotDirs, _: ToolSet) -> std::io::Result<PathBuf> {
-        antigravity_home::private_workspace(&dirs.provider_home, &dirs.project)
+        antigravity_home::private_workspace(&dirs.provider_home)
     }
 
     fn session_exists(&self, _: &Ready<Login>, dirs: &BotDirs, _: &Path, id: &str) -> bool {
@@ -331,11 +331,16 @@ impl Stream for AntigravityCli {
             input,
             profile,
             dirs,
+            workspace,
             tools,
             tool_url,
             turn,
-            ..
         } = start;
+        // Messages name attachments relative to where the tools start; the
+        // copy in the project is the guest's to change.
+        super::attachments::stage(workspace, &input.files)
+            .await
+            .map_err(|err| format!("The attached files could not be prepared: {err}"))?;
         let home = &dirs.provider_home;
         let resume = if turn.resumed() {
             let conversation = antigravity_home::conversation(home, turn.native_id())
@@ -348,9 +353,8 @@ impl Stream for AntigravityCli {
         let instructions = format!(
             "{}\n\nelse.bot's tools are on the MCP server named {}. End this attempt when one of \
              them returns parked or pending; the app continues it after the outcome. Your shell \
-             and file tools start in a private scratch directory, not your project: use absolute \
-             paths under {project}, where project-relative paths in messages, such as \
-             .attachments/, also live.",
+             and file tools start in a private scratch directory, where a message's attachments \
+             are; reach your project by its absolute path, {project}.",
             prompt::instructions(input, &project),
             crate::app::tools::SERVER_NAME,
         );

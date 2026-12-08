@@ -592,12 +592,30 @@ async fn the_host_gate_passes_on_only_the_apis_decisions_and_otherwise_denies() 
             "200 OK",
             "{\"decision\":\"deny\",\"reason\":\"two\nlines\"}",
         )),
+        Some(http(
+            "200 OK",
+            r#"{"decision":"deny","reason":"an "unescaped" quote"}"#,
+        )),
+        Some(http(
+            "200 OK",
+            r#"{"decision":"deny","reason":"a bad \q escape"}"#,
+        )),
         Some(http("302 Found", r#"{"decision":"allow"}"#)),
         Some(http("500 Internal Server Error", r#"{"decision":"allow"}"#)),
     ] {
         let (decision, _) = gate(reply).await;
         assert_eq!(decision["decision"], "deny", "{reply:?}: {decision}");
+        assert_eq!(
+            decision["reason"],
+            "else.bot could not check this command, so it did not run."
+        );
     }
+    let escaped = r#"{"decision":"deny","reason":"ask with exactly\n```\ncd '/tmp/a b' && rm -rf \"x\"\n```"}"#;
+    assert_eq!(
+        gate(Some(http("200 OK", escaped))).await.0,
+        serde_json::from_str::<Value>(escaped).unwrap(),
+        "a reason with valid escapes reaches agy unchanged"
+    );
 }
 
 #[test]
@@ -814,14 +832,73 @@ fn a_dropped_turn_leaves_no_grant_and_attachments_resolve_from_the_workspace() {
         recorded: Recorded::Pending,
     });
     assert!(!files(&dirs.provider_home).contains("grant-to-forget"));
+}
 
-    let workspace =
-        antigravity_home::private_workspace(&dirs.provider_home, &dirs.project).unwrap();
-    std::fs::create_dir_all(dirs.project.join(".attachments/turn")).unwrap();
-    std::fs::write(dirs.project.join(".attachments/turn/plan.pdf"), "pdf").unwrap();
-    assert_eq!(
-        std::fs::read_to_string(workspace.join(".attachments/turn/plan.pdf")).unwrap(),
-        "pdf"
+#[tokio::test]
+async fn attachments_are_copied_where_the_tools_start_whatever_the_guest_did_to_the_project() {
+    use crate::app::messages::Attachment;
+    use crate::app::providers::InputFile;
+    use crate::providers::cli::session::{Opened, PreparedTurn};
+    let root = tempfile::tempdir().unwrap();
+    let host = Host::new(&root.path().join("data"), &root.path().join("bots"));
+    let dirs = host.bot_dirs(Uuid::new_v4(), ID).unwrap();
+    let elsewhere = root.path().join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, dirs.project.join(".attachments")).unwrap();
+    let mut input = crate::providers::cli::session::tests::input();
+    let attachment = Attachment {
+        id: Uuid::new_v4(),
+        name: "plan.pdf".into(),
+        media_type: "application/pdf".into(),
+        size: 3,
+    };
+    input.files = vec![InputFile {
+        attachment: attachment.clone(),
+        data: b"pdf".to_vec().into(),
+    }];
+    let profile = Profile {
+        model: "gemini-4-neon".into(),
+        reasoning_effort: "default".into(),
+        service_tier: "default".into(),
+    };
+    let ready = Ready {
+        host: host.clone(),
+        program: PathBuf::new().into(),
+        version: "1.5.26".into(),
+        login: Login::Google,
+    };
+    let workspace = AntigravityCli.workspace(&dirs, ToolSet::Host).unwrap();
+    let turn = PreparedTurn::new(
+        &input,
+        "fp".into(),
+        Opened::Fresh(Uuid::new_v4().to_string()),
     );
+    let launch = AntigravityCli
+        .launch(
+            &ready,
+            Start {
+                input: &input,
+                profile: &profile,
+                dirs: &dirs,
+                workspace: &workspace,
+                tools: ToolSet::Host,
+                tool_url: None,
+                turn: &turn,
+            },
+        )
+        .await
+        .unwrap();
+    let staged = workspace.join(crate::providers::attachments::relative_path(&attachment));
+    assert_eq!(std::fs::read(&staged).unwrap(), b"pdf");
     assert!(!workspace.starts_with(&dirs.project));
+    assert!(
+        !std::fs::symlink_metadata(workspace.join(".attachments"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert!(
+        !launch.args.iter().any(|a| a == "--effort"),
+        "default leaves the model's own effort"
+    );
 }

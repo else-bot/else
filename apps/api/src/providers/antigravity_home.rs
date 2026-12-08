@@ -338,8 +338,8 @@ pub const GATE_SCRIPT: &str = "else-host-gate.sh";
 
 /// Antigravity runs `PreToolUse` hooks as commands and lets a command
 /// through when its hook fails or prints anything but a decision, so the
-/// script passes on only a one-line decision the API answered with HTTP 200
-/// and denies otherwise. The
+/// script passes on only a decision the API answered with HTTP 200 whose
+/// reason is a well-formed JSON string, and denies otherwise. The
 /// grant reaches curl through a config on a file descriptor, never on its
 /// command line.
 fn gate_script(url: &str) -> String {
@@ -362,14 +362,22 @@ case "$out" in
 200'}} ;;
 *) out= ;;
 esac
+deny() {{
+	printf '%s\n' '{deny}'
+	exit 0
+}}
 case "$out" in
-*'
-'*) out= ;;
+'{{"decision":"allow"}}') printf '%s\n' "$out"; exit 0 ;;
+'{{"decision":"deny","reason":"'*'"}}') ;;
+*) deny ;;
 esac
-case "$out" in
-'{{"decision":"allow"}}' | '{{"decision":"deny","reason":"'*'"}}') printf '%s\n' "$out" ;;
-*) printf '%s\n' '{deny}' ;;
+reason=${{out#'{{"decision":"deny","reason":"'}}
+reason=${{reason%'"}}'}}
+rest=$(printf '%s' "$reason" | sed -e 's#\\[\\"/bfnrt]##g' -e 's#\\u[0-9a-fA-F]\{{4\}}##g')
+case "$rest" in
+*'"'* | *'\'* | *[![:print:]]*) deny ;;
 esac
+printf '%s\n' "$out"
 "#
     )
 }
@@ -395,13 +403,9 @@ fn hooks_json() -> serde_json::Value {
 /// runs hooks and loads agents, rules, and MCP servers from its workspace
 /// folders, and the bot's project is its computer's `~/work`, which a guest
 /// can write, so the project is never one of them; turns reach it by path.
-///
-/// Messages name attachments relative to the project (`.attachments/…`), so
-/// the workspace links that one directory back to it.
-pub fn private_workspace(home: &Path, project: &Path) -> std::io::Result<PathBuf> {
+pub fn private_workspace(home: &Path) -> std::io::Result<PathBuf> {
     let dir = home.join("workspace");
     fs::create_dir_all(&dir)?;
-    super::cli::files::link_login(&dir, ".attachments", &project.join(".attachments"))?;
     Ok(dir)
 }
 

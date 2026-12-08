@@ -49,8 +49,8 @@ pub async fn pre_tool_use(
 /// runs command hooks, so the bot's hook script posts the event here and
 /// denies on its own when the API does not answer. A command runs in the
 /// tool's `Cwd`, or else in else.bot's private directory for the bot. A
-/// `Cwd` outside the project is checked, and approved, as part of the
-/// command: `cd <dir> && <command>`.
+/// `Cwd` is checked, and approved, as part of the command, `cd <dir> &&
+/// <command>`, so an approval covers the one directory it names.
 pub async fn antigravity_pre_tool_use(
     State(state): State<Arc<AppState>>,
     Query(at): Query<Project>,
@@ -67,10 +67,8 @@ pub async fn antigravity_pre_tool_use(
         args["CommandLine"]
             .as_str()
             .map(|command| match args["Cwd"].as_str().map(resolved) {
-                Some(dir) if project.as_ref().is_none_or(|p| !dir.starts_with(p)) => {
-                    format!("cd {} && {command}", shell_word(&dir.to_string_lossy()))
-                }
-                _ => command.to_owned(),
+                Some(dir) => format!("cd {} && {command}", shell_word(&dir.to_string_lossy())),
+                None => command.to_owned(),
             });
     let checked = command.as_deref();
     match refusal(
