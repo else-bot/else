@@ -28,6 +28,7 @@ export function BotList() {
   };
   // A function, so the menu follows the servers and the host.
   const more = (): MenuItem[] => [
+    { label: "Categories", symbol: "folder", onSelect: () => nav().push({ name: "categories" }) },
     {
       label: "Servers",
       inline: true,
@@ -51,7 +52,12 @@ export function BotList() {
     <NavPage
       title="Bots"
       headerLargeTitle
-      ios={{ headerRightItems: [{ key: "more", symbol: "ellipsis.circle", label: "More", menu: more() }] }}
+      ios={{
+        headerRightItems: [
+          { key: "new-bot", systemItem: "compose", label: "New Bot", onPress: () => nav().push({ name: "new-bot" }) },
+          { key: "more", symbol: "ellipsis.circle", label: "More", menu: more() },
+        ],
+      }}
     >
       <List
         each={botList().lines}
@@ -217,7 +223,7 @@ function Placeholder() {
   const message = () => {
     if (!botList().loaded) return "Loading bots…";
     if (botList().searching) return "No bots match.";
-    return "No bots yet.";
+    return "No bots yet. Tap Compose to create one.";
   };
   return (
     <View class="items-center px-6 py-20">
