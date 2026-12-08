@@ -6,6 +6,12 @@ export type Route =
   | { name: "bots" }
   | { name: "chat"; bot: string; title: string }
   | { name: "details"; bot: string }
+  | { name: "model"; bot: string }
+  | { name: "rules"; bot: string }
+  | { name: "rules-version"; bot: string; version: number }
+  | { name: "routine"; bot: string; routine: string }
+  | { name: "category-picker"; bot: string }
+  | { name: "edit-bot"; bot: string }
   | { name: "search"; bot: string }
   | { name: "mail"; mail: string; subject: string }
   | { name: "add-server" };
