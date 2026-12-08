@@ -4,6 +4,7 @@
 //! `else-native`.
 
 pub mod api;
+pub mod asks;
 pub mod avatar;
 pub mod bots;
 pub mod conversation;
@@ -20,5 +21,6 @@ fn native(registry: &mut nsh_core::prelude::Registry) {
     registry
         .register::<avatar::BotAvatar>()
         .module::<tsx::Session>()
-        .module::<tsx::Chats>();
+        .module::<tsx::Chats>()
+        .register::<asks::social::QrCode>();
 }
