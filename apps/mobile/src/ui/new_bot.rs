@@ -15,7 +15,7 @@ use super::session;
 use else_client::request::Request;
 
 use else_native::api::CreateBotRequest;
-use else_native::bot_forms::{create_request, profile_summary, random_avatar};
+use else_native::bot_forms::{create_request, random_avatar};
 
 pub const KEY: &str = "new-bot";
 
@@ -274,7 +274,7 @@ fn model_row(
             (None, Some(_)) => ("The server's default".to_owned(), None),
             (Some(caps), _) => match (caps.offered(), model.get()) {
                 (providers, Some(choice)) => {
-                    (profile_summary(&providers, &choice), Some(providers))
+                    (super::model::summary(&providers, &choice), Some(providers))
                 }
                 (providers, None) if providers.is_empty() => {
                     ("No provider lists models".to_owned(), None)

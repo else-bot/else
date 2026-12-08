@@ -10,7 +10,7 @@
 
 use else_client::request::Request;
 use else_wire::bots::{Avatar, AvatarColor, AvatarShape};
-use else_wire::settings::{FAST_TIER, ProfileChoice, ProviderInfo, effort_label, model_label};
+use else_wire::settings::{FAST_TIER, ProfileChoice, ProviderInfo, effort_label};
 use nsh_core::prelude::*;
 use uuid::Uuid;
 
@@ -45,21 +45,6 @@ pub fn create_request(
     }
 }
 
-/// A profile in a few words, such as "Claude Opus 5.5, High".
-pub fn profile_summary(providers: &[ProviderInfo], choice: &ProfileChoice) -> String {
-    let model = providers
-        .iter()
-        .find(|p| p.state.id == choice.provider_id)
-        .and_then(|p| p.catalog.model(&choice.model))
-        .map_or_else(|| model_label(&choice.model), |m| m.label.clone());
-    let fast = if choice.service_tier == FAST_TIER {
-        ", Fast"
-    } else {
-        ""
-    };
-    format!("{model}, {}{fast}", effort_label(&choice.reasoning_effort))
-}
-
 /// A random avatar for a new bot: its shape and its color drawn apart.
 pub fn random_avatar() -> Avatar {
     Avatar {
@@ -78,7 +63,9 @@ pub fn model_detail(
     match (providers, picked) {
         (None, _) => ("Loading…".to_owned(), false),
         (Some(Err(())), _) => ("The server's default".to_owned(), false),
-        (Some(Ok(providers)), Some(choice)) => (profile_summary(providers, choice), true),
+        (Some(Ok(providers)), Some(choice)) => {
+            (crate::screens::model::summary(providers, choice), true)
+        }
         (Some(Ok([])), None) => ("No provider lists models".to_owned(), false),
         (Some(Ok(_)), None) => ("Choose".to_owned(), true),
     }

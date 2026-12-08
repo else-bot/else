@@ -7,6 +7,7 @@
 use std::future::Future;
 
 use else_client::api::ClientError;
+use else_native::screens::automation::{self as logic, DELETE_TRIGGER, DELETE_WEBHOOK, Gone};
 use else_wire::email::MailTrigger;
 use else_wire::routines::Webhook;
 use else_wire::socials::Trigger;
@@ -44,29 +45,9 @@ async fn confirm(title: String, description: &'static str) -> bool {
     matches!(choice, Ok(r) if r.action.as_deref() == Some("delete"))
 }
 
-/// How a change that removes an item treats an item already gone.
-#[derive(Clone, Copy, PartialEq)]
-enum Gone {
-    /// Stopping or deleting: an item already gone is done.
-    Done,
-    /// Turning it off or on: an item gone is a failure to report.
-    Failure,
-}
-
-/// Runs a change, says so when it failed, then reads the bot's lists
-/// again so the row shows what the server kept even without live updates.
+/// Runs a change, then says so when it failed.
 async fn run(bot: Uuid, gone: Gone, change: impl Future<Output = Result<(), ClientError>>) {
-    let failure = match change.await {
-        Ok(()) => None,
-        Err(err)
-            if gone == Gone::Done && matches!(err.code(), Some("not_found" | "not_active")) =>
-        {
-            None
-        }
-        Err(err) => Some(err.to_string()),
-    };
-    session::reload_chat(bot);
-    if let Some(message) = failure {
+    if let Err(message) = logic::run(bot, gone, change).await {
         let _ = alert_dialog()
             .title("Couldn't save")
             .description(message)
@@ -87,9 +68,6 @@ pub fn watcher(bot: Uuid, id: Uuid, purpose: String) {
         }
     });
 }
-
-const DELETE_TRIGGER: &str =
-    "It leaves the list and won't wake the bot again. Work already in progress finishes.";
 
 pub fn mail(bot: Uuid, trigger: MailTrigger) {
     session::spawn_held(async move {
@@ -178,17 +156,16 @@ pub fn webhook(bot: Uuid, hook: Webhook) {
         };
         let client = session::server().client.clone();
         match action.as_str() {
-            "delete"
-                if confirm(
-                    format!("Delete {title}?"),
-                    "Its URL stops working: calls are refused and won't wake the bot again. Work already in progress finishes.",
-                )
-                .await =>
-            {
+            "delete" if confirm(format!("Delete {title}?"), DELETE_WEBHOOK).await => {
                 run(bot, Gone::Done, client.delete_webhook(bot, hook.id)).await;
             }
             "on" | "off" => {
-                run(bot, Gone::Failure, client.set_webhook_enabled(bot, hook.id, action == "on")).await
+                run(
+                    bot,
+                    Gone::Failure,
+                    client.set_webhook_enabled(bot, hook.id, action == "on"),
+                )
+                .await
             }
             _ => {}
         }

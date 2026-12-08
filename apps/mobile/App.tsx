@@ -13,6 +13,10 @@ import { CategoryEditorPage, CategoryList, CategoryPickerPage } from "./app/page
 import { Chat } from "./app/pages/Chat";
 import { Email } from "./app/pages/Mail";
 import { ChatSearch, Match } from "./app/pages/Search";
+import { DetailsPage } from "./app/pages/Details";
+import { Model } from "./app/pages/Model";
+import { Routine } from "./app/pages/Routine";
+import { Rules, RulesVersion } from "./app/pages/Rules";
 import { Soon } from "./app/pages/Soon";
 import { Connect } from "./app/pages/Connect";
 import { SkillFile, SkillFiles } from "./app/pages/SkillFiles";
@@ -41,7 +45,15 @@ function Connected() {
             case "chat":
               return <Chat bot={route.bot} title={route.title} />;
             case "details":
-              return <Soon title="Details" />;
+              return <DetailsPage bot={route.bot} />;
+            case "model":
+              return <Model bot={route.bot} />;
+            case "rules":
+              return <Rules bot={route.bot} />;
+            case "rules-version":
+              return <RulesVersion bot={route.bot} version={route.version} />;
+            case "routine":
+              return <Routine bot={route.bot} routine={route.routine} />;
             case "search":
               return <ChatSearch bot={route.bot} />;
             case "match":

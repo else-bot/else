@@ -1,0 +1,106 @@
+// A bot's provider and model: the provider, its model, the reasoning effort
+// and the speed, as grouped lists the way iOS Settings picks one option.
+// Save saves it to the bot. The state is Rust's (`else-native`'s
+// `BotModel`); this page shows it and calls its actions.
+import { cleanup, Scroll, Text, View } from "nsh";
+import { NavPage } from "nsh/base";
+import { BotModel, type ModelState, type OptionItem } from "else-native";
+import { Footnote, OptionRow, Section, separated } from "../components/List";
+import { follow } from "../follow";
+import { nav } from "../nav";
+
+const LOADING: ModelState = {
+  status: "loading",
+  problem: null,
+  empty: null,
+  goneNote: null,
+  followsNote: null,
+  providers: [],
+  models: [],
+  efforts: [],
+  speeds: [],
+  saveLabel: "Save",
+  canSave: false,
+  saveProblem: null,
+};
+
+export function Model(props: { bot: string }) {
+  const bot = props.bot;
+  const opened = BotModel.open(bot);
+  cleanup(() => {
+    opened.then(() => BotModel.close(bot)).catch(() => {});
+  });
+  const state = follow(
+    opened.then(() => BotModel.state(bot)),
+    LOADING,
+    (problem) => ({ ...LOADING, status: "failed", problem }),
+  );
+  const save = async () => {
+    if (!(await BotModel.save(bot).catch(() => false))) return;
+    const page = nav()
+      .routes()
+      .find((r) => r.name === "model" && r.bot === bot);
+    if (page) nav().remove(page);
+  };
+  const options = (list: string, items: OptionItem[]) =>
+    separated(
+      items.map((item) => (
+        <OptionRow
+          label={item.label}
+          detail={item.detail}
+          picked={item.picked}
+          enabled={item.enabled}
+          onPress={() => BotModel.pick(bot, list, item.id)}
+        />
+      )),
+    );
+  return (
+    <NavPage
+      title="Model"
+      headerLargeTitle={false}
+      ios={{
+        headerRightItems: [{ key: "save", label: state().saveLabel, disabled: !state().canSave, onPress: save }],
+      }}
+    >
+      <Scroll class="flex-1 bg-background">
+        <View class="gap-4 py-6">
+          <If when={state().saveProblem}>
+            {(problem) => <Text class="mx-4 text-[13px] leading-[18px] text-destructive">{problem()}</Text>}
+          </If>
+          {() => {
+            const now = state();
+            if (now.status === "loading") return <Text class="mx-4 text-[15px] text-muted-foreground">Loading…</Text>;
+            if (now.status === "failed") return <Text class="mx-4 text-[15px] text-destructive">{now.problem ?? ""}</Text>;
+            if (now.empty) return <Footnote>{now.empty}</Footnote>;
+            return (
+              <View class="gap-2">
+                <If when={now.goneNote}>{(note) => <Footnote>{note()}</Footnote>}</If>
+                <View class="gap-6">
+                  <Section title="Provider">
+                    <View>{options("provider", now.providers)}</View>
+                  </Section>
+                  <If when={now.models.length > 0}>
+                    <View class="gap-6">
+                      <Section title="Model">
+                        <View>{options("model", now.models)}</View>
+                      </Section>
+                      <Section title="Reasoning">
+                        <View>{options("effort", now.efforts)}</View>
+                      </Section>
+                    </View>
+                  </If>
+                  <If when={now.speeds.length > 0}>
+                    <Section title="Speed">
+                      <View>{options("speed", now.speeds)}</View>
+                    </Section>
+                  </If>
+                </View>
+                <If when={now.followsNote}>{(note) => <Footnote>{note()}</Footnote>}</If>
+              </View>
+            );
+          }}
+        </View>
+      </Scroll>
+    </NavPage>
+  );
+}
