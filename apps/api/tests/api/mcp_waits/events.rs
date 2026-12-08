@@ -353,6 +353,33 @@ async fn parked(server: &Arc<Server>) -> (common::recorder::Harness, String, Uui
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_job_whose_event_never_arrives_settles_on_the_next_status_check() {
+    let server = Server::new(true, &["push", "poll"]);
+    let (h, _, turn, parked, _) = parked(&server).await;
+    let app = &h.app;
+    assert_eq!(parked["event"]["status"], "watching", "{parked}");
+    until_count("the push stream opens", &server.streams_opened, 1).await;
+    server.publish("t2");
+    common::until(
+        "the stream saves a cursor and counts as live",
+        common::poll(|| async {
+            (event_row(app, turn).await.2.as_deref() == Some("1")).then_some(())
+        }),
+    )
+    .await;
+
+    *server.job.lock().unwrap() = "result_available";
+    check_now(app).await;
+    app.wait_turn(turn, &["completed"]).await;
+    let (status, delivered, checks) = wait_row(app, turn).await;
+    assert_eq!(
+        (status.as_str(), delivered, checks),
+        ("finished", Some(2), 1)
+    );
+    assert_eq!(server.status_calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_event_wait_settles_when_its_event_arrives_without_status_calls() {
     let server = Server::new(true, &["webhook", "push", "poll"]);
     let (h, _, turn, parked, listed) = parked(&server).await;
