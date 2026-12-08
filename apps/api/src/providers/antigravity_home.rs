@@ -188,6 +188,8 @@ pub struct Launch<'a> {
     /// offered.
     pub tools: Option<(&'a str, &'a str)>,
     pub host_tools: bool,
+    /// The bot's project, which the shell hook checks commands against.
+    pub project: &'a Path,
 }
 
 /// Write the bot's Antigravity configuration before a launch: the agent,
@@ -223,13 +225,12 @@ pub fn prepare(dirs: &BotDirs, launch: &Launch<'_>) -> std::io::Result<()> {
     let gate = launch
         .tools
         .filter(|_| launch.host_tools)
-        .and_then(|(url, _)| hook_url(url));
+        .and_then(|(url, _)| hook_url(url, launch.project));
     let hooks = match &gate {
         Some(url) => {
-            let script = config.join(GATE_SCRIPT);
             replace_private(&config, GATE_SCRIPT, gate_script(url).as_bytes())?;
-            set_mode(&script, 0o700)?;
-            hooks_json(&script)
+            set_mode(&config.join(GATE_SCRIPT), 0o700)?;
+            hooks_json()
         }
         None => json!({}),
     };
@@ -242,10 +243,19 @@ pub fn prepare(dirs: &BotDirs, launch: &Launch<'_>) -> std::io::Result<()> {
 }
 
 /// The settings a run outside any bot needs, such as `agy models`: an API
-/// key login is used only when the settings name it.
+/// key login is used only when the settings name it. It writes
+/// The tool-less agent too, for a connection test.
 pub fn prepare_scratch(home: &Path, login: &Login) -> std::io::Result<()> {
     let app = app_dir(home);
-    fs::create_dir_all(&app)?;
+    let agent = config_dir(home).join("agents").join(AGENT);
+    for dir in [&app, &agent] {
+        fs::create_dir_all(dir)?;
+    }
+    replace_private(
+        &agent,
+        "agent.md",
+        agent_md("Reply briefly.", false).as_bytes(),
+    )?;
     replace_private(
         &app,
         "settings.json",
@@ -309,39 +319,65 @@ fn mcp_server(url: &str, grant: &str) -> serde_json::Value {
     })
 }
 
-/// The host shell hook on the same server as the MCP endpoint at `url`.
-fn hook_url(url: &str) -> Option<String> {
+/// The host shell hook on the same server as the MCP endpoint at `url`,
+/// naming the bot's project.
+fn hook_url(url: &str, project: &Path) -> Option<String> {
+    const PATH: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+        .remove(b'/')
+        .remove(b'-')
+        .remove(b'_')
+        .remove(b'.');
+    let project = project.to_string_lossy();
+    let project = percent_encoding::utf8_percent_encode(&project, PATH);
     url.strip_suffix("/tools/v1/mcp")
-        .map(|base| format!("{base}/hooks/v1/antigravity/pre-tool-use"))
+        .map(|base| format!("{base}/hooks/v1/antigravity/pre-tool-use?project={project}"))
 }
 
 pub const GATE_SCRIPT: &str = "else-host-gate.sh";
 
 /// Antigravity runs `PreToolUse` hooks as commands and lets a command
-/// through when its hook fails, so the script itself denies whenever the
-/// API does not answer.
+/// through when its hook fails or prints anything but a decision, so the
+/// script passes on only the API's own decisions and denies otherwise. The
+/// grant reaches curl through a config on a file descriptor, never on its
+/// command line.
 fn gate_script(url: &str) -> String {
     let deny = json!({
         "decision": "deny",
         "reason": "else.bot could not check this command, so it did not run.",
     });
     format!(
-        "#!/bin/sh\n\
-         out=$(curl -sS --fail --max-time 25 -H \"Authorization: Bearer ${GRANT_ENV}\" \
-         -H 'Content-Type: application/json' --data-binary @- '{url}') && [ -n \"$out\" ] \
-         && {{ printf '%s\\n' \"$out\"; exit 0; }}\n\
-         printf '%s\\n' '{deny}'\n"
+        r#"#!/bin/sh
+ask() {{
+	curl -sS --max-time 25 --config /dev/fd/3 -H 'Content-Type: application/json' \
+		--write-out '\n%{{http_code}}' --data-binary @- '{url}' 3<<EOF
+header = "Authorization: Bearer ${GRANT_ENV}"
+EOF
+}}
+out=$(ask) || out=
+case "$out" in
+*'
+200') out=${{out%'
+200'}} ;;
+*) out= ;;
+esac
+case "$out" in
+'{{"decision":"allow"}}' | '{{"decision":"deny","reason":"'*'"}}') printf '%s\n' "$out" ;;
+*) printf '%s\n' '{deny}' ;;
+esac
+"#
     )
 }
 
-fn hooks_json(script: &Path) -> serde_json::Value {
+/// The hook runs from the directory that holds `hooks.json`, so its
+/// command needs no path the shell could split.
+fn hooks_json() -> serde_json::Value {
     json!({
         "elsebot-host-shell": {
             "PreToolUse": [{
                 "matcher": "run_command",
                 "hooks": [{
                     "type": "command",
-                    "command": script.to_string_lossy(),
+                    "command": format!("./{GATE_SCRIPT}"),
                     "timeout": 30,
                 }],
             }],
@@ -349,13 +385,23 @@ fn hooks_json(script: &Path) -> serde_json::Value {
     })
 }
 
-/// Where a turn without host tools runs: a directory only else.bot writes,
-/// so no workspace agents, hooks, rules, or MCP servers load. The bot's
-/// project is its computer's `~/work`, which a guest can write.
+/// Where every turn runs: a directory only else.bot writes. Antigravity
+/// runs hooks and loads agents, rules, and MCP servers from its workspace
+/// folders, and the bot's project is its computer's `~/work`, which a guest
+/// can write, so the project is never one of them; turns reach it by path.
 pub fn private_workspace(home: &Path) -> std::io::Result<PathBuf> {
     let dir = home.join("workspace");
     fs::create_dir_all(&dir)?;
     Ok(dir)
+}
+
+/// Remove the turn's grant once its attempt has ended.
+pub fn forget_grant(home: &Path) -> std::io::Result<()> {
+    replace_private(
+        &config_dir(home),
+        "mcp_config.json",
+        &serde_json::to_vec_pretty(&json!({ "mcpServers": {} }))?,
+    )
 }
 
 /// The Antigravity conversation behind else.bot's native session `id`:

@@ -127,14 +127,26 @@ async fn a_quoted_request_approves_a_delete_without_a_card_and_says_so() {
 }
 
 async fn antigravity_hook(app: &TestApp, token: Option<&str>, command: &str) -> Value {
+    antigravity_hook_in(app, token, command, None).await
+}
+
+async fn antigravity_hook_in(
+    app: &TestApp,
+    token: Option<&str>,
+    command: &str,
+    cwd: Option<&str>,
+) -> Value {
+    let mut args = json!({ "CommandLine": command });
+    if let Some(cwd) = cwd {
+        args["Cwd"] = json!(cwd);
+    }
     let reply = app
         .call(
             "POST",
-            "/hooks/v1/antigravity/pre-tool-use",
+            "/hooks/v1/antigravity/pre-tool-use?project=/srv/bots/dev/project",
             Some(
-                json!({ "hookEventName": "PreToolUse", "cwd": "/srv/bots/dev/project",
-                         "toolCall": { "id": "toolu_01", "name": "run_command",
-                                       "args": { "CommandLine": command } } }),
+                json!({ "hookEventName": "PreToolUse", "cwd": "/srv/data/bots/dev/workspace",
+                         "toolCall": { "id": "toolu_01", "name": "run_command", "args": args } }),
             ),
             token,
         )
@@ -178,5 +190,36 @@ async fn antigravity_runs_a_disk_command_once_per_approval_in_its_own_hook_forma
         antigravity_hook(app, Some(&token), "rm -rf ~/old-site").await["decision"],
         "deny",
         "one approval runs the command once"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn antigravity_checks_a_relative_delete_where_the_tool_runs_it() {
+    let h = harness(TestApp::builder()).await;
+    let app = &h.app;
+    let main = app.main_bot().await;
+    let (_, token) = h.running(&main, GATE).await;
+    let allow = json!({ "decision": "allow" });
+    assert_eq!(
+        antigravity_hook_in(app, Some(&token), "rm -rf build", None).await,
+        allow,
+        "the private directory is the bot's own scratch space"
+    );
+    assert_eq!(
+        antigravity_hook_in(
+            app,
+            Some(&token),
+            "rm -rf build",
+            Some("/srv/bots/dev/project/app")
+        )
+        .await,
+        allow
+    );
+    let outside = antigravity_hook_in(app, Some(&token), "rm -rf build", Some("/home/me")).await;
+    assert_eq!(outside["decision"], "deny", "{outside}");
+    let project = antigravity_hook(app, Some(&token), "rm -rf /srv/bots/dev/project/build").await;
+    assert_eq!(
+        project, allow,
+        "the project comes from the hook URL, not the workspace"
     );
 }

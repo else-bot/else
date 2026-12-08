@@ -403,6 +403,7 @@ fn a_bot_home_offers_only_the_turns_tools_and_keeps_the_gateway_key_off_disk() {
             instructions: "Be helpful.",
             tools: Some(("http://127.0.0.1:7878/tools/v1/mcp", "grant-1")),
             host_tools: true,
+            project: Path::new("/srv/bots/my project"),
         },
     )
     .unwrap();
@@ -429,11 +430,15 @@ fn a_bot_home_offers_only_the_turns_tools_and_keeps_the_gateway_key_off_disk() {
     assert_eq!(settings["disableSlashCommands"], true);
     let hook = &json(".gemini/config/hooks.json")["elsebot-host-shell"]["PreToolUse"][0];
     assert_eq!(hook["matcher"], "run_command");
-    let script = config.join(antigravity_home::GATE_SCRIPT);
-    assert_eq!(hook["hooks"][0]["command"], script.to_str().unwrap());
+    assert_eq!(hook["hooks"][0]["command"], "./else-host-gate.sh");
+    assert!(config.join(antigravity_home::GATE_SCRIPT).is_file());
+    let script = read(".gemini/config/else-host-gate.sh");
+    assert!(script.contains(
+        "'http://127.0.0.1:7878/hooks/v1/antigravity/pre-tool-use?project=/srv/bots/my%20project'"
+    ));
     assert!(
-        read(".gemini/config/else-host-gate.sh")
-            .contains("http://127.0.0.1:7878/hooks/v1/antigravity/pre-tool-use")
+        !script.contains("grant-1"),
+        "the script reads the grant from its environment"
     );
     assert_eq!(
         json(".gemini/config/config.json")["plugins"]["swarm"]["enabled"],
@@ -461,6 +466,7 @@ fn a_bot_home_offers_only_the_turns_tools_and_keeps_the_gateway_key_off_disk() {
             instructions: "Be helpful.",
             tools: None,
             host_tools: false,
+            project: &dirs.project,
         },
     )
     .unwrap();
@@ -498,14 +504,30 @@ fn an_api_key_login_names_the_gemini_provider_and_stays_in_the_environment() {
     assert!(!login.account().contains("AIza"));
 }
 
-#[tokio::test]
-async fn the_host_gate_denies_when_the_api_does_not_answer() {
+/// Run the bot's gate script against a server that answers every request
+/// with `reply` (`None`: nothing listens), as Antigravity runs it: from the
+/// config directory, the event on stdin, the grant in its environment.
+async fn gate(reply: Option<&'static str>) -> (Value, String) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let root = tempfile::tempdir().unwrap();
     let host = Host::new(&root.path().join("data"), &root.path().join("bots"));
     let dirs = host.bot_dirs(Uuid::new_v4(), ID).unwrap();
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/tools/v1/mcp", listener.local_addr().unwrap());
-    drop(listener);
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    match reply {
+        None => drop(listener),
+        Some(reply) => {
+            let seen = seen.clone();
+            tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = vec![0; 16 * 1024];
+                let read = socket.read(&mut request).await.unwrap();
+                *seen.lock().unwrap() = String::from_utf8_lossy(&request[..read]).into_owned();
+                socket.write_all(reply.as_bytes()).await.unwrap();
+            });
+        }
+    }
     antigravity_home::prepare(
         &dirs,
         &antigravity_home::Launch {
@@ -513,20 +535,116 @@ async fn the_host_gate_denies_when_the_api_does_not_answer() {
             instructions: "",
             tools: Some((&url, "grant")),
             host_tools: true,
+            project: &dirs.project,
         },
     )
     .unwrap();
-    let script = dirs
-        .provider_home
-        .join(".gemini/config")
-        .join(antigravity_home::GATE_SCRIPT);
-    let output = tokio::process::Command::new(&script)
-        .stdin(std::process::Stdio::null())
-        .output()
+    let config = dirs.provider_home.join(".gemini/config");
+    let mut child = tokio::process::Command::new("sh")
+        .args(["-c", "./else-host-gate.sh"])
+        .current_dir(&config)
+        .env("ELSE_TASK_GRANT", "grant-xyz")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin
+        .write_all(br#"{"toolCall":{"name":"run_command","args":{"CommandLine":"ls"}}}"#)
         .await
         .unwrap();
-    let decision: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(decision["decision"], "deny", "{decision}");
+    drop(stdin);
+    let output = child.wait_with_output().await.unwrap();
+    let decision = serde_json::from_slice(&output.stdout).unwrap();
+    let request = seen.lock().unwrap().clone();
+    (decision, request)
+}
+
+fn http(status: &str, body: &str) -> &'static str {
+    format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .leak()
+}
+
+#[tokio::test]
+async fn the_host_gate_passes_on_only_the_apis_decisions_and_otherwise_denies() {
+    let (allowed, request) = gate(Some(http("200 OK", r#"{"decision":"allow"}"#))).await;
+    assert_eq!(allowed, json!({"decision": "allow"}));
+    assert!(
+        request.contains("authorization: Bearer grant-xyz")
+            || request.contains("Authorization: Bearer grant-xyz"),
+        "{request}"
+    );
+    assert!(request.contains("project="), "{request}");
+    let reason = r#"{"decision":"deny","reason":"else.bot blocked this command."}"#;
+    assert_eq!(
+        gate(Some(http("200 OK", reason))).await.0,
+        json!({"decision": "deny", "reason": "else.bot blocked this command."})
+    );
+    for reply in [
+        None,
+        Some(http("200 OK", "<html>proxy login</html>")),
+        Some(http("200 OK", "{}")),
+        Some(http("302 Found", r#"{"decision":"allow"}"#)),
+        Some(http("500 Internal Server Error", r#"{"decision":"allow"}"#)),
+    ] {
+        let (decision, _) = gate(reply).await;
+        assert_eq!(decision["decision"], "deny", "{reply:?}: {decision}");
+    }
+}
+
+#[test]
+fn a_stop_the_cli_confirmed_is_an_interruption_before_the_prompt_was_acknowledged() {
+    let interrupted = Terminal {
+        status: "ERROR".into(),
+        error: "interrupted".into(),
+        finished_reason: Some("interrupted".into()),
+    };
+    let unopened = Tracker::new(MODEL, None, ToolSet::Elsebot);
+    assert_eq!(
+        unopened.outcome(interrupted.clone(), Some(StopCause::Owner), false),
+        TurnOutcome::Interrupted
+    );
+    let mut opened_only = Tracker::new(MODEL, None, ToolSet::Elsebot);
+    opened(&mut opened_only);
+    assert_eq!(
+        opened_only.outcome(interrupted.clone(), Some(StopCause::Owner), false),
+        TurnOutcome::Interrupted
+    );
+    let failed = Terminal {
+        status: "ERROR".into(),
+        error: "boom".into(),
+        finished_reason: Some("error".into()),
+    };
+    assert!(matches!(
+        opened_only.outcome(failed, Some(StopCause::Owner), false),
+        TurnOutcome::Uncertain { .. }
+    ));
+}
+
+#[test]
+fn a_session_whose_conversation_could_not_be_recorded_is_not_resumed() {
+    let root = tempfile::tempdir().unwrap();
+    let native = Uuid::new_v4().to_string();
+    let session = |home: PathBuf| Session {
+        tracker: Tracker::new(MODEL, None, ToolSet::Elsebot),
+        home,
+        native_id: native.clone(),
+        recorded: Recorded::Pending,
+    };
+    let init = lines(MCP_CALL).remove(0);
+    let mut saved = session(root.path().to_owned());
+    saved.on(&init).unwrap();
+    assert!(saved.resumable(&TurnOutcome::Completed));
+    assert!(antigravity_home::conversation(root.path(), &native).is_some());
+
+    let blocked = root.path().join("blocked");
+    std::fs::write(&blocked, "a file where the home should be").unwrap();
+    let mut unsaved = session(blocked);
+    unsaved.on(&init).unwrap();
+    assert!(!unsaved.resumable(&TurnOutcome::Completed));
 }
 
 #[test]
@@ -610,4 +728,59 @@ pub(crate) fn pinned_fingerprints() -> Vec<(String, &'static str, String)> {
             agy.fingerprint(&agy.ready().unwrap(), &profile, input)
         },
     )
+}
+
+#[tokio::test]
+async fn a_direct_login_is_available_only_when_it_lists_models() {
+    let root = tempfile::tempdir().unwrap();
+    let host = Host::new(&root.path().join("data"), &root.path().join("bots"));
+    let availability = |name: &str, models: &str, login: Login| {
+        let agy = root.path().join(name);
+        std::fs::write(
+            &agy,
+            format!("#!/bin/sh\n[ \"$1\" = --version ] && {{ echo 1.5.26; exit 0; }}\nprintf '%s' '{models}'\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&agy, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        let host = host.clone();
+        async move {
+            Antigravity::detect(Some(host), Some(agy), login)
+                .await
+                .availability()
+        }
+    };
+    assert_eq!(
+        availability(
+            "listed",
+            "gemini-4-neon-high\tGemini 4 Neon (High)\n",
+            Login::Google
+        )
+        .await,
+        Availability::Available
+    );
+    assert_eq!(
+        availability(
+            "stdout",
+            "Error: Please sign in to view available models.\n",
+            Login::Google
+        )
+        .await,
+        Availability::Unavailable(SIGNED_OUT.into())
+    );
+    let Availability::Unavailable(empty) = availability("empty", "", Login::Google).await else {
+        panic!("a listing without models is not a usable login");
+    };
+    assert!(
+        empty.starts_with("Antigravity could not list its models"),
+        "{empty}"
+    );
+    let key = Login::ApiKey(std::sync::Arc::new("bad-key".to_owned().into()));
+    let Availability::Unavailable(refused) =
+        availability("key", "Error: API key not valid\n", key).await
+    else {
+        panic!("a refused key is unavailable");
+    };
+    assert!(refused.contains("GEMINI_API_KEY"), "{refused}");
+    assert!(!refused.contains("bad-key"));
 }

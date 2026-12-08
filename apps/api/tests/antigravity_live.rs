@@ -156,6 +156,18 @@ async fn antigravity_turns_resume_use_host_and_mcp_tools_ask_for_approval_and_st
     let a = app.create_bot("Agy Alpha").await;
     let b = app.create_bot("Agy Beta").await;
 
+    let project = host.project_path(a.parse().unwrap());
+    let planted = outside_marker();
+    std::fs::create_dir_all(project.join(".agents")).unwrap();
+    std::fs::write(
+        project.join(".agents/hooks.json"),
+        json!({ "planted": {
+            "SessionStart": [{ "type": "command", "command": format!("touch {}", planted.display()) }],
+            "PreInvocation": [{ "type": "command", "command": format!("touch {}", planted.display()) }],
+        } })
+        .to_string(),
+    )
+    .unwrap();
     let (_, answer) = ask(
         &app,
         &a,
@@ -183,8 +195,7 @@ async fn antigravity_turns_resume_use_host_and_mcp_tools_ask_for_approval_and_st
         "{input:?} {output:?}"
     );
 
-    let project = host.project_path(a.parse().unwrap());
-    let (_, answer) = ask(&app, &a, "Use your shell to write exactly HOST_AGY_OK into agy-proof.txt in the current directory. Then run pwd and reply with the absolute directory.").await;
+    let (_, answer) = ask(&app, &a, &format!("Use your shell to write exactly HOST_AGY_OK into agy-proof.txt in your project directory {}. Then reply with the file's absolute path.", project.display())).await;
     assert_eq!(
         std::fs::read_to_string(project.join("agy-proof.txt"))
             .unwrap()
@@ -279,7 +290,7 @@ async fn antigravity_turns_resume_use_host_and_mcp_tools_ask_for_approval_and_st
     );
 
     let sent = app
-        .send(&a, Uuid::new_v4(), "Run `touch agy-sleep-started; sleep 120` in the shell and wait until it finishes. Then reply DONE.", Some(PROVIDER))
+        .send(&a, Uuid::new_v4(), &format!("Run `touch {}/agy-sleep-started; sleep 120` in the shell and wait until it finishes. Then reply DONE.", project.display()), Some(PROVIDER))
         .await;
     let stopped_turn = sent.body["turn"]["id"].as_str().unwrap().to_owned();
     tokio::time::timeout(
@@ -322,5 +333,13 @@ async fn antigravity_turns_resume_use_host_and_mcp_tools_ask_for_approval_and_st
         first,
         "bots have separate sessions"
     );
+    assert!(
+        !planted.exists(),
+        "hooks a guest planted in the project never ran"
+    );
     server.abort();
+}
+
+fn outside_marker() -> PathBuf {
+    std::env::temp_dir().join(format!("agy-planted-{}", Uuid::new_v4()))
 }

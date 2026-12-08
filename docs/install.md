@@ -66,9 +66,9 @@ Install Google's Antigravity CLI from [antigravity.google](https://antigravity.g
 
 The CLI keeps your Google sign-in in the system keyring. On a server without a keyring, run else.bot with `GEMINI_API_KEY` set instead, and bots use the Gemini API with that key. You can also route Antigravity through a CLIProxyAPI gateway in **Settings › Providers**.
 
-Each bot runs the CLI with its own home directory, so your Antigravity settings, rules, skills, plugins, hooks and MCP servers never load into a bot. Shell commands in your Antigravity turns see the bot's home as `~`, not yours.
+Each bot runs the CLI with its own home directory, so your Antigravity settings, rules, skills, plugins, hooks and MCP servers never load into a bot. Every turn starts in a private directory, and the bot reaches its project by path, so hooks, agents, rules and MCP servers in the project's `.agents` folder never load either. Shell commands in your Antigravity turns see the bot's home as `~`, not yours.
 
-Turns you start get else.bot's tools plus the shell and file tools. Turns started by an incoming event get only else.bot's tools, and run in a private directory instead of the bot's project. Any other tool call fails the turn, and subagents, the browser, web search and scheduling are never offered. A shell command that formats a disk or deletes a folder outside the project runs only after you approve it on a card, which needs `curl` on the server. The CLI takes no messages mid-turn, so a message you send while a turn runs is delivered when that turn ends.
+Turns you start get else.bot's tools plus the shell and file tools. Turns started by an incoming event get only else.bot's tools. Any other tool call fails the turn, and subagents, the browser, web search and scheduling are never offered. A shell command that formats a disk or deletes a folder outside the project runs only after you approve it on a card, which needs `curl` on the server. The CLI takes no messages mid-turn, so a message you send while a turn runs is delivered when that turn ends.
 
 ## Open the app
 

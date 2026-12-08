@@ -17,7 +17,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use axum::Json;
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::http::HeaderMap;
 use serde_json::{Value, json};
 
@@ -32,7 +32,7 @@ pub async fn pre_tool_use(
     Json(event): Json<Value>,
 ) -> Json<Value> {
     let command = event["tool_input"]["command"].as_str();
-    match refusal(&state, &headers, command, event["cwd"].as_str()).await {
+    match refusal(&state, &headers, command, event["cwd"].as_str(), None).await {
         None => Json(json!({})),
         Some(reason) => Json(json!({
             "hookSpecificOutput": {
@@ -45,19 +45,31 @@ pub async fn pre_tool_use(
 }
 
 /// The same gate for Antigravity's `run_command`, in its hook format:
-/// `POST /hooks/v1/antigravity/pre-tool-use`. Antigravity runs command
-/// hooks, so the bot's hook script posts the event here and denies on its
-/// own when the API does not answer.
+/// `POST /hooks/v1/antigravity/pre-tool-use?project=<dir>`. Antigravity
+/// runs command hooks, so the bot's hook script posts the event here and
+/// denies on its own when the API does not answer. A command runs in the
+/// tool's `Cwd`, or else in else.bot's private directory for the bot.
 pub async fn antigravity_pre_tool_use(
     State(state): State<Arc<AppState>>,
+    Query(at): Query<Project>,
     headers: HeaderMap,
     Json(event): Json<Value>,
 ) -> Json<Value> {
-    let command = event["toolCall"]["args"]["CommandLine"].as_str();
-    match refusal(&state, &headers, command, event["cwd"].as_str()).await {
+    let args = &event["toolCall"]["args"];
+    let command = args["CommandLine"].as_str();
+    let project = at.project.as_deref().or(event["cwd"].as_str());
+    match refusal(&state, &headers, command, project, args["Cwd"].as_str()).await {
         None => Json(json!({ "decision": "allow" })),
         Some(reason) => Json(json!({ "decision": "deny", "reason": reason })),
     }
+}
+
+/// The bot's project, which the hook names because Antigravity runs in a
+/// private directory: a command the tool runs elsewhere is checked as
+/// outside it.
+#[derive(serde::Deserialize)]
+pub struct Project {
+    project: Option<String>,
 }
 
 /// Why `command` may not run now, or `None` when it may.
@@ -65,12 +77,13 @@ async fn refusal(
     state: &AppState,
     headers: &HeaderMap,
     command: Option<&str>,
+    project: Option<&str>,
     cwd: Option<&str>,
 ) -> Option<String> {
     let Some(command) = command else {
         return Some("else.bot could not read this command, so it did not run.".into());
     };
-    let flagged = host_command::classify(command, cwd.map(Path::new))?;
+    let flagged = host_command::classify_in(command, project.map(Path::new), cwd.map(Path::new))?;
     let grant = match bearer(headers) {
         Some(token) => state.grants.resolve(token).await,
         None => None,

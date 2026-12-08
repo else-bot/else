@@ -1,8 +1,8 @@
 //! The host Antigravity adapter, over `agy`'s headless stream-json mode.
 //!
 //! One CLI process runs per turn, as the `elsebot` custom agent in the
-//! bot's own `HOME` ([`antigravity_home`]), with the packet as one
-//! stream-json message on stdin. The agent's tool list is the only
+//! bot's own `HOME` ([`antigravity_home`]) and a private workspace, with
+//! the packet as one stream-json message on stdin. The agent's tool list is the only
 //! built-in tool set: the host's shell and file tools when the owner
 //! started the work, none otherwise, and else.bot's MCP tools. A host shell
 //! command passes else.bot's `PreToolUse` gate first. The CLI picks its own
@@ -121,14 +121,30 @@ async fn ready(
         login,
     };
     // Only a run shows whether the keyring holds a sign-in a bot's HOME can
-    // use; a gateway or an API key needs none.
-    if matches!(ready.login, Login::Google)
-        && let Err(why) = models(&ready).await
-        && antigravity_home::signed_out(&why)
-    {
-        return Err(SIGNED_OUT.into());
+    // use, or whether the API key works; a gateway is checked on its own.
+    if ready.login.gateway().is_none() {
+        listing(&ready).await?;
     }
     Ok(ready)
+}
+
+/// The models a direct login lists, or why it cannot run: no sign-in, a
+/// key the API refused, or a CLI that printed no model.
+async fn listing(ready: &Ready<Login>) -> Result<Vec<Listed>, String> {
+    let refused = |why: &str| match &ready.login {
+        Login::ApiKey(_) => format!(
+            "Antigravity could not list models with GEMINI_API_KEY: {why} Check the key, or \
+             switch this bot to another model."
+        ),
+        _ if antigravity_home::signed_out(why) => SIGNED_OUT.into(),
+        _ => format!("Antigravity could not list its models: {why}"),
+    };
+    let printed = models(ready).await.map_err(|why| refused(&why))?;
+    let listed = antigravity_home::listed_models(&printed);
+    if listed.is_empty() {
+        return Err(refused(printed.trim()));
+    }
+    Ok(listed)
 }
 
 /// `agy models` in a scratch home with `ready`'s login.
@@ -186,6 +202,8 @@ impl Adapter for AntigravityCli {
                 &[
                     "--print",
                     super::access::TRY_PROMPT,
+                    "--agent",
+                    antigravity_home::AGENT,
                     "--model",
                     model,
                     "--output-format",
@@ -194,12 +212,17 @@ impl Adapter for AntigravityCli {
                 ],
             )
         };
-        ready
-            .host
-            .run(&run)
-            .await
-            .map(drop)
-            .map_err(|e| e.to_string())
+        let printed = ready.host.run(&run).await.map_err(|e| e.to_string())?;
+        let result: serde_json::Value =
+            serde_json::from_slice(&printed).map_err(|_| "Antigravity printed no JSON result")?;
+        match result["status"].as_str() {
+            Some("SUCCESS") => Ok(()),
+            status => Err(format!(
+                "Antigravity ended with {}: {}",
+                status.unwrap_or("no status"),
+                result["error"].as_str().unwrap_or_default()
+            )),
+        }
     }
 
     /// A gateway's catalog comes from the gateway itself: the CLI lists
@@ -209,11 +232,7 @@ impl Adapter for AntigravityCli {
             let models = gateway.models().await.map_err(|e| e.message().to_owned())?;
             return Ok(models.into_iter().map(Listed::id).collect());
         }
-        match models(ready).await {
-            Ok(printed) => Ok(antigravity_home::listed_models(&printed)),
-            Err(why) if antigravity_home::signed_out(&why) => Err(SIGNED_OUT.into()),
-            Err(why) => Err(why),
-        }
+        listing(ready).await
     }
 }
 
@@ -221,6 +240,17 @@ impl Adapter for AntigravityCli {
 pub struct Session {
     tracker: Tracker,
     home: PathBuf,
+    native_id: String,
+    recorded: Recorded,
+}
+
+/// Whether the conversation the CLI opened is recorded for the next turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Recorded {
+    Pending,
+    Saved,
+    /// The record could not be written, so the session cannot resume.
+    Failed,
 }
 
 impl Protocol for Session {
@@ -231,7 +261,20 @@ impl Protocol for Session {
         &mut self,
         event: &serde_json::Value,
     ) -> Result<Vec<super::cli::attempt::Event<Terminal>>, Violation> {
-        self.tracker.on(event)
+        let events = self.tracker.on(event)?;
+        if self.recorded == Recorded::Pending
+            && let Some(conversation) = self.tracker.conversation()
+        {
+            self.recorded =
+                match antigravity_home::remember(&self.home, &self.native_id, conversation) {
+                    Ok(()) => Recorded::Saved,
+                    Err(err) => {
+                        tracing::warn!(%err, "could not record the Antigravity conversation");
+                        Recorded::Failed
+                    }
+                };
+        }
+        Ok(events)
     }
 
     fn outcome(
@@ -244,7 +287,7 @@ impl Protocol for Session {
     }
 
     fn resumable(&self, outcome: &TurnOutcome) -> bool {
-        self.tracker.resumable(outcome)
+        self.recorded == Recorded::Saved && self.tracker.resumable(outcome)
     }
 }
 
@@ -256,14 +299,8 @@ impl Stream for AntigravityCli {
         vec!["agent:elsebot-v1".into(), ready.login.account()]
     }
 
-    /// A turn without the host tools runs where no workspace configuration
-    /// can load.
-    fn workspace(&self, dirs: &BotDirs, tools: ToolSet) -> std::io::Result<PathBuf> {
-        if tools.host() {
-            Ok(dirs.project.clone())
-        } else {
-            antigravity_home::private_workspace(&dirs.provider_home)
-        }
+    fn workspace(&self, dirs: &BotDirs, _: ToolSet) -> std::io::Result<PathBuf> {
+        antigravity_home::private_workspace(&dirs.provider_home)
     }
 
     fn session_exists(&self, _: &Ready<Login>, dirs: &BotDirs, _: &Path, id: &str) -> bool {
@@ -306,6 +343,7 @@ impl Stream for AntigravityCli {
                 instructions: &instructions,
                 tools: tool_url.zip(grant),
                 host_tools: tools.host(),
+                project: &dirs.project,
             },
         )
         .map_err(|e| e.to_string())?;
@@ -339,6 +377,8 @@ impl Stream for AntigravityCli {
             protocol: Session {
                 tracker: Tracker::new(&profile.model, resume.as_deref(), tools),
                 home: home.clone(),
+                native_id: turn.native_id().to_owned(),
+                recorded: Recorded::Pending,
             },
         })
     }
@@ -353,11 +393,8 @@ impl Stream for AntigravityCli {
         stop: &Stop,
     ) -> Ended {
         let ended = attempt.drive(protocol, turn, sink, stop).await;
-        if let Some(conversation) = protocol.tracker.conversation()
-            && let Err(err) =
-                antigravity_home::remember(&protocol.home, turn.native_id(), conversation)
-        {
-            tracing::warn!(%err, "could not record the Antigravity conversation");
+        if let Err(err) = antigravity_home::forget_grant(&protocol.home) {
+            tracing::warn!(%err, "could not remove the turn's grant from Antigravity's MCP config");
         }
         ended
     }

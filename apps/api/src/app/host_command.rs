@@ -27,12 +27,23 @@ pub struct Flagged {
 
 /// The first destructive simple command in `command`, run in `project`.
 pub fn classify(command: &str, project: Option<&Path>) -> Option<Flagged> {
+    classify_in(command, project, None)
+}
+
+/// As [`classify`], for a command a tool runs in `cwd` rather than in the
+/// project: outside it, relative paths are outside it too.
+pub fn classify_in(command: &str, project: Option<&Path>, cwd: Option<&Path>) -> Option<Flagged> {
+    let outside = cwd.is_some_and(|cwd| {
+        !cwd.is_absolute()
+            || cwd.components().any(|c| c == Component::ParentDir)
+            || project.is_none_or(|project| !cwd.starts_with(project))
+    });
     scan(
         command,
         Context {
             project,
             remote: false,
-            outside: false,
+            outside,
             depth: 0,
         },
         false,
@@ -704,6 +715,17 @@ mod tests {
             "cd src && rm -rf generated",
         ] {
             assert_eq!(danger(command), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn a_relative_delete_in_a_directory_outside_the_project_is_flagged() {
+        let project = Some(Path::new("/srv/bots/dev/project"));
+        let within = Some(Path::new("/srv/bots/dev/project/sub"));
+        assert!(classify_in("rm -rf build", project, within).is_none());
+        for cwd in ["/home/me", "/srv/bots/dev/project/../other", "relative"] {
+            let flagged = classify_in("rm -rf build", project, Some(Path::new(cwd)));
+            assert_eq!(flagged.map(|f| f.danger), Some(Danger::Delete), "{cwd}");
         }
     }
 

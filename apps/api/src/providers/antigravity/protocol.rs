@@ -281,6 +281,11 @@ impl Protocol for Tracker {
         accepted: bool,
     ) -> TurnOutcome {
         let error = &terminal.error;
+        // A stop the CLI confirmed ends the turn wherever it was, even
+        // before the conversation opened or the prompt was acknowledged.
+        if stopping.is_some() && terminal.interrupted() {
+            return TurnOutcome::Interrupted;
+        }
         if !matches!(self.start, Start::Opened(_)) {
             return TurnOutcome::failed(
                 FailureCode::ProviderFailed,
@@ -296,13 +301,10 @@ impl Protocol for Tracker {
             return TurnOutcome::Completed;
         }
         if terminal.interrupted() {
-            return match stopping {
-                Some(_) => TurnOutcome::Interrupted,
-                None => TurnOutcome::failed(
-                    FailureCode::ProviderFailed,
-                    format!("Antigravity was interrupted: {error}"),
-                ),
-            };
+            return TurnOutcome::failed(
+                FailureCode::ProviderFailed,
+                format!("Antigravity was interrupted: {error}"),
+            );
         }
         if terminal.status == "WAITING" {
             return TurnOutcome::failed(
