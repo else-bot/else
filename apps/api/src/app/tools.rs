@@ -105,6 +105,7 @@ pub enum ToolId {
     ComputerWatches,
     ComputerWatchStop,
     ComputerSecrets,
+    McpWaitCancel,
 }
 
 impl ToolId {
@@ -285,7 +286,7 @@ const fn names<const N: usize>(listed: bool) -> [&'static str; N] {
 
 // `ToolId::def` indexes the rows by ID.
 const _: () = {
-    assert!(TOOLS.len() == ToolId::ComputerSecrets as usize + 1);
+    assert!(TOOLS.len() == ToolId::McpWaitCancel as usize + 1);
     let mut i = 0;
     while i < TOOLS.len() {
         assert!(TOOLS[i].id as usize == i, "rows follow ToolId order");
@@ -633,6 +634,7 @@ pub const TOOLS: &[ToolDef] = &[
     )
     .computer(EffectRule::Undeclared)
     .standing(),
+    ToolDef::deferred(ToolId::McpWaitCancel, "mcp_wait_cancel", &[Tool::Mcp]),
 ];
 
 pub fn parks(tool: &str, result: &serde_json::Value) -> bool {

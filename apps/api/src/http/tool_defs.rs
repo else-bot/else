@@ -80,6 +80,9 @@ fn binding(id: ToolId) -> Binding {
         ToolId::McpWait => bind(mcp_wait::schema, |c| {
             Box::pin(mcp_wait::call(c.state, c.grant, c.args))
         }),
+        ToolId::McpWaitCancel => bind(mcp_wait::cancel_schema, |c| {
+            Box::pin(mcp_wait::cancel(c.state, c.grant, c.args))
+        }),
         ToolId::McpConnect => bind(shared_mcp::connect_schema, |c| {
             Box::pin(shared_mcp::call(c, shared_mcp::Op::Connect))
         }),

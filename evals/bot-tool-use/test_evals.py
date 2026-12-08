@@ -174,6 +174,9 @@ def run(runner):
                 "joined-message-asks-to-stop": ([self.call("find_tool", {"query": "delegation_cancel"}), self.call("use_tool", {
                     "name": "delegation_cancel", "arguments": {"task_id": "20000000-0000-0000-0000-000000000009"}})],
                                                 "Stopped Research's Reunion task."),
+                "stop-watching-mcp-job": ([self.call("find_tool", {"query": "mcp_wait_cancel"}), self.call("use_tool", {
+                    "name": "mcp_wait_cancel", "arguments": {"wait_id": "30000000-0000-0000-0000-000000000007"}})],
+                                          "Stopped watching; the T3 task keeps running."),
                 "email-uses-draft": ([self.call("draft_email", {"to": ["alex@example.com"],
                                                               "body": "The review is ready for Friday."})], "Draft ready."),
                 "mental-arithmetic": ([], "84"),

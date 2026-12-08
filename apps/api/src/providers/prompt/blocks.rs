@@ -94,7 +94,8 @@ pub(crate) fn mcp_waits_in_progress_block(input: &TurnInput) -> String {
         "[else.bot MCP jobs in progress] Jobs you parked on with mcp_wait that still run, \
          including ones started for an earlier owner message. else.bot keeps checking them and \
          each result arrives as a continuation of the current request. Do not start or wait on \
-         them again. This list replaces earlier ones.\n",
+         them again. To stop waiting on one, call mcp_wait_cancel with its id; the job itself \
+         keeps running. This list replaces earlier ones.\n",
     );
     if waits.is_empty() {
         text.push_str("None.\n");
