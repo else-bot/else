@@ -382,6 +382,24 @@ fn connected() -> Result<(), String> {
     }
 }
 
+/// One value of a secret: its variable and what the owner typed.
+#[derive(Clone, Default, PartialEq, JsObject)]
+pub struct SecretValue {
+    /// The variable.
+    pub name: String,
+    /// Its value.
+    pub value: String,
+}
+
+impl std::fmt::Debug for SecretValue {
+    // A value never prints.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SecretValue")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Open chats: their transcript, composer and actions, by bot. Open one
 /// when its page shows and close it when the page goes; pages of one bot
 /// share it.
@@ -479,6 +497,80 @@ impl Chats {
     /// thumbnail or the share sheet.
     pub async fn local_file(bot: String, file: String) -> Result<String, String> {
         crate::room::local_file(bot_id(&bot)?, uuid(&file, "file")?).await
+    }
+
+    /// Answers a question card (`key`) with the choices picked: one,
+    /// unless it takes several.
+    pub fn answer_question(
+        bot: String,
+        key: String,
+        choices: Vec<String>,
+        cx: &mut ModuleCx,
+    ) -> Result<(), String> {
+        let _ = cx;
+        crate::room::answer_question(bot_id(&bot)?, &key, choices)
+    }
+
+    /// Sends a draft card's draft as it is shown: approves it, or once its
+    /// turn has ended asks the bot in the chat to send it. Confirm first.
+    pub fn send_draft(bot: String, key: String, cx: &mut ModuleCx) -> Result<(), String> {
+        let _ = cx;
+        crate::room::send_draft(bot_id(&bot)?, &key)
+    }
+
+    /// Discards a draft card's draft.
+    pub fn discard_draft(bot: String, key: String, cx: &mut ModuleCx) -> Result<(), String> {
+        let _ = cx;
+        crate::room::discard_draft(bot_id(&bot)?, &key)
+    }
+
+    /// Saves the owner's edits to a draft; whether there was anything to
+    /// save. The card shows the new version once the server has it.
+    pub fn edit_draft(
+        bot: String,
+        key: String,
+        subject: Option<String>,
+        body: String,
+        cx: &mut ModuleCx,
+    ) -> Result<bool, String> {
+        let _ = cx;
+        crate::room::edit_draft(bot_id(&bot)?, &key, subject, body)
+    }
+
+    /// Forgets a card's last request, as Cancel in its editor does.
+    pub fn reset_card(bot: String, key: String, cx: &mut ModuleCx) -> Result<(), String> {
+        let _ = cx;
+        crate::room::reset_card(bot_id(&bot)?, &key)
+    }
+
+    /// Saves a secret card's values in the server's vault, or declines it
+    /// with none. The card keeps no copy of them.
+    pub fn answer_secret(
+        bot: String,
+        key: String,
+        values: Option<Vec<SecretValue>>,
+        cx: &mut ModuleCx,
+    ) -> Result<(), String> {
+        let _ = cx;
+        let values = values.map(|values| {
+            values
+                .into_iter()
+                .map(|v| (v.name, v.value))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        });
+        crate::room::answer_secret(bot_id(&bot)?, &key, values)
+    }
+
+    /// Marks a notice card handled.
+    pub fn dismiss_notice(bot: String, key: String, cx: &mut ModuleCx) -> Result<(), String> {
+        let _ = cx;
+        crate::room::dismiss_notice(bot_id(&bot)?, &key)
+    }
+
+    /// Replies to a notice card with `words`, quoting it; a reply whose
+    /// answer was lost is sent again as it was.
+    pub async fn reply_notice(bot: String, key: String, words: String) -> Result<(), String> {
+        crate::room::reply_notice(bot_id(&bot)?, key, words).await
     }
 
     /// The bots offered for the mention typed at the caret (`start` to

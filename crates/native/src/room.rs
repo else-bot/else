@@ -18,8 +18,15 @@ use nsh_core::prelude::*;
 use uuid::Uuid;
 
 use crate::api::{ClientError, Message};
-use crate::conversation::{self, Ask, Outcome, Row};
+use crate::conversation::{self, Outcome, Row};
 use crate::session::{self, Chat};
+
+mod cards;
+pub use cards::{
+    AskItem, ChoiceItem, DraftCard, NoticeCard, QuestionCard, SecretCard, answer_question,
+    answer_secret, discard_draft, dismiss_notice, edit_draft, reply_notice, reset as reset_card,
+    send_draft,
+};
 
 /// The message the next one replies to: who wrote it and its text.
 #[derive(Debug, Clone, PartialEq)]
@@ -101,6 +108,8 @@ struct Room {
     /// Reactions whose answer is not in yet, by message and thumbs up: a
     /// repeat goes under the same request ID, so the server keeps one.
     reactions: RefCell<HashMap<(Uuid, bool), Uuid>>,
+    /// Each card's request, by the card's key.
+    cards: RefCell<HashMap<String, Signal<Request<cards::CardOp>>>>,
 }
 
 thread_local! {
@@ -136,6 +145,7 @@ pub fn open(bot: Uuid) -> Result<(), String> {
                 quote: signal(None),
                 retries: signal(HashMap::new()),
                 reactions: RefCell::default(),
+                cards: RefCell::default(),
             }
         })
     });
@@ -274,16 +284,6 @@ pub struct MailItem {
     pub place: Option<String>,
     /// It was deleted, so it cannot open.
     pub gone: bool,
-}
-
-/// Something the bot waits on the owner to settle.
-#[derive(Debug, Clone, Default, PartialEq, JsObject)]
-pub struct AskItem {
-    /// `"question"`, `"draft"`, `"secret"`, `"notice"`, `"skill"` or
-    /// `"social"`.
-    pub kind: String,
-    /// Its id.
-    pub id: String,
 }
 
 /// One line of the transcript.
@@ -460,21 +460,6 @@ fn mail_items(mails: &[else_wire::email::TurnMail]) -> Vec<MailItem> {
         .collect()
 }
 
-fn ask_item(ask: &Ask) -> AskItem {
-    let (kind, id) = match ask {
-        Ask::Question(q) => ("question", q.id),
-        Ask::Draft(d) => ("draft", d.id),
-        Ask::Secret(s) => ("secret", s.id),
-        Ask::Notice(n) => ("notice", n.id),
-        Ask::Skill(k) => ("skill", k.id),
-        Ask::Social(c) => ("social", c.id),
-    };
-    AskItem {
-        kind: kind.to_owned(),
-        id: id.to_string(),
-    }
-}
-
 fn line(row: &Row, registry: &else_client::mention::Registry, room: &Room) -> ChatLine {
     let mut out = ChatLine {
         key: row.key(),
@@ -581,7 +566,7 @@ pub fn state(bot: Uuid) -> Result<Memo<ChatState>, String> {
                     lines.extend(asks.iter().map(|ask| ChatLine {
                         key: ask.key(),
                         kind: "ask".into(),
-                        ask: Some(ask_item(ask)),
+                        ask: Some(cards::item(ask, &room)),
                         ..ChatLine::default()
                     }));
                     if conversation::thinking(conversation) && !waiting {
