@@ -444,6 +444,25 @@ impl Shell {
             .or_else(|| self.servers.entries.get(&id)?.attention.as_ref())
     }
 
+    /// Sums the servers that answer into the Dock badge: the counts of a
+    /// session still on the saved connection, else the monitor's while its
+    /// last check succeeded.
+    pub(super) fn sync_dock(&mut self) {
+        let badge = crate::dock::Badge::of(self.registry.servers.iter().filter_map(|saved| {
+            self.active
+                .as_ref()
+                .filter(|active| active.id == saved.id)
+                .or_else(|| self.inactive.get(&saved.id))
+                .filter(|session| session.profile == saved.profile)
+                .and_then(|session| session.attention.as_ref())
+                .or_else(|| {
+                    let entry = self.servers.entries.get(&saved.id)?;
+                    (entry.health == Health::Online).then_some(entry.attention.as_ref())?
+                })
+        }));
+        self.dock.show(badge);
+    }
+
     fn move_rail_card(
         &mut self,
         change: impl FnOnce(RailCard) -> RailCard,

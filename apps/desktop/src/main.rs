@@ -9,6 +9,7 @@ mod config;
 mod connection;
 mod controls;
 mod credential_fields;
+mod dock;
 mod email;
 #[cfg(test)]
 mod icon_assets_tests;
