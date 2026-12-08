@@ -203,6 +203,8 @@ pub struct RoutineState {
     pub retrying: bool,
     /// Clear Failures shows.
     pub failed: bool,
+    /// The failures shown, which Clear Failures clears and no newer ones.
+    pub failure_revision: f64,
     /// "Delete Routine" or "Delete Reminder".
     pub delete_label: String,
     /// What the delete's confirmation says.
@@ -651,6 +653,7 @@ fn routine_state(current: Option<&Routine>, loaded: bool) -> RoutineState {
         .to_owned(),
         retrying: r.retrying,
         failed: r.failed_runs > 0,
+        failure_revision: r.failure_revision as f64,
         delete_label: if reminder {
             "Delete Reminder"
         } else {
@@ -847,6 +850,13 @@ impl Details {
         let page = page(bot)?;
         let request = page.request(&page.restores, version as i64);
         let rules = page.rules;
+        // The resource goes with the page; a restore can outlive it.
+        let owner = page.owner;
+        let refetch = move || {
+            if owner.is_live() {
+                rules.refetch();
+            }
+        };
         let client = session::server_checked()?.client.clone();
         session::submit(
             request,
@@ -855,12 +865,12 @@ impl Details {
                 let result = client.restore_rules(bot, target, expected).await;
                 // Whatever the answer, the history shows what the server
                 // kept: a refused or lost restore may have saved already.
-                rules.refetch();
+                refetch();
                 result
             },
             move |()| {
                 request.try_set(Request::Idle);
-                rules.refetch();
+                refetch();
             },
         );
         Ok(())
@@ -931,15 +941,21 @@ impl Details {
         Ok(())
     }
 
-    /// Clears the failures the page shows.
-    pub fn clear_failures(bot: String, routine: String, cx: &mut ModuleCx) -> Result<(), String> {
+    /// Clears the failures the page showed (`revision`, its
+    /// `failureRevision`): a newer failure that came meanwhile stays, as the
+    /// server refuses a stale clear.
+    pub fn clear_failures(
+        bot: String,
+        routine: String,
+        revision: f64,
+        cx: &mut ModuleCx,
+    ) -> Result<(), String> {
         let _ = cx;
         let bot = uuid(&bot, "bot")?;
         let id = uuid(&routine, "routine")?;
         let page = page(bot)?;
-        let seen = find_routine(&page, id)
-            .ok_or_else(|| routine::GONE.to_owned())?
-            .failure_revision;
+        find_routine(&page, id).ok_or_else(|| routine::GONE.to_owned())?;
+        let seen = revision as i64;
         let send = send_change(bot, id, &page, Change::ClearFailures(seen));
         session::spawn_held(send);
         Ok(())
@@ -1380,5 +1396,19 @@ impl BotModel {
         )
         .await;
         Ok(saved == Some(true))
+    }
+}
+
+/// Closes every details page and model picker, as a switch of servers
+/// does. Their TSX pages close with the old server's screens; a late
+/// `close` then finds nothing.
+pub(super) fn close_all() {
+    let pages: Vec<_> = PAGES.with(|pages| pages.borrow_mut().drain().collect());
+    for (_, page) in pages {
+        page.owner.dispose();
+    }
+    let pickers: Vec<_> = PICKERS.with(|pickers| pickers.borrow_mut().drain().collect());
+    for (_, picker) in pickers {
+        picker.owner.dispose();
     }
 }

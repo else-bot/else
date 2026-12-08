@@ -117,6 +117,10 @@ enum Kind {
         model: Signal<Option<ProfileChoice>>,
         /// The model shown before the owner picks one.
         first_model: Signal<Option<ProfileChoice>>,
+        /// The owner picked a model. Until then the bot follows the
+        /// defaults, however the catalog applies them meanwhile, so a resend
+        /// of a create whose answer was lost stays the same request.
+        picked: Signal<bool>,
     },
     Edit {
         bot: Uuid,
@@ -361,6 +365,7 @@ pub fn open_new() -> Result<u32, String> {
                 providers,
                 model,
                 first_model,
+                picked: signal(false),
             },
             name: signal(String::new()),
             shape: signal(start.shape),
@@ -611,6 +616,9 @@ pub fn pick_profile(form: u32, list: &str, id: &str) -> Result<(), String> {
         _ => Err("The providers have not loaded.".to_owned()),
     })?;
     model.set(next);
+    if let Kind::New { picked, .. } = forms::get::<BotForm>(form)?.kind {
+        picked.set(true);
+    }
     Ok(())
 }
 
@@ -630,6 +638,7 @@ pub fn submit(form: u32) -> Result<(), String> {
             request,
             providers,
             model,
+            picked,
             ..
         } => {
             // Only a change from the defaults is sent: a bot without its
@@ -640,7 +649,7 @@ pub fn submit(form: u32) -> Result<(), String> {
             });
             let profile = model
                 .get_untracked()
-                .filter(|m| Some(m) != defaults.as_ref());
+                .filter(|m| picked.get_untracked() && Some(m) != defaults.as_ref());
             let op = request
                 .with_untracked(|r| create_request(r.unconfirmed_op(), name, avatar, profile));
             session::submit(

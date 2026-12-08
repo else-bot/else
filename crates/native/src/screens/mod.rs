@@ -25,10 +25,13 @@ use crate::session;
 /// `text` without the owner key, for an error the server or a proxy may
 /// have quoted the request in.
 pub(crate) fn redact(text: String) -> String {
-    match session::server_checked() {
-        Ok(server) => server.redact(text),
-        Err(_) => text,
-    }
+    session::redact_keys(text)
+}
+
+/// Closes every details page and model picker, as a switch of servers
+/// does: what they hold belongs to the old server.
+pub(crate) fn close_all() {
+    page::close_all();
 }
 
 /// What a request's footnote says: why it failed, without the owner key.

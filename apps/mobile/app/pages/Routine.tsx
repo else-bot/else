@@ -27,6 +27,7 @@ const NONE: RoutineState = {
   retryLabel: "",
   retrying: false,
   failed: false,
+  failureRevision: 0,
   deleteLabel: "",
   deleteNote: "",
   busy: false,
@@ -115,7 +116,7 @@ export function Routine(props: { bot: string; routine: string }) {
                     <ActionRow
                       title="Clear Failures"
                       enabled={idle()}
-                      onPress={() => Details.clearFailures(bot, routine)}
+                      onPress={() => Details.clearFailures(bot, routine, state().failureRevision)}
                     />
                   </If>
                 </Card>

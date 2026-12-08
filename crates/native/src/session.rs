@@ -56,7 +56,7 @@ impl Server {
     /// `text` without the owner key, for errors a server or proxy may have
     /// quoted the request in.
     pub(crate) fn redact(&self, text: String) -> String {
-        text.replace(self.profile.token.expose(), "<owner key>")
+        redact_keys(text.replace(self.profile.token.expose(), "<owner key>"))
     }
 
     fn chat(&self, bot: Uuid) -> Option<Signal<Chat>> {
@@ -144,6 +144,7 @@ pub fn resume(profile: Profile) -> Result<(), String> {
 /// ends with it.
 fn use_server(profile: Profile, client: Arc<Client>) {
     end_server();
+    remember_key(&profile);
     thread_local! {
         static SESSIONS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     }
@@ -174,6 +175,8 @@ fn use_server(profile: Profile, client: Arc<Client>) {
 /// Ends the server in use's live connection and the requests it holds.
 fn end_server() {
     crate::room::close_all();
+    crate::forms::close_all();
+    crate::screens::close_all();
     held().get_untracked().0.dispose();
 }
 
@@ -624,6 +627,32 @@ pub fn load_older(bot: Uuid, chat: Signal<Chat>) {
             });
         }
     });
+}
+
+thread_local! {
+    /// The owner keys of the servers used since launch: an answer can come
+    /// after a switch, and its error must not show the old server's key.
+    static KEYS: RefCell<Vec<String>> = RefCell::default();
+}
+
+fn remember_key(profile: &Profile) {
+    let key = profile.token.expose().to_owned();
+    KEYS.with(|keys| {
+        let mut keys = keys.borrow_mut();
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    });
+}
+
+/// `text` without the owner key of any server used since launch, for an
+/// error a server or a proxy may have quoted a request in.
+pub fn redact_keys(text: String) -> String {
+    KEYS.with(|keys| {
+        keys.borrow()
+            .iter()
+            .fold(text, |text, key| text.replace(key.as_str(), "<owner key>"))
+    })
 }
 
 /// The folder a server's downloaded files are kept in. Attachment IDs are

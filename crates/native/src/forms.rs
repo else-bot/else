@@ -67,3 +67,13 @@ pub fn close(id: u32) {
         slot.owner.dispose();
     }
 }
+
+/// Closes every form, as a switch of servers does: a form's requests go to
+/// the server it was opened on.
+pub fn close_all() {
+    let slots: Vec<Slot> =
+        FORMS.with(|forms| forms.borrow_mut().drain().map(|(_, slot)| slot).collect());
+    for slot in slots {
+        slot.owner.dispose();
+    }
+}

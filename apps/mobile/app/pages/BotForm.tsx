@@ -284,4 +284,3 @@ function ProfilePage(props: { form: Form<BotFormState> }) {
 function showProblem(error: unknown) {
   AlertDialog.show({ title: "Couldn't save", description: message(error), actions: [{ id: "ok", label: "OK", role: "cancel" }] });
 }
-
