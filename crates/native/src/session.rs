@@ -13,7 +13,7 @@ use nsh_core::platform::Lifecycle;
 use nsh_core::prelude::*;
 use uuid::Uuid;
 
-use else_client::api::{LiveCommand, LiveCommands};
+use else_client::api::{LiveCommand, LiveCommands, ReadCommand};
 
 use else_client::request::{Request, Settle};
 
@@ -606,4 +606,69 @@ pub fn load_older(bot: Uuid, chat: Signal<Chat>) {
             });
         }
     });
+}
+
+/// The server in use, or why there is none.
+fn current() -> Result<Rc<Server>, String> {
+    match link().get_untracked() {
+        Link::Connected(server) => Ok(server),
+        Link::None => Err("No server is connected.".into()),
+    }
+}
+
+/// Loads the bot list again under the server's own owner, so it outlives
+/// the view or call that asked.
+fn refresh_held(server: Rc<Server>) {
+    held().get_untracked().0.run(|| drop(refresh(server)));
+}
+
+/// Marks `bot` read through its newest reply when it is unread, or unread
+/// when it is read; the list then loads again.
+pub async fn toggle_read(bot: Uuid) -> Result<(), String> {
+    let server = current()?;
+    let reading = bots()
+        .with_untracked(|b| {
+            b.list
+                .iter()
+                .find(|b| b.id == bot)
+                .map(|b| crate::bots::BotRow::of(b).reading)
+        })
+        .ok_or("This bot is no longer on the server.")?;
+    let command = match reading {
+        crate::bots::Reading::Unread { newest } => ReadCommand::MarkRead { position: newest },
+        crate::bots::Reading::Read => ReadCommand::MarkUnread,
+    };
+    let result = server.client.clone().read(bot, command).await;
+    refresh_held(server.clone());
+    result.map_err(|err| server.redact(err.to_string()))
+}
+
+/// Mutes or unmutes `bot`.
+pub async fn set_muted(bot: Uuid, muted: bool) -> Result<(), String> {
+    let server = current()?;
+    match server.client.clone().set_muted(bot, muted).await {
+        Ok(saved) => {
+            if is_current(&server) {
+                update_bot(saved);
+            }
+            Ok(())
+        }
+        Err(err) => Err(server.redact(err.to_string())),
+    }
+}
+
+/// Deletes `bot` on the server: its open screens close (`on_bot_deleted`)
+/// and the list loads again.
+pub async fn delete_bot(bot: Uuid) -> Result<(), String> {
+    let server = current()?;
+    match server.client.clone().delete_bot(bot).await {
+        Ok(_) => {
+            if is_current(&server) {
+                bot_deleted(bot);
+                refresh_held(server);
+            }
+            Ok(())
+        }
+        Err(err) => Err(server.redact(err.to_string())),
+    }
 }

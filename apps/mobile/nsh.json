@@ -16,6 +16,9 @@
       "features": [
         "share"
       ]
+    },
+    "else-native": {
+      "path": "../../crates/native"
     }
   }
 }

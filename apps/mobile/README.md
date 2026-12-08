@@ -100,4 +100,23 @@ share, for Rust screens and TSX alike:
   transcript rows, asks, and whether the bot is replying.
 - `bots.rs` decides each bot list row from the server's bot record.
 
-`src/ui/` holds this app's screens.
+`src/ui/` holds the shipped screens, in Rust.
+
+## The TSX app (in progress)
+
+The screens are moving to TSX (#827), screen by screen, beside the shipped
+Rust app, which `nsh package` still builds (`nsh.json` `"root"`). The TSX
+app is `App.tsx` and `app/`, on `else-native`'s TSX exports:
+
+```sh
+nsh run App.tsx --target ios    # the TSX app in the simulator
+nsh check App.tsx               # type check
+nsh test                        # Rust tests, then App.test.tsx headless
+```
+
+So far it has the connect form, the bot list (sections, search, the
+connection banner, pull to refresh, read, mute and delete from a row's
+menu) and the More menu (switch, add and disconnect servers). A chat shows
+a placeholder until the chat screen moves. Swipe actions, Compose,
+Categories and the screens a bot opens come next. When it matches the Rust
+app, `"root"` goes and the Rust screens are deleted.

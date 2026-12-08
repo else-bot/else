@@ -3,20 +3,25 @@
 //! stays in Rust ([`crate::session`]), so Rust and TSX screens read the
 //! same signals.
 
+use std::collections::HashSet;
+
 use chrono::Utc;
 use nsh_core::prelude::*;
+use uuid::Uuid;
 
-use crate::bots::{BotRow, Status};
-use crate::server::Profile;
+use crate::bots::{BotRow, Line, Status};
+use crate::server::{Origin, Profile};
 use crate::session::{self, Link, LiveState};
 
-/// The servers saved on this device.
+/// A server saved on this device.
 #[derive(Debug, Clone, Default, PartialEq, JsObject)]
-pub struct Servers {
-    /// Their origins, in the order they were added.
-    pub origins: Vec<String>,
-    /// The one in use, if any.
-    pub active: Option<String>,
+pub struct ServerItem {
+    /// Its origin (`http://100.93.170.39:7878`).
+    pub origin: String,
+    /// How the app names it: its host and port, without the scheme.
+    pub label: String,
+    /// It is the one in use.
+    pub active: bool,
 }
 
 /// The server in use and its live connection.
@@ -24,6 +29,8 @@ pub struct Servers {
 pub struct LinkState {
     /// The connected server's origin; none before one is added.
     pub origin: Option<String>,
+    /// How the app names it (`127.0.0.1:7878`).
+    pub host: Option<String>,
     /// `"connecting"`, `"live"`, `"offline"` or `"unauthorized"`.
     pub live: String,
     /// Why it is offline.
@@ -42,6 +49,10 @@ pub struct BotItem {
     pub subtitle: String,
     /// It waits on the owner.
     pub needs_you: bool,
+    /// Its last reply failed or its outcome is unknown.
+    pub problem: bool,
+    /// It is the server's main bot, which cannot be deleted.
+    pub main: bool,
     /// It is replying.
     pub working: bool,
     /// Its newest reply is unread (never for a muted bot).
@@ -58,12 +69,14 @@ pub struct BotItem {
 }
 
 impl BotItem {
-    fn of(row: &BotRow) -> Self {
+    fn of(row: &BotRow, main: Option<Uuid>) -> Self {
         Self {
             id: row.id.to_string(),
             name: row.name.clone(),
             subtitle: row.subtitle(),
             needs_you: row.needs_you(),
+            problem: matches!(row.status, Status::Problem(_)),
+            main: main == Some(row.id),
             working: row.status == Status::Working,
             unread: row.unread,
             muted: row.muted,
@@ -75,6 +88,68 @@ impl BotItem {
             avatar_color: wire_name(&row.avatar.color),
         }
     }
+}
+
+/// A section's header in the bot list.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct SectionItem {
+    /// Its title ("Waiting on you", a category's name, "Other").
+    pub title: String,
+    /// How many bots it holds.
+    pub count: u32,
+    /// A tap folds it away (categories, not the waiting section).
+    pub collapsible: bool,
+    /// It is folded away.
+    pub collapsed: bool,
+    /// What `toggleSection` takes for it.
+    pub section: String,
+}
+
+/// One line of the bot list: a section's header or a bot.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct BotLine {
+    /// Unique in the list; a waiting bot also shows in its category, under
+    /// another key.
+    pub key: String,
+    /// The header, for a header's line.
+    pub header: Option<SectionItem>,
+    /// The bot, for a bot's line.
+    pub bot: Option<BotItem>,
+}
+
+/// The bot list as the phone and the desktop's sidebar lay it out.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct BotList {
+    /// The server sent its list.
+    pub loaded: bool,
+    /// What the search holds.
+    pub query: String,
+    /// A search is narrowing the list.
+    pub searching: bool,
+    /// Its lines: the main bot, the waiting ones, then each category; or
+    /// the bots the search found.
+    pub lines: Vec<BotLine>,
+}
+
+/// The list's search and folded sections, for the server in use.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct ListView {
+    query: String,
+    collapsed: HashSet<Option<Uuid>>,
+}
+
+fn list_view() -> Signal<ListView> {
+    global::<ListView>()
+}
+
+/// What `toggleSection` names a section by: its category, or `""` for the
+/// bots in none.
+fn section_key(category: Option<Uuid>) -> String {
+    category.map(|id| id.to_string()).unwrap_or_default()
+}
+
+fn bot_id(id: &str) -> Result<Uuid, String> {
+    Uuid::parse_str(id).map_err(|_| format!("{id} is not a bot id."))
 }
 
 /// How the server spells a unit enum such as an avatar's shape.
@@ -93,14 +168,21 @@ pub struct Session;
 
 #[module]
 impl Session {
-    /// The servers saved on this device.
-    pub fn servers(cx: &mut ModuleCx) -> Servers {
+    /// The servers saved on this device, in the order they were added.
+    pub fn servers(cx: &mut ModuleCx) -> Vec<ServerItem> {
         let _ = cx;
         let saved = Profile::list();
-        Servers {
-            origins: saved.origins,
-            active: saved.active,
-        }
+        saved
+            .origins
+            .iter()
+            .map(|origin| ServerItem {
+                origin: origin.clone(),
+                label: Origin::parse(origin)
+                    .map(|o| o.display().to_owned())
+                    .unwrap_or_else(|_| origin.clone()),
+                active: saved.active.as_deref() == Some(origin.as_str()),
+            })
+            .collect()
     }
 
     /// Opens the saved server in use at launch; whether one was saved.
@@ -122,13 +204,17 @@ impl Session {
     /// connection starts, and the previous server's ends.
     pub fn use_server(address: String, key: String, cx: &mut ModuleCx) -> Result<(), String> {
         let _ = cx;
-        session::connect(Profile::parse(&address, &key)?)
+        session::connect(Profile::parse(&address, &key)?)?;
+        list_view().set(ListView::default());
+        Ok(())
     }
 
     /// Switches to another saved server.
     pub fn switch_to(origin: String, cx: &mut ModuleCx) -> Result<(), String> {
         let _ = cx;
-        session::switch(&origin)
+        session::switch(&origin)?;
+        list_view().set(ListView::default());
+        Ok(())
     }
 
     /// Removes the server in use and its key, then opens the next saved
@@ -152,9 +238,12 @@ impl Session {
     pub fn link(cx: &mut ModuleCx) -> Memo<LinkState> {
         let _ = cx;
         computed(|| {
-            let origin = match session::link().get() {
-                Link::Connected(server) => Some(server.profile.origin.as_str().to_owned()),
-                Link::None => None,
+            let (origin, host) = match session::link().get() {
+                Link::Connected(server) => (
+                    Some(server.profile.origin.as_str().to_owned()),
+                    Some(server.profile.origin.display().to_owned()),
+                ),
+                Link::None => (None, None),
             };
             let (live, problem) = match session::live_state().get() {
                 LiveState::Connecting => ("connecting", None),
@@ -164,6 +253,7 @@ impl Session {
             };
             LinkState {
                 origin,
+                host,
                 live: live.to_owned(),
                 problem,
             }
@@ -179,10 +269,102 @@ impl Session {
                 bots.list
                     .iter()
                     .filter(|bot| bot.is_active())
-                    .map(|bot| BotItem::of(&BotRow::of(bot)))
+                    .map(|bot| BotItem::of(&BotRow::of(bot), bots.default_bot_id))
                     .collect()
             })
         })
+    }
+
+    /// The bot list laid out in sections, or narrowed by the search, live.
+    pub fn bot_list(cx: &mut ModuleCx) -> Memo<BotList> {
+        let _ = cx;
+        computed(|| {
+            let view = list_view().get();
+            let searching = !view.query.trim().is_empty();
+            session::bots().with(|bots| {
+                let lines = if searching {
+                    crate::bots::found(&bots.list, bots.default_bot_id, &view.query)
+                } else {
+                    crate::bots::lines(
+                        &bots.list,
+                        &bots.categories,
+                        bots.default_bot_id,
+                        &view.collapsed,
+                    )
+                };
+                BotList {
+                    loaded: bots.loaded,
+                    query: view.query.clone(),
+                    searching,
+                    lines: lines
+                        .into_iter()
+                        .map(|line| match line {
+                            Line::Header {
+                                key,
+                                category,
+                                title,
+                                count,
+                                collapsible,
+                            } => BotLine {
+                                key,
+                                header: Some(SectionItem {
+                                    title,
+                                    count: count as u32,
+                                    collapsible,
+                                    collapsed: view.collapsed.contains(&category),
+                                    section: section_key(category),
+                                }),
+                                bot: None,
+                            },
+                            Line::Bot { key, row } => BotLine {
+                                key,
+                                header: None,
+                                bot: Some(BotItem::of(&row, bots.default_bot_id)),
+                            },
+                        })
+                        .collect(),
+                }
+            })
+        })
+    }
+
+    /// Narrows the bot list to the bots whose name holds `query`; empty
+    /// shows them all again.
+    pub fn search(query: String, cx: &mut ModuleCx) {
+        let _ = cx;
+        list_view().update(|view| view.query = query);
+    }
+
+    /// Folds a category's section away, or opens it again; `section` is
+    /// its header's `section`.
+    pub fn toggle_section(section: String, cx: &mut ModuleCx) -> Result<(), String> {
+        let _ = cx;
+        let category = match section.as_str() {
+            "" => None,
+            id => Some(Uuid::parse_str(id).map_err(|_| format!("{id} is not a category."))?),
+        };
+        list_view().update(|view| {
+            if !view.collapsed.remove(&category) {
+                view.collapsed.insert(category);
+            }
+        });
+        Ok(())
+    }
+
+    /// Marks a bot read when it is unread, or unread when it is read.
+    pub async fn toggle_read(bot: String) -> Result<(), String> {
+        session::toggle_read(bot_id(&bot)?).await
+    }
+
+    /// Mutes or unmutes a bot.
+    pub async fn set_muted(bot: String, muted: bool) -> Result<(), String> {
+        session::set_muted(bot_id(&bot)?, muted).await
+    }
+
+    /// Deletes a bot on the server. Its work stops and it leaves the list;
+    /// its history, memory and files are kept.
+    pub async fn delete_bot(bot: String) -> Result<(), String> {
+        session::delete_bot(bot_id(&bot)?).await
     }
 }
 

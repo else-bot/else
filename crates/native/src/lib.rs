@@ -4,6 +4,7 @@
 //! `else-native`.
 
 pub mod api;
+pub mod avatar;
 pub mod bots;
 pub mod conversation;
 pub mod mentions;
@@ -14,5 +15,7 @@ pub mod tsx;
 /// What TSX imports from `else-native`.
 #[nsh_core::prelude::native_module("else-native")]
 fn native(registry: &mut nsh_core::prelude::Registry) {
-    registry.module::<tsx::Session>();
+    registry
+        .register::<avatar::BotAvatar>()
+        .module::<tsx::Session>();
 }

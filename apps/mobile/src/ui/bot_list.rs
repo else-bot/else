@@ -1,7 +1,6 @@
 //! The bot list: every bot of the server, those waiting on the owner
 //! first, as Messages lists its conversations.
 
-use else_client::api::ReadCommand;
 use nsh_base::{MenuButtonItem, alert_dialog, context_menu, input, nav_page};
 use nsh_core::HeaderSystemItem;
 use nsh_core::element::desktop::MenuItem;
@@ -351,7 +350,7 @@ fn bot_row(row: Memo<BotRow>) -> impl IntoElement {
             let leading = vec![swipe::Action::new(
                 if unread { "Read" } else { "Unread" },
                 0x2b88fb,
-                move || mark_read(id, reading),
+                move || mark_read(id),
             )];
             let mut trailing = Vec::new();
             if !main {
@@ -406,7 +405,7 @@ fn bot_row(row: Memo<BotRow>) -> impl IntoElement {
                     .into_element(),
                 )
                 .on_select(move |action: &SharedString| match action.as_ref() {
-                    "read" => mark_read(id, reading),
+                    "read" => mark_read(id),
                     "mute" => set_muted(id, !muted),
                     "delete" => confirm_delete(id),
                     _ => {}
@@ -440,26 +439,18 @@ fn menu_item(id: &'static str, label: &'static str, symbol: &'static str) -> Men
 }
 
 /// Marks an unread bot read through its newest reply, or a read one
-/// unread; the bots channel brings the new state.
-fn mark_read(bot: Uuid, reading: Reading) {
-    let client = session::server().client.clone();
+/// unread; the list loads again.
+fn mark_read(bot: Uuid) {
     spawn(async move {
-        let command = match reading {
-            Reading::Unread { newest } => ReadCommand::MarkRead { position: newest },
-            Reading::Read => ReadCommand::MarkUnread,
-        };
-        if client.clone().read(bot, command).await.is_ok() {
+        if session::toggle_read(bot).await.is_ok() {
             haptic(Haptic::Selection);
         }
-        session::refresh_bots();
     });
 }
 
 fn set_muted(bot: Uuid, muted: bool) {
-    let client = session::server().client.clone();
     spawn(async move {
-        if let Ok(saved) = client.set_muted(bot, muted).await {
-            session::update_bot(saved);
+        if session::set_muted(bot, muted).await.is_ok() {
             haptic(Haptic::Selection);
         }
     });
@@ -485,17 +476,12 @@ fn confirm_delete(bot: Uuid) {
         if !matches!(choice, Ok(r) if r.action.as_deref() == Some("delete")) {
             return;
         }
-        let client = session::server().client.clone();
-        match client.delete_bot(bot).await {
-            Ok(_) => {
-                haptic(Haptic::Notification(HapticNotification::Success));
-                session::close_bot_screens(bot);
-                session::refresh_bots();
-            }
+        match session::delete_bot(bot).await {
+            Ok(()) => haptic(Haptic::Notification(HapticNotification::Success)),
             Err(err) => {
                 let _ = alert_dialog()
                     .title("Couldn't delete the bot")
-                    .description(err.to_string())
+                    .description(err)
                     .cancel("ok", "OK")
                     .show()
                     .await;

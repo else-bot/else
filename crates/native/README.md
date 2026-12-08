@@ -9,15 +9,20 @@ screens read the same signals.
   and `src/bots.rs`: saved servers, the shared HTTP and WebSocket client,
   the connected server's state, and what chats and the bot list show.
 - `src/tsx.rs`: what TSX imports from `else-native`. The `Session` module
-  lists, checks, adds, switches and removes servers, and gives the link
-  and the bot list as accessors. Calls that touch the state take
+  lists, checks, adds, switches and removes servers; gives the link, the
+  bots and the bot list (sections as the desktop's sidebar lays them out,
+  its search and folded sections) as accessors; and marks bots read,
+  mutes and deletes them.
+- `src/avatar.rs`: bot avatars, drawn in Rust for both apps; TSX places
+  them as `<BotAvatar shape color size />`. Calls that touch the state take
   `ModuleCx`, so TSX gets a Promise: NSH runs signals only there.
 - The server in use owns its live connection and requests: they start
   when it is opened and end when another one is used or it is removed,
   whichever screen asked.
 - `ts/session.ts`: shared TSX, imported as `else-native/session`. It has
-  the `link` and `bots` accessors and the connect form's logic
-  (`connectForm()`).
+  the `link`, `bots` and `botList` accessors (TSX signals that follow the
+  Rust ones once `ready` resolves, since dev builds have no top-level
+  await) and the connect form's logic (`connectForm()`).
 
 Off iOS, and on iOS builds without a Keychain group (the simulator), the
 owner key falls back to NSH storage, which TSX can read too. The desktop

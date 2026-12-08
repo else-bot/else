@@ -1,14 +1,40 @@
 // The connected server's state and the connect form's logic, for both
 // apps' TSX screens. The state lives in Rust (`src/session.rs`); these are
 // its accessors and the calls that change it.
-import { type Accessor, cleanup, computed, signal } from "nsh";
-import { type BotItem, type LinkState, Session } from "else-native";
+import { type Accessor, cleanup, computed, effect, signal } from "nsh";
+import { type BotItem, type BotList, type LinkState, Session } from "else-native";
+
+// The Rust accessors arrive as Promises, and dev builds have no top-level
+// await: each is mirrored in a TSX signal once it has come (`ready`).
+function mirror<T>(initial: T, accessor: Promise<Accessor<T>>): [Accessor<T>, Promise<void>] {
+  const value = signal(initial);
+  const arrived = accessor.then((read) => {
+    effect(() => value.set(read()));
+  });
+  return [value, arrived];
+}
+
+const [linkValue, linkReady] = mirror<LinkState>(
+  { origin: null, host: null, live: "connecting", problem: null },
+  Session.link(),
+);
+const [botsValue, botsReady] = mirror<BotItem[]>([], Session.bots());
+const [botListValue, botListReady] = mirror<BotList>(
+  { loaded: false, query: "", searching: false, lines: [] },
+  Session.botList(),
+);
 
 /** The server in use and its live connection, live. */
-export const link: Accessor<LinkState> = await Session.link();
+export const link: Accessor<LinkState> = linkValue;
 
 /** The connected server's bots, in its order, live. */
-export const bots: Accessor<BotItem[]> = await Session.bots();
+export const bots: Accessor<BotItem[]> = botsValue;
+
+/** The bot list in sections, or narrowed by its search (`Session.search`), live. */
+export const botList: Accessor<BotList> = botListValue;
+
+/** Resolves once the accessors above follow Rust's state. */
+export const ready: Promise<void> = Promise.all([linkReady, botsReady, botListReady]).then(() => {});
 
 /** Where a connect form is. */
 export type ConnectStep =

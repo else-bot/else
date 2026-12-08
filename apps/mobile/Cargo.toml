@@ -12,9 +12,9 @@ publish = false
 path = "src/lib.rs"
 
 [dependencies]
+else-native = { path = "../../crates/native" }
 else-client = { path = "../../crates/client" }
 else-wire = { path = "../../crates/wire" }
-else-native = { path = "../../crates/native" }
 nsh-core = "0.8.1"
 nsh-base = "0.8.1"
 nsh-extra = { version = "0.8.1", features = ["share"] }
