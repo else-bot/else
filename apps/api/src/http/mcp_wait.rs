@@ -348,6 +348,69 @@ async fn qualify(
     }
 }
 
+pub fn cancel_schema() -> Value {
+    json!({
+        "description": "Stop waiting on a job you parked on with mcp_wait. else.bot stops its \
+            checks and no result arrives. The job itself keeps running; to stop it, call the \
+            MCP's own cancel or interrupt tool with mcp_request. A wait that already ended \
+            returns its final status unchanged.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "wait_id": { "type": "string", "format": "uuid",
+                             "description": "The id of an mcp_wait in [else.bot MCP jobs in progress]." },
+            },
+            "required": ["wait_id"],
+            "additionalProperties": false,
+        },
+        "annotations": { "readOnlyHint": false, "destructiveHint": false,
+                         "idempotentHint": true, "openWorldHint": false },
+    })
+}
+
+pub(crate) async fn cancel(state: &AppState, grant: &Grant, args: &Value) -> ToolResult {
+    let Some(id) = args["wait_id"]
+        .as_str()
+        .and_then(|s| s.parse::<Uuid>().ok())
+    else {
+        return Err(Refusal::text(
+            "wait_id is the id of an mcp_wait in [else.bot MCP jobs in progress].",
+        ));
+    };
+    let result = |wait: &mcp_waits::Final, next: &str| {
+        json!({
+            "wait_id": wait.id,
+            "status": wait.status.as_str(),
+            "mcp": wait.mcp_id,
+            "tool": wait.tool,
+            "purpose": wait.purpose,
+            "checks": wait.checks,
+            "next": next,
+        })
+    };
+    match mcp_waits::cancel_by_bot(&state.db, grant.turn_id, id).await {
+        Ok(mcp_waits::Cancel::Cancelled(wait)) => Ok(Done::json(result(
+            &wait,
+            "No result will arrive. The job may still be running in the MCP.",
+        ))
+        .logged(format!("mcp_wait {id} cancelled"))),
+        Ok(mcp_waits::Cancel::Ended(wait)) => Ok(Done::json(result(
+            &wait,
+            "This wait had already ended; nothing changed.",
+        ))),
+        Ok(mcp_waits::Cancel::NotFound) => Err(Refusal::text(
+            "NOT_FOUND: this request has no mcp_wait with that id.",
+        )),
+        Ok(mcp_waits::Cancel::NotRunning) => Err(Refusal::text(
+            "NOT_RUNNING: this request is no longer running; the wait was not cancelled.",
+        )),
+        Err(error) => {
+            tracing::warn!(%error, "cancelling an MCP wait failed");
+            Err(Refusal::text("The wait store failed. Try again."))
+        }
+    }
+}
+
 pub(crate) async fn call(state: &AppState, grant: &Grant, args: &Value) -> ToolResult {
     park(state, grant, args).await.map_err(Refusal::enveloped)
 }

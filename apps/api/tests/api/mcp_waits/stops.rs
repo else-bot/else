@@ -168,6 +168,161 @@ async fn stopping_a_continued_reply_keeps_its_waits() {
     assert!(packet.contains("Opened PR #775"), "{packet}");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn the_bot_cancels_its_own_wait_and_no_result_arrives() {
+    let h = harness(TestApp::builder()).await;
+    let app = &h.app;
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("job");
+    std::fs::write(&state, "working").unwrap();
+    let main = app.main_bot().await;
+    let (turn, token) = h.running(&main, GATE_EVERY_ATTEMPT).await;
+    let installed = tool(app, &token, "mcp_install", install(&state)).await;
+    assert_eq!(installed.status, StatusCode::OK, "{}", installed.body);
+    installed.ok();
+    let parked = tool(app, &token, "mcp_wait", wait_args()).await;
+    assert_eq!(parked.result["status"], "waiting", "{}", parked.body);
+    h.release(turn).await;
+    app.wait_turn(turn, &["waiting"]).await;
+    let wait = shown_waits(app, &main, turn).await[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let id: Uuid = wait.parse().unwrap();
+    assert_eq!(
+        else_api::db::mcp_waits::cancel_by_bot(&app.db.pool, turn, id)
+            .await
+            .unwrap(),
+        else_api::db::mcp_waits::Cancel::NotRunning,
+        "a request parked on its last wait cannot cancel it"
+    );
+    assert_eq!(row(app, id).await, ("pending".into(), 1));
+
+    follow(app, &main, turn).await;
+    let token = h.continued(turn, &token).await;
+    let packet = h.packets().await.last().unwrap().clone();
+    assert!(
+        packet.contains(&format!("<mcp_wait id=\"{wait}\"")),
+        "the jobs block names the id the cancel takes: {packet}"
+    );
+    let other = app.create_bot("Scout").await;
+    let (_, foreign) = h.running(&other, GATE).await;
+    let refused = tool(app, &foreign, "mcp_wait_cancel", json!({ "wait_id": wait })).await;
+    assert!(
+        refused.body.to_string().contains("NOT_FOUND"),
+        "{}",
+        refused.body
+    );
+    assert_eq!(row(app, id).await, ("pending".into(), 1));
+
+    let polled = calls(&state);
+    let cancelled = tool(app, &token, "mcp_wait_cancel", json!({ "wait_id": wait })).await;
+    assert_eq!(cancelled.status, StatusCode::OK, "{}", cancelled.body);
+    assert_eq!(
+        (&cancelled.result["status"], &cancelled.result["checks"]),
+        (&json!("cancelled"), &json!(1)),
+        "{}",
+        cancelled.body
+    );
+    assert_eq!(
+        calls(&state),
+        polled,
+        "the cancel leaves the remote job alone"
+    );
+    let again = tool(app, &token, "mcp_wait_cancel", json!({ "wait_id": wait })).await;
+    assert_eq!(again.result["status"], "cancelled", "{}", again.body);
+    assert_eq!(shown_waits(app, &main, turn).await, json!([]));
+
+    let mut other_job = wait_args();
+    other_job["arguments"]["taskId"] = json!("WEB-285");
+    other_job["purpose"] = json!("Ship WEB-285.");
+    let control = tool(app, &token, "mcp_wait", other_job).await;
+    assert_eq!(control.result["status"], "waiting", "{}", control.body);
+    h.release(turn).await;
+    app.wait_turn(turn, &["waiting"]).await;
+    let control: Uuid =
+        sqlx::query_scalar("SELECT id FROM mcp_waits WHERE turn_id = ?1 AND status = 'pending'")
+            .bind(turn)
+            .fetch_one(&app.db.pool)
+            .await
+            .unwrap();
+    sqlx::query("UPDATE mcp_waits SET next_check_at = '2000-01-01T00:00:00.000+00:00'")
+        .execute(&app.db.pool)
+        .await
+        .unwrap();
+    let deadline = std::time::Instant::now() + common::SETTLE;
+    while row(app, control).await.1 < 2 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the watcher checks the other wait"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        row(app, id).await,
+        ("cancelled".into(), 1),
+        "the cancelled wait is not checked"
+    );
+
+    std::fs::write(&state, "result_available").unwrap();
+    check_now(app).await;
+    h.continued(turn, &token).await;
+    let packet = h.packets().await.last().unwrap().clone();
+    assert!(packet.contains("Ship WEB-285."), "{packet}");
+    assert!(
+        !packet.contains("Review the WEB-284"),
+        "no result of the cancelled wait: {packet}"
+    );
+    h.release(turn).await;
+    app.wait_turn(turn, &["completed"]).await;
+}
+
+async fn row(app: &TestApp, id: Uuid) -> (String, i64) {
+    sqlx::query_as("SELECT status, checks FROM mcp_waits WHERE id = ?1")
+        .bind(id)
+        .fetch_one(&app.db.pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelling_an_ended_wait_returns_its_outcome_unchanged() {
+    let h = harness(TestApp::builder()).await;
+    let app = &h.app;
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("job");
+    std::fs::write(&state, "working").unwrap();
+    let main = app.main_bot().await;
+    let (turn, token) = h.running(&main, GATE_EVERY_ATTEMPT).await;
+    let installed = tool(app, &token, "mcp_install", install(&state)).await;
+    assert_eq!(installed.status, StatusCode::OK, "{}", installed.body);
+    installed.ok();
+    let parked = tool(app, &token, "mcp_wait", wait_args()).await;
+    assert_eq!(parked.result["status"], "waiting", "{}", parked.body);
+    let wait: Uuid = sqlx::query_scalar("SELECT id FROM mcp_waits WHERE turn_id = ?1")
+        .bind(turn)
+        .fetch_one(&app.db.pool)
+        .await
+        .unwrap();
+    h.release(turn).await;
+    app.wait_turn(turn, &["waiting"]).await;
+    std::fs::write(&state, "result_available").unwrap();
+    check_now(app).await;
+    let token = h.continued(turn, &token).await;
+
+    let ended = tool(app, &token, "mcp_wait_cancel", json!({ "wait_id": wait })).await;
+    assert_eq!(ended.status, StatusCode::OK, "{}", ended.body);
+    assert_eq!(
+        (&ended.result["status"], &ended.result["checks"]),
+        (&json!("finished"), &json!(2)),
+        "{}",
+        ended.body
+    );
+    assert_eq!(wait_row(app, turn).await, ("finished".into(), Some(2), 2));
+    h.release(turn).await;
+    app.wait_turn(turn, &["completed"]).await;
+}
+
 async fn turn_status(app: &TestApp, turn: Uuid) -> String {
     sqlx::query_scalar("SELECT status FROM turns WHERE id = ?1")
         .bind(turn)
