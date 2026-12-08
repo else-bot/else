@@ -7,7 +7,9 @@ pub mod api;
 pub mod avatar;
 pub mod bots;
 pub mod conversation;
+pub mod files;
 pub mod mentions;
+pub mod room;
 pub mod server;
 pub mod session;
 pub mod tsx;
@@ -17,5 +19,6 @@ pub mod tsx;
 fn native(registry: &mut nsh_core::prelude::Registry) {
     registry
         .register::<avatar::BotAvatar>()
-        .module::<tsx::Session>();
+        .module::<tsx::Session>()
+        .module::<tsx::Chats>();
 }

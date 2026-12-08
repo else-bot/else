@@ -2,7 +2,13 @@
 // a switch starts from its bot list.
 import { createNavStack, type NavStackState } from "nsh/base";
 
-export type Route = { name: "bots" } | { name: "chat"; bot: string; title: string } | { name: "add-server" };
+export type Route =
+  | { name: "bots" }
+  | { name: "chat"; bot: string; title: string }
+  | { name: "details"; bot: string }
+  | { name: "search"; bot: string }
+  | { name: "mail"; mail: string; subject: string }
+  | { name: "add-server" };
 
 let current: NavStackState<Route> | null = null;
 

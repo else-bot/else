@@ -160,7 +160,7 @@ fn bot_id(id: &str) -> Result<Uuid, String> {
 }
 
 /// How the server spells a unit enum such as an avatar's shape.
-fn wire_name(value: &impl serde::Serialize) -> String {
+pub(crate) fn wire_name(value: &impl serde::Serialize) -> String {
     match serde_json::to_value(value) {
         Ok(serde_json::Value::String(name)) => name,
         _ => String::new(),
@@ -379,5 +379,135 @@ fn connected() -> Result<(), String> {
     match session::link().get_untracked() {
         Link::Connected(_) => Ok(()),
         Link::None => Err("No server is connected.".into()),
+    }
+}
+
+/// Open chats: their transcript, composer and actions, by bot. Open one
+/// when its page shows and close it when the page goes; pages of one bot
+/// share it.
+#[module]
+pub struct Chats;
+
+fn uuid(id: &str, what: &str) -> Result<Uuid, String> {
+    Uuid::parse_str(id).map_err(|_| format!("{id} is not a {what} id."))
+}
+
+#[module]
+impl Chats {
+    /// Opens `bot`'s chat: loads its newest page, follows it live and keeps
+    /// it read while it is open.
+    pub fn open(bot: String, cx: &mut ModuleCx) -> Result<(), String> {
+        let _ = cx;
+        crate::room::open(bot_id(&bot)?)
+    }
+
+    /// Closes one page of `bot`'s chat; the last closes the chat.
+    pub fn close(bot: String, cx: &mut ModuleCx) -> Result<(), String> {
+        let _ = cx;
+        crate::room::close(bot_id(&bot)?);
+        Ok(())
+    }
+
+    /// The chat's transcript and composer, live.
+    pub fn state(bot: String, cx: &mut ModuleCx) -> Result<Memo<crate::room::ChatState>, String> {
+        let _ = cx;
+        crate::room::state(bot_id(&bot)?)
+    }
+
+    /// Sends `text` with the files picked, replying to the quoted message.
+    /// Clear the field once it resolves, unless the owner typed meanwhile.
+    pub fn send(bot: String, text: String, cx: &mut ModuleCx) -> Result<(), String> {
+        let _ = cx;
+        crate::room::send(bot_id(&bot)?, text)
+    }
+
+    /// The owner changed the message: forgets why the last send failed.
+    pub fn edited(bot: String, cx: &mut ModuleCx) -> Result<(), String> {
+        let _ = cx;
+        crate::room::edited(bot_id(&bot)?)
+    }
+
+    /// Stops the bot's turn at work.
+    pub async fn stop(bot: String) -> Result<(), String> {
+        crate::room::stop(bot_id(&bot)?).await
+    }
+
+    /// Replies to message `item` with the next message; none drops the
+    /// reply.
+    pub fn reply_to(bot: String, item: Option<String>, cx: &mut ModuleCx) -> Result<(), String> {
+        let _ = cx;
+        let item = item.map(|id| uuid(&id, "message")).transpose()?;
+        crate::room::reply_to(bot_id(&bot)?, item)
+    }
+
+    /// Reacts to the bot's message `item`: thumbs up, or down.
+    pub async fn react(bot: String, item: String, up: bool) -> Result<(), String> {
+        crate::room::react(bot_id(&bot)?, uuid(&item, "message")?, up).await
+    }
+
+    /// Runs a failed turn again; `attempt` is the attempt that failed.
+    pub fn retry(bot: String, turn: String, attempt: f64, cx: &mut ModuleCx) -> Result<(), String> {
+        let _ = cx;
+        crate::room::retry(bot_id(&bot)?, uuid(&turn, "turn")?, attempt as i64)
+    }
+
+    /// Loads the page before the oldest loaded message.
+    pub fn load_older(bot: String, cx: &mut ModuleCx) -> Result<(), String> {
+        let _ = cx;
+        crate::room::load_older(bot_id(&bot)?)
+    }
+
+    /// Picks photos (`"photos"`) or files (`"files"`) for the next message
+    /// and uploads them at once.
+    pub async fn attach(bot: String, from: String) -> Result<(), String> {
+        crate::room::attach(bot_id(&bot)?, from).await
+    }
+
+    /// Uploads a picked file that failed again.
+    pub fn retry_upload(bot: String, file: String, cx: &mut ModuleCx) -> Result<(), String> {
+        let _ = cx;
+        crate::room::retry_upload(bot_id(&bot)?, uuid(&file, "file")?)
+    }
+
+    /// Takes a picked file out of the next message.
+    pub fn remove_file(bot: String, file: String, cx: &mut ModuleCx) -> Result<(), String> {
+        let _ = cx;
+        crate::room::remove_file(bot_id(&bot)?, uuid(&file, "file")?)
+    }
+
+    /// Where a file of the chat is kept on the device, fetched first: for a
+    /// thumbnail or the share sheet.
+    pub async fn local_file(bot: String, file: String) -> Result<String, String> {
+        crate::room::local_file(bot_id(&bot)?, uuid(&file, "file")?).await
+    }
+
+    /// The bots offered for the mention typed at the caret (`start` to
+    /// `end`, UTF-16 units) of `text`, at most five.
+    pub fn mention_offers(
+        text: String,
+        start: f64,
+        end: f64,
+        cx: &mut ModuleCx,
+    ) -> Vec<crate::room::MentionOffer> {
+        let _ = cx;
+        crate::room::mention_offers(&text, start as u32, end as u32)
+    }
+
+    /// `text` with `bot`'s name in place of the mention typed at the caret,
+    /// and where the caret goes; none when the field no longer offers it.
+    pub fn pick_mention(
+        text: String,
+        start: f64,
+        end: f64,
+        bot: String,
+        cx: &mut ModuleCx,
+    ) -> Result<Option<crate::room::Picked>, String> {
+        let _ = cx;
+        Ok(crate::room::pick_mention(
+            &text,
+            start as u32,
+            end as u32,
+            bot_id(&bot)?,
+        ))
     }
 }

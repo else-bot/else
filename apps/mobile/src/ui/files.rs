@@ -11,49 +11,10 @@ use nsh_extra::share::{self, ShareRequest};
 use uuid::Uuid;
 
 use super::parts::colors;
-use super::session;
-
-/// The folder a server's files are kept in (`else_native`, which deletes
-/// it with the server).
-pub fn server_dir(origin: &str) -> PathBuf {
-    session::files_dir(origin)
-}
-
-/// Where a file's bytes are kept: its own folder, so its name stays as the
-/// owner sees it in the share sheet.
-fn cached(origin: &str, bot: Uuid, file: &Attachment) -> PathBuf {
-    let name: String = file
-        .name
-        .chars()
-        .map(|c| if c == '/' || c == '\\' { '_' } else { c })
-        .collect();
-    let name = name.trim_start_matches('.');
-    let name = if name.is_empty() { "file" } else { name };
-    server_dir(origin)
-        .join(bot.to_string())
-        .join(file.id.to_string())
-        .join(name)
-}
 
 /// The file's local path, fetching it first when it is not kept yet.
 async fn fetch(bot: Uuid, file: &Attachment) -> Result<PathBuf, String> {
-    let server = session::server();
-    let path = cached(server.profile.origin.as_str(), bot, file);
-    if path.exists() {
-        return Ok(path);
-    }
-    let client = server.client.clone();
-    let bytes = client
-        .attachment_bytes(bot, file.id)
-        .await
-        .map_err(|err| err.to_string())?;
-    let dir = path.parent().expect("a cached file has a folder");
-    std::fs::create_dir_all(dir).map_err(|err| err.to_string())?;
-    // Written beside it first, so a file cut short is never taken as kept.
-    let partial = dir.join(".partial");
-    std::fs::write(&partial, &bytes).map_err(|err| err.to_string())?;
-    std::fs::rename(&partial, &path).map_err(|err| err.to_string())?;
-    Ok(path)
+    else_native::files::fetch(bot, file).await
 }
 
 fn open(bot: Uuid, file: Attachment) {

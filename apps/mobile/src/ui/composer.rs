@@ -1,8 +1,7 @@
 //! The chat's composer: the text field, the files picked for the next
 //! message (uploaded as soon as they are picked), Send and Stop.
 
-use else_client::mention::MentionQuery;
-use else_wire::bots::Bot;
+use else_native::mentions::{byte_at, offered_bots, pick_range, query_at, utf16_len};
 use else_wire::items::{Attachment, MAX_FILE_BYTES, MAX_FILES};
 use nsh_base::{alert_dialog, input};
 use nsh_core::element::AdaptiveColor;
@@ -492,58 +491,6 @@ fn quote_bar(quote: Signal<Option<Quote>>) -> impl IntoElement {
     })
 }
 
-/// Byte offset of UTF-16 offset `units` in `text`; none past its end or
-/// inside a character (half of a surrogate pair).
-fn byte_at(text: &str, units: u32) -> Option<usize> {
-    let units = units as usize;
-    let mut seen = 0;
-    for (at, c) in text.char_indices() {
-        if seen == units {
-            return Some(at);
-        }
-        if seen > units {
-            return None;
-        }
-        seen += c.len_utf16();
-    }
-    (seen == units).then_some(text.len())
-}
-
-fn utf16_len(text: &str) -> u32 {
-    text.encode_utf16().count() as u32
-}
-
-/// The mention being typed in `text` at `selection` (UTF-16 units): none
-/// for a selection that is not a caret, or one the text does not have.
-fn query_at(text: &str, selection: (u32, u32)) -> Option<MentionQuery> {
-    let start = byte_at(text, selection.0)?;
-    let end = byte_at(text, selection.1)?;
-    MentionQuery::at(text, start..end)
-}
-
-/// The bots offered for `query`, at most five.
-fn offered_bots(query: &MentionQuery, list: &[Bot]) -> Vec<Bot> {
-    query
-        .candidates(list)
-        .into_iter()
-        .filter_map(|id| list.iter().find(|bot| bot.id == id).cloned())
-        .take(5)
-        .collect()
-}
-
-/// The UTF-16 range a pick of `bot` replaces in `text` at `selection`:
-/// the mention being typed now, if it still offers that bot. The picker
-/// can lag an edit, so a tap goes by what the field holds when it lands.
-fn pick_range(text: &str, selection: (u32, u32), bot: Uuid, list: &[Bot]) -> Option<(u32, u32)> {
-    let query = query_at(text, selection)?;
-    query.candidates(list).contains(&bot).then(|| {
-        (
-            utf16_len(&text[..query.range.start]),
-            utf16_len(&text[..query.range.end]),
-        )
-    })
-}
-
 /// The bots whose name matches what follows "@" at the caret, as the
 /// desktop's picker offers them; a tap writes the bot's name in its place.
 fn mention_picker(
@@ -624,57 +571,4 @@ fn mention_picker(
                 .children(rows),
         )
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn bots(names: &[&str]) -> Vec<Bot> {
-        names
-            .iter()
-            .enumerate()
-            .map(|(i, name)| {
-                serde_json::from_value(serde_json::json!({
-                    "id": Uuid::from_u128(i as u128 + 1), "name": name,
-                }))
-                .unwrap()
-            })
-            .collect()
-    }
-
-    #[test]
-    fn a_utf16_offset_maps_to_a_byte_only_on_a_character() {
-        let text = "Hé 😀 @Sc";
-        assert_eq!(byte_at(text, 0), Some(0));
-        assert_eq!(byte_at(text, 2), Some("Hé".len()));
-        // The emoji is two UTF-16 units and four bytes.
-        assert_eq!(byte_at(text, 4), None, "inside the emoji");
-        assert_eq!(byte_at(text, 5), Some("Hé 😀".len()));
-        assert_eq!(byte_at(text, 9), Some(text.len()));
-        assert_eq!(byte_at(text, 10), None, "past the end");
-    }
-
-    #[test]
-    fn a_pick_replaces_the_mention_typed_now_and_only_one_still_offered() {
-        let list = bots(&["Scout", "Ledger"]);
-        let scout = Uuid::from_u128(1);
-        // The field changed since the picker showed: the range follows it.
-        assert_eq!(pick_range("😀 @Sc", (6, 6), scout, &list), Some((3, 6)));
-        assert_eq!(
-            pick_range("@Scz", (4, 4), scout, &list),
-            None,
-            "no longer offered"
-        );
-        assert_eq!(
-            pick_range("@Sc", (1, 3), scout, &list),
-            None,
-            "a selection, not a caret"
-        );
-        assert_eq!(
-            pick_range("@Sc", (9, 9), scout, &list),
-            None,
-            "a caret the text lacks"
-        );
-    }
 }

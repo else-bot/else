@@ -55,7 +55,7 @@ pub struct Server {
 impl Server {
     /// `text` without the owner key, for errors a server or proxy may have
     /// quoted the request in.
-    fn redact(&self, text: String) -> String {
+    pub(crate) fn redact(&self, text: String) -> String {
         text.replace(self.profile.token.expose(), "<owner key>")
     }
 
@@ -173,6 +173,7 @@ fn use_server(profile: Profile, client: Arc<Client>) {
 
 /// Ends the server in use's live connection and the requests it holds.
 fn end_server() {
+    crate::room::close_all();
     held().get_untracked().0.dispose();
 }
 
@@ -650,6 +651,10 @@ fn folder_name(origin: &str) -> String {
 }
 
 /// The server in use, or why there is none.
+pub fn server_checked() -> Result<Rc<Server>, String> {
+    current()
+}
+
 fn current() -> Result<Rc<Server>, String> {
     match link().get_untracked() {
         Link::Connected(server) => Ok(server),

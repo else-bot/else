@@ -8,7 +8,8 @@ import { Session } from "else-native";
 import { link, ready } from "else-native/session";
 import { newStack } from "./app/nav";
 import { BotList } from "./app/pages/BotList";
-import { ChatSoon } from "./app/pages/ChatSoon";
+import { Chat } from "./app/pages/Chat";
+import { Soon } from "./app/pages/Soon";
 import { Connect } from "./app/pages/Connect";
 
 // Nothing shows until the saved server is open, so the connect form never
@@ -32,7 +33,13 @@ function Connected() {
           case "bots":
             return <BotList />;
           case "chat":
-            return <ChatSoon title={route.title} />;
+            return <Chat bot={route.bot} title={route.title} />;
+          case "details":
+            return <Soon title="Details" />;
+          case "search":
+            return <Soon title="Search" />;
+          case "mail":
+            return <Soon title={route.subject} />;
           case "add-server":
             return <Connect first={false} />;
         }
