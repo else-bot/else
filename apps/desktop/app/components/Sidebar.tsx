@@ -8,9 +8,10 @@ import { Button as BaseButton } from "nsh/base";
 import { isAvailable, Menu, type MenuItem } from "nsh/desktop";
 import { type BotItem, type BotLine, BotAvatar, Categories, Session } from "else-native";
 import { botList, link } from "else-native/session";
-import { IconButton } from "../ui/Button";
+import { IconButton, label as shortcutLabel } from "../ui/Button";
+import { openSettings } from "../settings/sheet";
 import { alertProblem, confirm } from "../ui/Dialog";
-import { Icon } from "../ui/Icon";
+import { Icon, type IconName } from "../ui/Icon";
 import { pointerOff, pointerOn } from "./warm";
 import {
   deleteBot,
@@ -61,10 +62,29 @@ export function Sidebar() {
         </List>
       </View>
       <View class="flex-row items-center gap-1 border-t border-sidebar-border px-2 py-2">
-        <View class="flex-1" />
+        <SettingsButton />
         <IconButton icon="folder-plus" label="New category" shortcut="mod+shift+g" onPress={newCategory} />
       </View>
     </View>
+  );
+}
+
+/** Settings with its key, as the GPUI sidebar's footer has it. */
+function SettingsButton() {
+  return (
+    <BaseButton
+      onPress={() => openSettings()}
+      disabled={link().session === 0}
+      accessibilityLabel="Settings"
+      testID="sidebar-settings"
+      class="h-7 min-w-0 flex-1 cursor-pointer flex-row items-center gap-1.5 rounded-(--radius) px-2 hover:bg-hover active:bg-selected disabled:opacity-45"
+    >
+      <Icon name="settings" tone="muted" />
+      <Text class="flex-1 text-[13px] text-sidebar-foreground">Settings</Text>
+      <View class="rounded-sm bg-foreground/7 px-1.5 py-px">
+        <Text class="text-[11.5px] text-muted-foreground">{shortcutLabel("mod+,")}</Text>
+      </View>
+    </BaseButton>
   );
 }
 
@@ -93,7 +113,9 @@ function Line(props: { line: BotLine }) {
             header().collapsible ? "cursor-pointer hover:bg-hover" : ""
           }`}
         >
-          <Text class="flex-1 text-xs font-semibold text-muted-foreground">{header().title}</Text>
+          <Text class="flex-1 text-xs font-semibold text-muted-foreground">
+            {props.line.key === "waiting" ? "Needs you" : header().title}
+          </Text>
           <If
             when={header().collapsible}
             else={
@@ -156,14 +178,46 @@ function BotRow(props: { bot: BotItem }) {
             <Icon name="bell-off" tone="muted" size="xs" label="Muted" />
           </If>
           <View class="flex-1" />
-          <Text class="text-xs text-faint-foreground">{bot().time}</Text>
+          <If when={bot().waited}>
+            {(waited) => <Text class="pl-2 text-xs text-faint-foreground">{waited()}</Text>}
+          </If>
         </View>
-        <Text class={`line-clamp-1 text-[12.5px] leading-[17px] ${tone()}`}>{bot().subtitle}</Text>
+        <Subtitle bot={bot()} tone={tone()} />
       </View>
       <If when={bot().unread}>
         <View accessibilityLabel="Unread" class="size-2 rounded-full bg-primary" />
       </If>
     </BaseButton>
+  );
+}
+
+/** What a waiting bot needs, by `BotItem.need`, as the GPUI sidebar marks it. */
+const NEED_ICONS: Record<string, IconName> = {
+  answer: "circle-question-mark",
+  approval: "badge-check",
+  takeover: "laptop",
+  credentials: "lock-keyhole",
+};
+
+/** The line under a bot's name, as the GPUI sidebar draws it: a waiting
+ * bot's need with its icon in the warning tone over muted words, the
+ * working dots, else its newest reply. */
+function Subtitle(props: { bot: BotItem; tone: string }) {
+  const bot = () => props.bot;
+  return (
+    <View class="min-w-0 flex-row items-center gap-1">
+      <If when={NEED_ICONS[bot().need]}>{(icon) => <Icon name={icon()} tone="warning" size="xs" />}</If>
+      <If when={bot().working}>
+        <Text class="text-[12.5px] leading-[17px] text-primary">•••</Text>
+      </If>
+      <Text
+        class={`min-w-0 flex-1 line-clamp-1 text-[12.5px] leading-[17px] ${
+          bot().need || bot().working ? "text-muted-foreground" : props.tone
+        }`}
+      >
+        {bot().needLabel || (bot().working ? "Working" : bot().subtitle)}
+      </Text>
+    </View>
   );
 }
 
