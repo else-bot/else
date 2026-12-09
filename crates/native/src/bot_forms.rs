@@ -16,7 +16,9 @@ use uuid::Uuid;
 
 use crate::api::CreateBotRequest;
 use crate::forms;
+use crate::ids::parse_id;
 use crate::session;
+use crate::tsx::wire_name;
 
 /// The request that creates the bot the owner asked for: the one whose
 /// outcome is unknown when it asks for the same bot again, which the server
@@ -300,13 +302,6 @@ pub struct ProfilePicker {
     pub speeds: Vec<ProfileOption>,
 }
 
-fn wire_name<T: serde::Serialize>(value: &T) -> String {
-    serde_json::to_value(value)
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_owned))
-        .unwrap_or_default()
-}
-
 fn parse<T: serde::de::DeserializeOwned>(name: &str) -> Result<T, String> {
     serde_json::from_value(serde_json::Value::String(name.to_owned()))
         .map_err(|_| format!("{name} is not an avatar choice."))
@@ -315,7 +310,7 @@ fn parse<T: serde::de::DeserializeOwned>(name: &str) -> Result<T, String> {
 /// Opens a New Bot form: no name, a random avatar, and the server's
 /// default model once its providers have loaded.
 pub fn open_new() -> Result<u32, String> {
-    let client = session::server_checked()?.client.clone();
+    let client = session::current()?.client.clone();
     Ok(forms::open(move || {
         let start = random_avatar();
         let providers = signal(Providers::Loading);
@@ -362,7 +357,7 @@ pub fn open_new() -> Result<u32, String> {
 
 /// Opens an Edit Bot form on `bot`'s name and avatar.
 pub fn open_edit(bot: Uuid) -> Result<u32, String> {
-    session::server_checked()?;
+    session::current()?;
     let found = session::bots().with_untracked(|b| b.list.iter().find(|it| it.id == bot).cloned());
     let found = found.ok_or_else(|| "This bot was deleted.".to_owned())?;
     Ok(forms::open(move || BotForm {
@@ -614,7 +609,7 @@ pub fn submit(form: u32) -> Result<(), String> {
     if !untracked(|| f.ready()) {
         return Ok(());
     }
-    let client = session::server_checked()?.client.clone();
+    let client = session::current()?.client.clone();
     let name = f.name.with_untracked(|n| n.trim().to_owned());
     let avatar = untracked(|| f.avatar());
     let done = f.done;
@@ -694,50 +689,42 @@ pub struct BotForms;
 #[module]
 impl BotForms {
     /// Opens a New Bot form; its id.
-    pub fn open_new(cx: &mut ModuleCx) -> Result<u32, String> {
-        let _ = cx;
+    pub fn open_new(_cx: &mut ModuleCx) -> Result<u32, String> {
         open_new()
     }
 
     /// Opens an Edit Bot form on `bot`; its id.
-    pub fn open_edit(bot: String, cx: &mut ModuleCx) -> Result<u32, String> {
-        let _ = cx;
-        open_edit(bot_id(&bot)?)
+    pub fn open_edit(bot: String, _cx: &mut ModuleCx) -> Result<u32, String> {
+        open_edit(parse_id(&bot, "bot")?)
     }
 
     /// Closes a form, as its sheet goes. A request it sent goes on.
-    pub fn close(form: u32, cx: &mut ModuleCx) {
-        let _ = cx;
+    pub fn close(form: u32, _cx: &mut ModuleCx) {
         forms::close(form);
     }
 
     /// The form's state, live.
-    pub fn state(form: u32, cx: &mut ModuleCx) -> Result<Memo<BotFormState>, String> {
-        let _ = cx;
+    pub fn state(form: u32, _cx: &mut ModuleCx) -> Result<Memo<BotFormState>, String> {
         state(form)
     }
 
     /// The owner typed in the name field.
-    pub fn set_name(form: u32, name: String, cx: &mut ModuleCx) -> Result<(), String> {
-        let _ = cx;
+    pub fn set_name(form: u32, name: String, _cx: &mut ModuleCx) -> Result<(), String> {
         set_name(form, name)
     }
 
     /// Picks the avatar's shape (an `AvatarChoice`'s id).
-    pub fn set_shape(form: u32, shape: String, cx: &mut ModuleCx) -> Result<(), String> {
-        let _ = cx;
+    pub fn set_shape(form: u32, shape: String, _cx: &mut ModuleCx) -> Result<(), String> {
         set_shape(form, &shape)
     }
 
     /// Picks the avatar's color (an `AvatarChoice`'s id).
-    pub fn set_color(form: u32, color: String, cx: &mut ModuleCx) -> Result<(), String> {
-        let _ = cx;
+    pub fn set_color(form: u32, color: String, _cx: &mut ModuleCx) -> Result<(), String> {
         set_color(form, &color)
     }
 
     /// New Bot's model picker, live.
-    pub fn profile_picker(form: u32, cx: &mut ModuleCx) -> Result<Memo<ProfilePicker>, String> {
-        let _ = cx;
+    pub fn profile_picker(form: u32, _cx: &mut ModuleCx) -> Result<Memo<ProfilePicker>, String> {
         profile_picker(form)
     }
 
@@ -747,22 +734,16 @@ impl BotForms {
         form: u32,
         list: String,
         id: String,
-        cx: &mut ModuleCx,
+        _cx: &mut ModuleCx,
     ) -> Result<(), String> {
-        let _ = cx;
         pick_profile(form, &list, &id)
     }
 
     /// Creates the bot or saves the edit; the state's `done` says when the
     /// server took it.
-    pub fn submit(form: u32, cx: &mut ModuleCx) -> Result<(), String> {
-        let _ = cx;
+    pub fn submit(form: u32, _cx: &mut ModuleCx) -> Result<(), String> {
         submit(form)
     }
-}
-
-fn bot_id(id: &str) -> Result<Uuid, String> {
-    Uuid::parse_str(id).map_err(|_| format!("{id} is not a bot id."))
 }
 
 #[cfg(test)]

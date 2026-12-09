@@ -7,7 +7,29 @@ use std::path::PathBuf;
 use else_wire::items::Attachment;
 use uuid::Uuid;
 
+use crate::room::FileItem;
 use crate::session;
+
+/// A byte count as people read file sizes: 840 B, 6.2 kB, 3.1 MB.
+pub fn size_label(bytes: u64) -> String {
+    match bytes {
+        0..1_000 => format!("{bytes} B"),
+        1_000..1_000_000 => format!("{:.1} kB", bytes as f64 / 1e3),
+        _ => format!("{:.1} MB", bytes as f64 / 1e6),
+    }
+}
+
+/// How a message's file shows in a chat.
+pub(crate) fn item(file: &Attachment) -> FileItem {
+    FileItem {
+        id: file.id.to_string(),
+        name: file.name.clone(),
+        media_type: file.media_type.clone(),
+        image: file.is_image(),
+        detail: size_label(file.size),
+        failed: false,
+    }
+}
 
 /// Where a file's bytes are kept: its own folder, so its name stays as the
 /// owner sees it in the share sheet.
@@ -27,7 +49,7 @@ pub fn cached(origin: &str, bot: Uuid, file: &Attachment) -> PathBuf {
 
 /// The file's local path, fetching it first when it is not kept yet.
 pub async fn fetch(bot: Uuid, file: &Attachment) -> Result<PathBuf, String> {
-    let server = session::server_checked()?;
+    let server = session::current()?;
     let path = cached(server.profile.origin.as_str(), bot, file);
     if path.exists() {
         return Ok(path);

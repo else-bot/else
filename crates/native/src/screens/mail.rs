@@ -59,11 +59,6 @@ pub fn date_label(date: &str) -> String {
         .unwrap_or_else(|_| date.to_owned())
 }
 
-/// A byte count as people read file sizes: 840 B, 6.2 kB, 3.1 MB.
-pub fn size_label(bytes: u64) -> String {
-    crate::room::size_label(bytes)
-}
-
 /// A header of the email: "From", "To", "Cc", "Date", or "File" for an
 /// attachment.
 #[derive(Debug, Clone, Default, PartialEq, JsObject)]
@@ -122,7 +117,7 @@ impl EmailView {
                         format!(
                             "{} · {}",
                             file.name.clone().unwrap_or_else(|| "Unnamed".to_owned()),
-                            size_label(file.size)
+                            crate::files::size_label(file.size)
                         ),
                     )
                 })
@@ -149,7 +144,7 @@ pub async fn open_attachment(
     message: MessageRef,
     file: &EmailAttachment,
 ) -> Result<(), String> {
-    let server = session::server_checked()?;
+    let server = session::current()?;
     let bytes = server
         .client
         .clone()
@@ -172,7 +167,7 @@ pub async fn open_attachment(
     let path = dir.join(name);
     std::fs::write(&path, &bytes).map_err(|err| err.to_string())?;
     // A switch of servers during the download shows nothing over the next.
-    if session::is_current_server(&server) {
+    if session::is_current(&server) {
         let _ = nsh_extra::share::show(nsh_extra::share::ShareRequest::new().file(path)).await;
     }
     Ok(())
@@ -188,7 +183,7 @@ impl Mail {
     /// now; rejects with why it could not be fetched.
     pub async fn read(id: String) -> Result<EmailView, String> {
         let (account, message) = parse_key(&id)?;
-        let server = session::server_checked()?;
+        let server = session::current()?;
         server
             .client
             .clone()

@@ -10,6 +10,7 @@ use nsh_core::prelude::*;
 use uuid::Uuid;
 
 use crate::forms;
+use crate::ids::parse_id;
 use crate::session;
 
 fn categories() -> Vec<Category> {
@@ -103,7 +104,7 @@ impl Editor {
     }
 
     fn send(&self, edit: Edit, leave: bool) -> Result<(), String> {
-        let server = session::server_checked()?;
+        let server = session::current()?;
         let client = server.client.clone();
         let (category, request, done) = (self.category, self.request, self.done);
         session::submit(
@@ -229,10 +230,6 @@ impl Picker {
     }
 }
 
-fn uuid(id: &str, what: &str) -> Result<Uuid, String> {
-    Uuid::parse_str(id).map_err(|_| format!("{id} is not a {what} id."))
-}
-
 /// Categories for TSX: the list, an editor per page and a bot's picker.
 /// Open an editor or a picker when its page shows, read its state and call
 /// its actions with its id, and close it when the page goes.
@@ -242,8 +239,7 @@ pub struct Categories;
 #[module]
 impl Categories {
     /// The categories in the owner's order, live.
-    pub fn list(cx: &mut ModuleCx) -> Memo<Vec<CategoryRow>> {
-        let _ = cx;
+    pub fn list(_cx: &mut ModuleCx) -> Memo<Vec<CategoryRow>> {
         computed(|| {
             categories()
                 .into_iter()
@@ -257,9 +253,8 @@ impl Categories {
     }
 
     /// Opens an editor on `category`, or New Category's with none; its id.
-    pub fn open_editor(category: Option<String>, cx: &mut ModuleCx) -> Result<u32, String> {
-        let _ = cx;
-        let category = category.map(|id| uuid(&id, "category")).transpose()?;
+    pub fn open_editor(category: Option<String>, _cx: &mut ModuleCx) -> Result<u32, String> {
+        let category = category.map(|id| parse_id(&id, "category")).transpose()?;
         let before = category
             .and_then(|id| categories().into_iter().find(|c| c.id == id))
             .map(|c| c.name)
@@ -274,8 +269,7 @@ impl Categories {
     }
 
     /// The editor's state, live.
-    pub fn editor(form: u32, cx: &mut ModuleCx) -> Result<Memo<CategoryEditor>, String> {
-        let _ = cx;
+    pub fn editor(form: u32, _cx: &mut ModuleCx) -> Result<Memo<CategoryEditor>, String> {
         forms::state::<Editor, _>(form, |e| {
             let idle = e.idle();
             let (at, n) = e.place();
@@ -305,8 +299,7 @@ impl Categories {
     }
 
     /// The owner typed in the editor's name field.
-    pub fn set_editor_name(form: u32, name: String, cx: &mut ModuleCx) -> Result<(), String> {
-        let _ = cx;
+    pub fn set_editor_name(form: u32, name: String, _cx: &mut ModuleCx) -> Result<(), String> {
         forms::get::<Editor>(form)?.name.set(name);
         Ok(())
     }
@@ -314,8 +307,7 @@ impl Categories {
     /// Creates the category or renames it; `done` says when the server
     /// took it. The same name again resends a create whose outcome is
     /// unknown.
-    pub fn save_category(form: u32, cx: &mut ModuleCx) -> Result<(), String> {
-        let _ = cx;
+    pub fn save_category(form: u32, _cx: &mut ModuleCx) -> Result<(), String> {
         let e = forms::get::<Editor>(form)?;
         if !untracked(|| e.changed()) {
             return Ok(());
@@ -336,8 +328,7 @@ impl Categories {
     /// Moves the category up (`-1`) or down (`1`) the order. A move whose
     /// answer was lost goes again as it was, not as a second move from the
     /// order shown now.
-    pub fn move_category(form: u32, by: f64, cx: &mut ModuleCx) -> Result<(), String> {
-        let _ = cx;
+    pub fn move_category(form: u32, by: f64, _cx: &mut ModuleCx) -> Result<(), String> {
         let e = forms::get::<Editor>(form)?;
         let Some(id) = e.category else {
             return Ok(());
@@ -357,8 +348,7 @@ impl Categories {
     }
 
     /// What Delete Category asks first.
-    pub fn delete_prompt(form: u32, cx: &mut ModuleCx) -> Result<DeletePrompt, String> {
-        let _ = cx;
+    pub fn delete_prompt(form: u32, _cx: &mut ModuleCx) -> Result<DeletePrompt, String> {
         let e = forms::get::<Editor>(form)?;
         let id = e
             .category
@@ -375,8 +365,7 @@ impl Categories {
     }
 
     /// Deletes the category; its bots move to Unassigned. Confirm first.
-    pub fn delete_category(form: u32, cx: &mut ModuleCx) -> Result<(), String> {
-        let _ = cx;
+    pub fn delete_category(form: u32, _cx: &mut ModuleCx) -> Result<(), String> {
         let e = forms::get::<Editor>(form)?;
         if e.category.is_none() {
             return Ok(());
@@ -385,9 +374,8 @@ impl Categories {
     }
 
     /// Opens `bot`'s category picker; its id.
-    pub fn open_picker(bot: String, cx: &mut ModuleCx) -> Result<u32, String> {
-        let _ = cx;
-        let bot = uuid(&bot, "bot")?;
+    pub fn open_picker(bot: String, _cx: &mut ModuleCx) -> Result<u32, String> {
+        let bot = parse_id(&bot, "bot")?;
         Ok(forms::open(move || Picker {
             bot,
             request: signal(Request::Idle),
@@ -395,8 +383,7 @@ impl Categories {
     }
 
     /// The picker's state, live.
-    pub fn picker(form: u32, cx: &mut ModuleCx) -> Result<Memo<CategoryPicker>, String> {
-        let _ = cx;
+    pub fn picker(form: u32, _cx: &mut ModuleCx) -> Result<Memo<CategoryPicker>, String> {
         forms::state::<Picker, _>(form, |p| {
             let current = p.current();
             CategoryPicker {
@@ -417,15 +404,14 @@ impl Categories {
     pub fn pick_category(
         form: u32,
         category: Option<String>,
-        cx: &mut ModuleCx,
+        _cx: &mut ModuleCx,
     ) -> Result<(), String> {
-        let _ = cx;
         let p = forms::get::<Picker>(form)?;
-        let category = category.map(|id| uuid(&id, "category")).transpose()?;
+        let category = category.map(|id| parse_id(&id, "category")).transpose()?;
         if untracked(|| p.current()) == category {
             return Ok(());
         }
-        let client = session::server_checked()?.client.clone();
+        let client = session::current()?.client.clone();
         let (bot, request) = (p.bot, p.request);
         session::submit(
             request,
@@ -441,8 +427,7 @@ impl Categories {
 
     /// Closes an editor or a picker, as its page goes. A request it sent
     /// goes on.
-    pub fn close(form: u32, cx: &mut ModuleCx) {
-        let _ = cx;
+    pub fn close(form: u32, _cx: &mut ModuleCx) {
         forms::close(form);
     }
 }

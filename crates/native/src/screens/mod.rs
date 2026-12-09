@@ -19,7 +19,6 @@ pub use page::{BotModel, Details};
 
 use else_client::request::Request;
 
-use crate::api::ClientError;
 use crate::session;
 
 /// Closes every details page and model picker, as a switch of servers
@@ -31,26 +30,4 @@ pub(crate) fn close_all() {
 /// What a request's footnote says: why it failed, without the owner key.
 pub(crate) fn problem<Op>(request: &Request<Op>) -> Option<String> {
     session::problem(request, session::RETRY_SAFE)
-}
-
-/// [`session::submit`], resolving with what `done` returned once the
-/// server accepted `op`; `None` when it did not (the request then says
-/// why), or when another request was under way.
-pub(crate) async fn submit_and_wait<Op, T, R, F>(
-    request: nsh_core::prelude::Signal<Request<Op>>,
-    op: Op,
-    send: impl FnOnce(Op) -> F + 'static,
-    done: impl FnOnce(T) -> R + 'static,
-) -> Option<R>
-where
-    Op: Clone + PartialEq + 'static,
-    T: 'static,
-    R: 'static,
-    F: std::future::Future<Output = Result<T, ClientError>> + 'static,
-{
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    session::submit(request, op, send, move |value| {
-        let _ = tx.send(done(value));
-    });
-    rx.await.ok()
 }

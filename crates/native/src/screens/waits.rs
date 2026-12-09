@@ -10,6 +10,7 @@ use else_client::request::Request;
 use nsh_core::prelude::*;
 use uuid::Uuid;
 
+use crate::ids::parse_id;
 use crate::session::{self, Chat};
 
 /// The tray's title: "<name> is waiting on <what>", while it waits.
@@ -75,10 +76,6 @@ fn stops(bot: Uuid) -> Result<(Owner, Signal<Chat>, Requests), String> {
     Ok((owner, chat, requests))
 }
 
-fn bot_id(id: &str) -> Result<Uuid, String> {
-    Uuid::parse_str(id).map_err(|_| format!("{id} is not a bot id."))
-}
-
 /// The tray of what an open chat's bot waits on.
 #[module]
 pub struct Waits;
@@ -87,9 +84,8 @@ pub struct Waits;
 impl Waits {
     /// The tray of `bot`'s open chat (`Chats.open`), live; `name` names
     /// the bot until the list has it.
-    pub fn tray(bot: String, name: String, cx: &mut ModuleCx) -> Result<Memo<WaitTray>, String> {
-        let _ = cx;
-        let bot = bot_id(&bot)?;
+    pub fn tray(bot: String, name: String, _cx: &mut ModuleCx) -> Result<Memo<WaitTray>, String> {
+        let bot = parse_id(&bot, "bot")?;
         let (owner, chat, requests) = stops(bot)?;
         Ok(owner.run(move || {
             computed(move || {
@@ -133,12 +129,11 @@ impl Waits {
 
     /// Stops wait `wait` of `bot`'s open chat; a stop whose answer was
     /// lost is sent again.
-    pub fn stop(bot: String, wait: String, cx: &mut ModuleCx) -> Result<(), String> {
-        let _ = cx;
-        let bot = bot_id(&bot)?;
+    pub fn stop(bot: String, wait: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        let bot = parse_id(&bot, "bot")?;
         let wait = Uuid::parse_str(&wait).map_err(|_| format!("{wait} is not a wait id."))?;
         let (owner, _, requests) = stops(bot)?;
-        let client = session::server_checked()?.client.clone();
+        let client = session::current()?.client.clone();
         let request = match requests.with_untracked(|r| r.get(&wait).copied()) {
             Some(request) => request,
             None => {

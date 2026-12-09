@@ -57,8 +57,7 @@ impl Swipe {
     /// wide) rests after a drag that ended at `x`: `"closed"`, `"leading"`
     /// or `"trailing"` (that side open), `"run-leading"` or
     /// `"run-trailing"` (closed, running that side's first action).
-    pub fn rest(x: f64, leading: f64, trailing: f64, cx: &mut ModuleCx) -> String {
-        let _ = cx;
+    pub fn rest(x: f64, leading: f64, trailing: f64, _cx: &mut ModuleCx) -> String {
         rest(x as f32, leading as usize, trailing as usize)
             .name()
             .to_owned()

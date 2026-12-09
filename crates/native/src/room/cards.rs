@@ -329,12 +329,24 @@ fn submit(
     bot: Uuid,
     done: impl FnOnce() + 'static,
 ) -> Result<(), String> {
-    let client = session::server_checked()?.client.clone();
+    submit_and_wait(room, key, op, bot, done).map(drop)
+}
+
+/// [`submit`], resolving once the server took the request; `None` when it
+/// did not.
+fn submit_and_wait(
+    room: &Room,
+    key: &str,
+    op: CardOp,
+    bot: Uuid,
+    done: impl FnOnce() + 'static,
+) -> Result<impl Future<Output = Option<()>>, String> {
+    let client = session::current()?.client.clone();
     let request = request(room, key);
     let key_owned = key.to_owned();
     let chat = room.chat;
-    room.owner.run(|| {
-        session::submit(
+    Ok(room.owner.run(|| {
+        session::submit_and_wait(
             request,
             op,
             move |op| async move {
@@ -381,9 +393,8 @@ fn submit(
                 }
             },
             move |()| done(),
-        );
-    });
-    Ok(())
+        )
+    }))
 }
 
 /// Answers a question with the choices picked (one, unless it takes
@@ -552,18 +563,16 @@ pub async fn reply_notice(bot: Uuid, key: String, words: String) -> Result<bool,
     if let Some(op @ CardOp::Reply(..)) =
         request(&room, &key).with_untracked(|r| r.unconfirmed_op().cloned())
     {
-        let (taken, answer) = tokio::sync::oneshot::channel();
-        submit(&room, &key, op, bot, move || {
-            let _ = taken.send(());
-        })?;
-        return Ok(answer.await.is_ok());
+        return Ok(submit_and_wait(&room, &key, op, bot, || {})?
+            .await
+            .is_some());
     }
     let words = words.trim().to_owned();
     if words.is_empty() {
         return Err("Write an answer first.".into());
     }
     let text = else_client::reply::replying_to("your earlier message", &notice.summary, &words);
-    let server = session::server_checked()?;
+    let server = session::current()?;
     // Servers that cannot settle one ask refuse the field; the quote still
     // tells the bot which ask.
     let settles = server
@@ -582,16 +591,7 @@ pub async fn reply_notice(bot: Uuid, key: String, words: String) -> Result<bool,
         answers_notice: settles.then_some(notice.id),
         reaction: None,
     };
-    let (taken, answer) = tokio::sync::oneshot::channel();
-    submit(
-        &room,
-        &key,
-        CardOp::Reply(message, request_id),
-        bot,
-        move || {
-            let _ = taken.send(());
-        },
-    )?;
+    let sent = submit_and_wait(&room, &key, CardOp::Reply(message, request_id), bot, || {})?;
     // Settled when the server took it; dropped when it did not.
-    Ok(answer.await.is_ok())
+    Ok(sent.await.is_some())
 }

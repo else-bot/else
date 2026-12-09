@@ -12,6 +12,7 @@ pub mod categories;
 pub mod conversation;
 pub mod files;
 pub mod forms;
+mod ids;
 pub mod mentions;
 pub mod room;
 pub mod screens;

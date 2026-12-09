@@ -14,6 +14,7 @@ use nsh_core::prelude::*;
 use uuid::Uuid;
 
 use crate::api::Client;
+use crate::ids::parse_id;
 use crate::session;
 
 /// The most matches listed; the footer says how many there are.
@@ -257,10 +258,6 @@ fn page(bot: Uuid) -> Result<Rc<Page>, String> {
         .ok_or_else(|| "This search is closed.".to_owned())
 }
 
-fn bot_id(id: &str) -> Result<Uuid, String> {
-    Uuid::parse_str(id).map_err(|_| format!("{id} is not a bot id."))
-}
-
 /// Searching a bot's chat. Open a search when its page shows and close it
 /// when the page goes.
 #[module]
@@ -269,9 +266,8 @@ pub struct Search;
 #[module]
 impl Search {
     /// Opens a search of `bot`'s chat, or counts one more page of it.
-    pub fn open(bot: String, cx: &mut ModuleCx) -> Result<(), String> {
-        let _ = cx;
-        let bot = bot_id(&bot)?;
+    pub fn open(bot: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        let bot = parse_id(&bot, "bot")?;
         if let Ok(page) = page(bot) {
             page.open.set(page.open.get() + 1);
             return Ok(());
@@ -290,9 +286,8 @@ impl Search {
     }
 
     /// Closes one page of `bot`'s search; the last ends it.
-    pub fn close(bot: String, cx: &mut ModuleCx) -> Result<(), String> {
-        let _ = cx;
-        let bot = bot_id(&bot)?;
+    pub fn close(bot: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        let bot = parse_id(&bot, "bot")?;
         let Ok(page) = page(bot) else { return Ok(()) };
         let left = page.open.get().saturating_sub(1);
         page.open.set(left);
@@ -304,9 +299,8 @@ impl Search {
     }
 
     /// What the search shows, live; its memo ends with the search.
-    pub fn view(bot: String, cx: &mut ModuleCx) -> Result<Memo<SearchView>, String> {
-        let _ = cx;
-        let page = page(bot_id(&bot)?)?;
+    pub fn view(bot: String, _cx: &mut ModuleCx) -> Result<Memo<SearchView>, String> {
+        let page = page(parse_id(&bot, "bot")?)?;
         let results = page.results;
         Ok(page
             .owner
@@ -315,9 +309,8 @@ impl Search {
 
     /// Searches the chat for `query`; empty clears the matches. A newer
     /// search supersedes this one.
-    pub fn find(bot: String, query: String, cx: &mut ModuleCx) -> Result<(), String> {
-        let _ = cx;
-        let bot = bot_id(&bot)?;
+    pub fn find(bot: String, query: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        let bot = parse_id(&bot, "bot")?;
         let page = page(bot)?;
         let wanted = query.trim().to_owned();
         let (results, round) = (page.results, page.round);
@@ -328,7 +321,7 @@ impl Search {
             results.set(Results::Idle);
             return Ok(());
         }
-        let server = session::server_checked()?;
+        let server = session::current()?;
         results.set(Results::Searching);
         page.owner.run(|| {
             spawn(async move {
@@ -357,14 +350,14 @@ impl Search {
     /// The match `item` at `seq` of `bot`'s chat among its neighbours;
     /// rejects with why they could not be shown.
     pub async fn context(bot: String, item: String, seq: f64) -> Result<MatchView, String> {
-        let bot = bot_id(&bot)?;
+        let bot = parse_id(&bot, "bot")?;
         let item = Uuid::parse_str(&item).map_err(|_| format!("{item} is not a message id."))?;
         let hit = SearchHit {
             item_id: item,
             seq: seq as i64,
             count: 0,
         };
-        let server = session::server_checked()?;
+        let server = session::current()?;
         let items = around(server.client.clone(), bot, hit)
             .await
             .map_err(session::redact_keys)?;

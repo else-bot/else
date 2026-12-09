@@ -21,15 +21,12 @@ use uuid::Uuid;
 use super::automation::{self, Gone};
 use super::details::{self, Lines};
 use super::model::{self, ProfileInfo, Reconciled};
+use super::problem;
 use super::routine::{self, Change};
 use super::rules;
-use super::{problem, submit_and_wait};
+use crate::ids::parse_id;
 use crate::session::{self, Chat};
 use crate::tsx::wire_name;
-
-fn uuid(id: &str, what: &str) -> Result<Uuid, String> {
-    Uuid::parse_str(id).map_err(|_| format!("{id} is not a {what} id."))
-}
 
 // ---- What TSX reads ---------------------------------------------------------
 
@@ -323,7 +320,7 @@ fn open_page(bot: Uuid) -> Result<(), String> {
             let model = resource(
                 move || on_top.get().then(|| (updates.get(), reachable.get())),
                 move |_, _| async move {
-                    let server = session::server_checked()?;
+                    let server = session::current()?;
                     model::load_profile(server.client.clone(), bot)
                         .await
                         .map_err(session::redact_keys)
@@ -339,7 +336,7 @@ fn open_page(bot: Uuid) -> Result<(), String> {
             let rules = resource(
                 move || Some((version.get(), on_top.get(), reachable.get())),
                 move |_, _| async move {
-                    let server = session::server_checked()?;
+                    let server = session::current()?;
                     server
                         .client
                         .clone()
@@ -689,7 +686,7 @@ fn send_change(
     change: Change,
 ) -> impl Future<Output = bool> + use<> {
     let request = page.request(&page.changes, id);
-    let server = session::server_checked();
+    let server = session::current();
     async move {
         let Ok(server) = server else { return false };
         let client = server.client.clone();
@@ -697,7 +694,7 @@ fn send_change(
             Change::Retry(_) => Some(id),
             _ => None,
         };
-        submit_and_wait(
+        session::submit_and_wait(
             request,
             change,
             move |change| change.send(client, bot, id),
@@ -725,31 +722,27 @@ pub struct Details;
 #[module]
 impl Details {
     /// Opens `bot`'s details (and its chat), or counts one more page.
-    pub fn open(bot: String, cx: &mut ModuleCx) -> Result<(), String> {
-        let _ = cx;
-        open_page(uuid(&bot, "bot")?)
+    pub fn open(bot: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        open_page(parse_id(&bot, "bot")?)
     }
 
     /// Counts one page of `bot`'s details fewer; the last closes them.
-    pub fn close(bot: String, cx: &mut ModuleCx) -> Result<(), String> {
-        let _ = cx;
-        close_page(uuid(&bot, "bot")?);
+    pub fn close(bot: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        close_page(parse_id(&bot, "bot")?);
         Ok(())
     }
 
     /// The details page is on top of the stack, or not: coming back to it
     /// reads the model and rules again, as another device may have changed
     /// them.
-    pub fn shown(bot: String, top: bool, cx: &mut ModuleCx) -> Result<(), String> {
-        let _ = cx;
-        page(uuid(&bot, "bot")?)?.on_top.set(top);
+    pub fn shown(bot: String, top: bool, _cx: &mut ModuleCx) -> Result<(), String> {
+        page(parse_id(&bot, "bot")?)?.on_top.set(top);
         Ok(())
     }
 
     /// The details, live.
-    pub fn state(bot: String, cx: &mut ModuleCx) -> Result<Memo<DetailsState>, String> {
-        let _ = cx;
-        let bot = uuid(&bot, "bot")?;
+    pub fn state(bot: String, _cx: &mut ModuleCx) -> Result<Memo<DetailsState>, String> {
+        let bot = parse_id(&bot, "bot")?;
         let page = page(bot)?;
         // Weak: the memo is kept in the page it reads.
         let held = Rc::downgrade(&page);
@@ -763,11 +756,10 @@ impl Details {
     }
 
     /// Mutes or unmutes the bot; the switch shows what the server saved.
-    pub fn set_muted(bot: String, muted: bool, cx: &mut ModuleCx) -> Result<(), String> {
-        let _ = cx;
-        let bot = uuid(&bot, "bot")?;
+    pub fn set_muted(bot: String, muted: bool, _cx: &mut ModuleCx) -> Result<(), String> {
+        let bot = parse_id(&bot, "bot")?;
         let request = page(bot)?.mute;
-        let client = session::server_checked()?.client.clone();
+        let client = session::current()?.client.clone();
         session::submit(
             request,
             muted,
@@ -784,10 +776,10 @@ impl Details {
     /// leaves the list; its history, memory and files are kept. Whether it
     /// was deleted: then close its screens. Else the state says why.
     pub async fn delete_bot(bot: String) -> Result<bool, String> {
-        let bot = uuid(&bot, "bot")?;
+        let bot = parse_id(&bot, "bot")?;
         let request = page(bot)?.delete;
-        let client = session::server_checked()?.client.clone();
-        Ok(submit_and_wait(
+        let client = session::current()?.client.clone();
+        Ok(session::submit_and_wait(
             request,
             (),
             move |()| client.delete_bot(bot),
@@ -801,9 +793,8 @@ impl Details {
 
     /// The Rules screen, from the details' read: a rule the bot changes
     /// updates it too.
-    pub fn rules(bot: String, cx: &mut ModuleCx) -> Result<Memo<RulesState>, String> {
-        let _ = cx;
-        let bot = uuid(&bot, "bot")?;
+    pub fn rules(bot: String, _cx: &mut ModuleCx) -> Result<Memo<RulesState>, String> {
+        let bot = parse_id(&bot, "bot")?;
         let page = page(bot)?;
         let rules = page.rules;
         Ok(page.memo("rules".into(), move || {
@@ -815,10 +806,9 @@ impl Details {
     pub fn version(
         bot: String,
         version: f64,
-        cx: &mut ModuleCx,
+        _cx: &mut ModuleCx,
     ) -> Result<Memo<VersionState>, String> {
-        let _ = cx;
-        let bot = uuid(&bot, "bot")?;
+        let bot = parse_id(&bot, "bot")?;
         let number = version as i64;
         let page = page(bot)?;
         let rules = page.rules;
@@ -843,10 +833,9 @@ impl Details {
         version: f64,
         target: f64,
         expected: f64,
-        cx: &mut ModuleCx,
+        _cx: &mut ModuleCx,
     ) -> Result<(), String> {
-        let _ = cx;
-        let bot = uuid(&bot, "bot")?;
+        let bot = parse_id(&bot, "bot")?;
         let page = page(bot)?;
         let request = page.request(&page.restores, version as i64);
         let rules = page.rules;
@@ -857,7 +846,7 @@ impl Details {
                 rules.refetch();
             }
         };
-        let client = session::server_checked()?.client.clone();
+        let client = session::current()?.client.clone();
         session::submit(
             request,
             (target as i64, expected as i64),
@@ -881,11 +870,10 @@ impl Details {
     pub fn routine(
         bot: String,
         routine: String,
-        cx: &mut ModuleCx,
+        _cx: &mut ModuleCx,
     ) -> Result<Memo<RoutineState>, String> {
-        let _ = cx;
-        let bot = uuid(&bot, "bot")?;
-        let id = uuid(&routine, "routine")?;
+        let bot = parse_id(&bot, "bot")?;
+        let id = parse_id(&routine, "routine")?;
         let page = page(bot)?;
         let request = page.request(&page.changes, id);
         let held = Rc::downgrade(&page);
@@ -913,11 +901,10 @@ impl Details {
         routine: String,
         setting: String,
         on: bool,
-        cx: &mut ModuleCx,
+        _cx: &mut ModuleCx,
     ) -> Result<(), String> {
-        let _ = cx;
-        let bot = uuid(&bot, "bot")?;
-        let id = uuid(&routine, "routine")?;
+        let bot = parse_id(&bot, "bot")?;
+        let id = parse_id(&routine, "routine")?;
         let change = match setting.as_str() {
             "enable" => Change::Enable(on),
             "quiet" => Change::Quiet(on),
@@ -931,10 +918,9 @@ impl Details {
 
     /// Runs the routine again now, under the same request ID until the
     /// server answered, so a resend never queues a second run.
-    pub fn retry_routine(bot: String, routine: String, cx: &mut ModuleCx) -> Result<(), String> {
-        let _ = cx;
-        let bot = uuid(&bot, "bot")?;
-        let id = uuid(&routine, "routine")?;
+    pub fn retry_routine(bot: String, routine: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        let bot = parse_id(&bot, "bot")?;
+        let id = parse_id(&routine, "routine")?;
         let page = page(bot)?;
         let send = send_change(bot, id, &page, Change::Retry(routine::retry_id(id)));
         session::spawn_held(send);
@@ -948,11 +934,10 @@ impl Details {
         bot: String,
         routine: String,
         revision: f64,
-        cx: &mut ModuleCx,
+        _cx: &mut ModuleCx,
     ) -> Result<(), String> {
-        let _ = cx;
-        let bot = uuid(&bot, "bot")?;
-        let id = uuid(&routine, "routine")?;
+        let bot = parse_id(&bot, "bot")?;
+        let id = parse_id(&routine, "routine")?;
         let page = page(bot)?;
         find_routine(&page, id).ok_or_else(|| routine::GONE.to_owned())?;
         let seen = revision as i64;
@@ -964,17 +949,17 @@ impl Details {
     /// Deletes the routine, once the owner confirmed; whether it was
     /// deleted: then close its page.
     pub async fn delete_routine(bot: String, routine: String) -> Result<bool, String> {
-        let bot = uuid(&bot, "bot")?;
-        let id = uuid(&routine, "routine")?;
+        let bot = parse_id(&bot, "bot")?;
+        let id = parse_id(&routine, "routine")?;
         let page = page(bot)?;
         Ok(send_change(bot, id, &page, Change::Delete).await)
     }
 
     /// Stops a watcher; rejects with why it failed.
     pub async fn stop_watcher(bot: String, watcher: String) -> Result<(), String> {
-        let bot = uuid(&bot, "bot")?;
-        let id = uuid(&watcher, "watcher")?;
-        let client = session::server_checked()?.client.clone();
+        let bot = parse_id(&bot, "bot")?;
+        let id = parse_id(&watcher, "watcher")?;
+        let client = session::current()?.client.clone();
         automation::run(bot, Gone::Done, client.stop_watcher(bot, id)).await
     }
 
@@ -988,9 +973,9 @@ impl Details {
         id: String,
         on: bool,
     ) -> Result<(), String> {
-        let bot = uuid(&bot, "bot")?;
-        let id = uuid(&id, "trigger")?;
-        let client = session::server_checked()?.client.clone();
+        let bot = parse_id(&bot, "bot")?;
+        let id = parse_id(&id, "trigger")?;
+        let client = session::current()?.client.clone();
         match kind.as_str() {
             "mail" if on => {
                 automation::run(bot, Gone::Failure, client.resume_email_trigger(id, bot)).await
@@ -1017,9 +1002,9 @@ impl Details {
     /// Deletes a trigger or webhook, once the owner confirmed; rejects with
     /// why it failed.
     pub async fn delete_trigger(bot: String, kind: String, id: String) -> Result<(), String> {
-        let bot = uuid(&bot, "bot")?;
-        let id = uuid(&id, "trigger")?;
-        let client = session::server_checked()?.client.clone();
+        let bot = parse_id(&bot, "bot")?;
+        let id = parse_id(&id, "trigger")?;
+        let client = session::current()?.client.clone();
         match kind.as_str() {
             "mail" => automation::run(bot, Gone::Done, client.delete_email_trigger(id, bot)).await,
             "social" => {
@@ -1185,13 +1170,13 @@ fn open_picker(bot: Uuid) -> Result<(), String> {
         picker.open.set(picker.open.get() + 1);
         return Ok(());
     }
-    session::server_checked()?;
+    session::current()?;
     let (owner, picker) = Owner::detached().run(|| {
         nsh_core::element::create_root(move || {
             let load = resource(
                 || Some(()),
                 move |(), _| async move {
-                    let server = session::server_checked()?;
+                    let server = session::current()?;
                     model::load_profile(server.client.clone(), bot)
                         .await
                         .map_err(session::redact_keys)
@@ -1254,15 +1239,13 @@ pub struct BotModel;
 #[module]
 impl BotModel {
     /// Opens `bot`'s model picker and reads its profile.
-    pub fn open(bot: String, cx: &mut ModuleCx) -> Result<(), String> {
-        let _ = cx;
-        open_picker(uuid(&bot, "bot")?)
+    pub fn open(bot: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        open_picker(parse_id(&bot, "bot")?)
     }
 
     /// Closes one page of the picker; the last forgets the choice.
-    pub fn close(bot: String, cx: &mut ModuleCx) -> Result<(), String> {
-        let _ = cx;
-        let bot = uuid(&bot, "bot")?;
+    pub fn close(bot: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        let bot = parse_id(&bot, "bot")?;
         if let Ok(picker) = picker(bot) {
             let left = picker.open.get().saturating_sub(1);
             picker.open.set(left);
@@ -1275,17 +1258,15 @@ impl BotModel {
     }
 
     /// The picker, live.
-    pub fn state(bot: String, cx: &mut ModuleCx) -> Result<Memo<ModelState>, String> {
-        let _ = cx;
-        Ok(picker(uuid(&bot, "bot")?)?.state)
+    pub fn state(bot: String, _cx: &mut ModuleCx) -> Result<Memo<ModelState>, String> {
+        Ok(picker(parse_id(&bot, "bot")?)?.state)
     }
 
     /// Picks an option of a list (`"provider"`, `"model"`, `"effort"` or
     /// `"speed"`); each keeps the rest of the profile when the provider
     /// still offers it.
-    pub fn pick(bot: String, list: String, id: String, cx: &mut ModuleCx) -> Result<(), String> {
-        let _ = cx;
-        let picker = picker(uuid(&bot, "bot")?)?;
+    pub fn pick(bot: String, list: String, id: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        let picker = picker(parse_id(&bot, "bot")?)?;
         let Some(info) = untracked(|| picker.load.get()) else {
             return Ok(());
         };
@@ -1336,7 +1317,7 @@ impl BotModel {
     /// the server first, so it neither repeats nor overwrites a change made
     /// on another device. Whether it saved: then close the page.
     pub async fn save(bot: String) -> Result<bool, String> {
-        let bot = uuid(&bot, "bot")?;
+        let bot = parse_id(&bot, "bot")?;
         let picker = picker(bot)?;
         let Some(picked) = picker.choice.get_untracked() else {
             return Ok(false);
@@ -1351,9 +1332,9 @@ impl BotModel {
         let owner = picker.owner;
         let retry = save.with_untracked(|r| r.unconfirmed_op() == Some(&picked));
         let loaded = untracked(|| load.get()).and_then(|info| info.saved);
-        let client = session::server_checked()?.client.clone();
+        let client = session::current()?.client.clone();
         let retried = picked.clone();
-        let saved = submit_and_wait(
+        let saved = session::submit_and_wait(
             save,
             picked,
             move |picked| model::save(client, bot, picked, retry, loaded),

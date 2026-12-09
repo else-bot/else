@@ -7,7 +7,7 @@ use std::fmt;
 use else_wire::skills::{SkillFile, SkillScope};
 use uuid::Uuid;
 
-use crate::room::size_label;
+use crate::files::size_label;
 use crate::session;
 
 /// Keys typed for the skill. They never print, even in a debug log.

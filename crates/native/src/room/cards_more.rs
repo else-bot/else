@@ -229,7 +229,7 @@ fn social_state(room: &Room, key: &str, setup: &SocialSetup) -> SocialState {
 
 /// Loads the connections the card can use instead, under the room.
 fn load_existing(state: SocialState, provider: else_wire::socials::Provider) {
-    let Ok(server) = session::server_checked() else {
+    let Ok(server) = session::current() else {
         return;
     };
     let client = server.client.clone();
@@ -242,7 +242,7 @@ fn load_existing(state: SocialState, provider: else_wire::socials::Provider) {
 
 /// Follows a WhatsApp pairing under the room while its card is asked.
 fn follow(state: SocialState, setup: Uuid, chat: Signal<Chat>, key: String) {
-    let Ok(server) = session::server_checked() else {
+    let Ok(server) = session::current() else {
         return;
     };
     let client = server.client.clone();
@@ -342,7 +342,7 @@ fn connection_state(
         return Some(state.clone());
     }
     let consent = Consent::of(question)?;
-    let client = session::server_checked().ok()?.client.clone();
+    let client = session::current().ok()?.client.clone();
     let made = ConnectionState {
         phase: room.owner.run(|| signal(Phase::Checking)),
         flow: connection::flow(client, bot, question.id, consent),
@@ -417,7 +417,7 @@ fn answer_skill(room: &Room, key: &str, bot: Uuid, answer: Answer) -> Result<(),
         Ask::Skill(install) => Some(install.id),
         _ => None,
     })?;
-    let client = session::server_checked()?.client.clone();
+    let client = session::current()?.client.clone();
     let request = skill_state(room, key).request;
     room.owner.run(|| {
         session::submit(
@@ -511,7 +511,7 @@ pub async fn skill_files(bot: Uuid, key: String) -> Result<SkillFiles, String> {
         _ => None,
     })?;
     drop(room);
-    let client = session::server_checked()?.client.clone();
+    let client = session::current()?.client.clone();
     let mut contents = client
         .skill_install(bot, install.id)
         .await
@@ -539,7 +539,7 @@ fn setup_of(room: &Room, key: &str) -> Result<SocialSetup, String> {
 }
 
 fn step(room: &Room, key: &str, setup: &SocialSetup, step: Step) -> Result<(), String> {
-    let client = session::server_checked()?.client.clone();
+    let client = session::current()?.client.clone();
     let request = social_state(room, key, setup).request;
     let id = setup.id;
     room.owner.run(|| {
@@ -572,7 +572,7 @@ pub fn connect_social(bot: Uuid, key: &str, token: String) -> Result<(), String>
     if token.is_empty() {
         return Err("Paste the bot token first.".into());
     }
-    let client = session::server_checked()?.client.clone();
+    let client = session::current()?.client.clone();
     let state = social_state(&room, key, &setup);
     let (id, provider) = (setup.id, setup.provider);
     let key = key.to_owned();

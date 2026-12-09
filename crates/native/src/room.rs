@@ -19,6 +19,7 @@ use uuid::Uuid;
 
 use crate::api::{ClientError, Message};
 use crate::conversation::{self, Outcome, Row};
+use crate::files;
 use crate::session::{self, Chat};
 
 mod cards;
@@ -153,7 +154,7 @@ pub fn open(bot: Uuid) -> Result<(), String> {
         room.open.set(room.open.get() + 1);
         return Ok(());
     }
-    session::server_checked()?;
+    session::current()?;
     // No parent: the page that asked may go before the room does.
     let (owner, room) = Owner::detached().run(|| {
         nsh_core::element::create_root(move || {
@@ -220,7 +221,7 @@ fn keep_read(bot: Uuid, chat: Signal<Chat>) {
         let Some(position) = unread_through.get().filter(|_| loaded.get()) else {
             return;
         };
-        let Ok(server) = session::server_checked() else {
+        let Ok(server) = session::current() else {
             return;
         };
         let client = server.client.clone();
@@ -387,26 +388,6 @@ pub struct ChatState {
     pub composer: ComposerItem,
 }
 
-/// A byte count as people read file sizes: 840 B, 6.2 kB, 3.1 MB.
-pub fn size_label(bytes: u64) -> String {
-    match bytes {
-        0..1_000 => format!("{bytes} B"),
-        1_000..1_000_000 => format!("{:.1} kB", bytes as f64 / 1e3),
-        _ => format!("{:.1} MB", bytes as f64 / 1e6),
-    }
-}
-
-fn file_item(file: &Attachment) -> FileItem {
-    FileItem {
-        id: file.id.to_string(),
-        name: file.name.clone(),
-        media_type: file.media_type.clone(),
-        image: file.is_image(),
-        detail: size_label(file.size),
-        failed: false,
-    }
-}
-
 /// Characters of an exchange's answer shown before it folds.
 const FOLDED: usize = 600;
 
@@ -507,7 +488,7 @@ fn line(row: &Row, registry: &else_client::mention::Registry, room: &Room) -> Ch
                 .into_iter()
                 .map(|(text, mention)| TextPiece { text, mention })
                 .collect();
-            out.files = files.iter().map(file_item).collect();
+            out.files = files.iter().map(files::item).collect();
             out.outcome = outcome.as_ref().map(|outcome| outcome_item(outcome, room));
         }
         Row::Bot {
@@ -639,11 +620,11 @@ fn composer_item(room: &Room) -> ComposerItem {
             .map(|item| FileItem {
                 detail: match &item.upload {
                     Upload::Uploading => "Uploading…".to_owned(),
-                    Upload::Done => size_label(item.file.size),
+                    Upload::Done => files::size_label(item.file.size),
                     Upload::Failed { message, .. } => message.clone(),
                 },
                 failed: matches!(item.upload, Upload::Failed { .. }),
-                ..file_item(&item.file)
+                ..files::item(&item.file)
             })
             .collect(),
         uploaded: pending.iter().all(|item| item.upload == Upload::Done),
@@ -697,19 +678,17 @@ pub async fn send(bot: Uuid, typed: String) -> Result<bool, String> {
             message: message.clone(),
         },
     });
-    let client = session::server_checked()?.client.clone();
-    let (taken, answer) = tokio::sync::oneshot::channel();
+    let client = session::current()?.client.clone();
     let outbox = room.outbox;
     let pending = room.pending;
     let quote = room.quote;
     let chat = room.chat;
-    room.owner.run(|| {
-        session::submit(
+    let sent = room.owner.run(|| {
+        session::submit_and_wait(
             outbox,
             op,
             move |op| client.send(bot, op.message.request(op.request_id)),
             move |sent| {
-                let _ = taken.send(());
                 batch(|| {
                     if !outbox.try_set(Request::Idle) {
                         return;
@@ -734,10 +713,10 @@ pub async fn send(bot: Uuid, typed: String) -> Result<bool, String> {
                     });
                 });
             },
-        );
+        )
     });
     // Settled when the server took it; dropped when it did not.
-    Ok(answer.await.is_ok())
+    Ok(sent.await.is_some())
 }
 
 /// Forgets why the last send failed, once the owner edits the message.
@@ -758,7 +737,7 @@ pub async fn stop(bot: Uuid) -> Result<(), String> {
     else {
         return Ok(());
     };
-    let server = session::server_checked()?;
+    let server = session::current()?;
     server
         .client
         .clone()
@@ -827,7 +806,7 @@ pub async fn react(bot: Uuid, item: Uuid, up: bool) -> Result<(), String> {
             kind,
         }),
     };
-    let server = session::server_checked()?;
+    let server = session::current()?;
     match server
         .client
         .clone()
@@ -863,7 +842,7 @@ pub async fn react(bot: Uuid, item: Uuid, up: bool) -> Result<(), String> {
 /// that fails again can be retried again.
 pub fn retry(bot: Uuid, turn: Uuid, attempt: i64) -> Result<(), String> {
     let room = room(bot)?;
-    let client = session::server_checked()?.client.clone();
+    let client = session::current()?.client.clone();
     let existing = room.retries.borrow().get(&(turn, attempt)).copied();
     let request = match existing {
         Some(request) => request,
@@ -966,7 +945,7 @@ fn upload(room: &Room, file: Attachment, data: Arc<Vec<u8>>) {
     if !marked {
         return;
     }
-    let Ok(server) = session::server_checked() else {
+    let Ok(server) = session::current() else {
         return;
     };
     let client = server.client.clone();

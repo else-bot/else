@@ -274,6 +274,29 @@ pub fn submit<Op, T, F>(
     });
 }
 
+/// [`submit`], resolving with what `done` returned once the server accepted
+/// `op`; `None` when it did not (the request then says why), or when another
+/// request was under way. `op` is submitted at once, before the result is
+/// awaited.
+pub(crate) fn submit_and_wait<Op, T, R, F>(
+    request: Signal<Request<Op>>,
+    op: Op,
+    send: impl FnOnce(Op) -> F + 'static,
+    done: impl FnOnce(T) -> R + 'static,
+) -> impl std::future::Future<Output = Option<R>>
+where
+    Op: Clone + PartialEq + 'static,
+    T: 'static,
+    R: 'static,
+    F: std::future::Future<Output = Result<T, ClientError>> + 'static,
+{
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    submit(request, op, send, move |value| {
+        let _ = tx.send(done(value));
+    });
+    async move { rx.await.ok() }
+}
+
 /// Changes a signal in place unless its owner is gone; for a request that
 /// may outlive the view whose signal it writes.
 pub fn try_update<T: Clone + 'static>(signal: Signal<T>, f: impl FnOnce(&mut T)) -> bool {
@@ -398,12 +421,7 @@ fn start(server: Rc<Server>) {
 }
 
 /// Whether `server` is still the one in use.
-pub fn is_current_server(server: &Rc<Server>) -> bool {
-    is_current(server)
-}
-
-/// Whether `server` is still the one in use.
-fn is_current(server: &Rc<Server>) -> bool {
+pub(crate) fn is_current(server: &Rc<Server>) -> bool {
     matches!(link().get_untracked(), Link::Connected(current) if Rc::ptr_eq(&current, server))
 }
 
@@ -696,11 +714,7 @@ fn folder_name(origin: &str) -> String {
 }
 
 /// The server in use, or why there is none.
-pub fn server_checked() -> Result<Rc<Server>, String> {
-    current()
-}
-
-fn current() -> Result<Rc<Server>, String> {
+pub(crate) fn current() -> Result<Rc<Server>, String> {
     match link().get_untracked() {
         Link::Connected(server) => Ok(server),
         Link::None => Err("No server is connected.".into()),

@@ -10,6 +10,7 @@ use nsh_core::prelude::*;
 use uuid::Uuid;
 
 use crate::bots::{BotRow, Line, Status};
+use crate::ids::parse_id;
 use crate::server::{Origin, Profile};
 use crate::session::{self, Link, LiveState};
 
@@ -155,10 +156,6 @@ fn section_key(category: Option<Uuid>) -> String {
     category.map(|id| id.to_string()).unwrap_or_default()
 }
 
-fn bot_id(id: &str) -> Result<Uuid, String> {
-    Uuid::parse_str(id).map_err(|_| format!("{id} is not a bot id."))
-}
-
 /// The last bot deleted while the app had it open, from this device or
 /// another: screens of that bot close.
 #[derive(Debug, Clone, Default, PartialEq, JsObject)]
@@ -190,8 +187,7 @@ pub struct Session;
 #[module]
 impl Session {
     /// The servers saved on this device, in the order they were added.
-    pub fn servers(cx: &mut ModuleCx) -> Vec<ServerItem> {
-        let _ = cx;
+    pub fn servers(_cx: &mut ModuleCx) -> Vec<ServerItem> {
         let saved = Profile::list();
         saved
             .origins
@@ -207,8 +203,7 @@ impl Session {
     }
 
     /// Opens the saved server in use at launch; whether one was saved.
-    pub fn resume(cx: &mut ModuleCx) -> Result<bool, String> {
-        let _ = cx;
+    pub fn resume(_cx: &mut ModuleCx) -> Result<bool, String> {
         match Profile::load() {
             Some(profile) => session::resume(profile).map(|()| true),
             None => Ok(false),
@@ -223,16 +218,14 @@ impl Session {
 
     /// Saves a server `checkServer` accepted and switches to it; its live
     /// connection starts, and the previous server's ends.
-    pub fn use_server(address: String, key: String, cx: &mut ModuleCx) -> Result<(), String> {
-        let _ = cx;
+    pub fn use_server(address: String, key: String, _cx: &mut ModuleCx) -> Result<(), String> {
         session::connect(Profile::parse(&address, &key)?)?;
         list_view().set(ListView::default());
         Ok(())
     }
 
     /// Switches to another saved server.
-    pub fn switch_to(origin: String, cx: &mut ModuleCx) -> Result<(), String> {
-        let _ = cx;
+    pub fn switch_to(origin: String, _cx: &mut ModuleCx) -> Result<(), String> {
         session::switch(&origin)?;
         list_view().set(ListView::default());
         Ok(())
@@ -240,9 +233,8 @@ impl Session {
 
     /// Removes the server in use, its downloaded files and its key, then
     /// opens the next saved server, if any; the removed server's origin.
-    pub fn disconnect(cx: &mut ModuleCx) -> Result<String, String> {
-        let _ = cx;
-        connected()?;
+    pub fn disconnect(_cx: &mut ModuleCx) -> Result<String, String> {
+        session::current()?;
         let origin = session::disconnect();
         list_view().set(ListView::default());
         Ok(origin)
@@ -254,8 +246,7 @@ impl Session {
     }
 
     /// The server in use and its live connection, live.
-    pub fn link(cx: &mut ModuleCx) -> Memo<LinkState> {
-        let _ = cx;
+    pub fn link(_cx: &mut ModuleCx) -> Memo<LinkState> {
         computed(|| {
             let (origin, host, id) = match session::link().get() {
                 Link::Connected(server) => (
@@ -283,8 +274,7 @@ impl Session {
 
     /// The bots in the server's order, live; a bot being deleted is left
     /// out.
-    pub fn bots(cx: &mut ModuleCx) -> Memo<Vec<BotItem>> {
-        let _ = cx;
+    pub fn bots(_cx: &mut ModuleCx) -> Memo<Vec<BotItem>> {
         computed(|| {
             session::bots().with(|bots| {
                 bots.list
@@ -298,8 +288,7 @@ impl Session {
 
     /// The bots deleted while the app had them open, live: close their
     /// screens on each change.
-    pub fn deletions(cx: &mut ModuleCx) -> Memo<Deletion> {
-        let _ = cx;
+    pub fn deletions(_cx: &mut ModuleCx) -> Memo<Deletion> {
         session::on_bot_deleted(|bot| {
             deletions().update(|d| {
                 d.bot = Some(bot.to_string());
@@ -310,8 +299,7 @@ impl Session {
     }
 
     /// The bot list laid out in sections, or narrowed by the search, live.
-    pub fn bot_list(cx: &mut ModuleCx) -> Memo<BotList> {
-        let _ = cx;
+    pub fn bot_list(_cx: &mut ModuleCx) -> Memo<BotList> {
         computed(|| {
             let view = list_view().get();
             let searching = !view.query.trim().is_empty();
@@ -364,15 +352,13 @@ impl Session {
 
     /// Narrows the bot list to the bots whose name holds `query`; empty
     /// shows them all again.
-    pub fn search(query: String, cx: &mut ModuleCx) {
-        let _ = cx;
+    pub fn search(query: String, _cx: &mut ModuleCx) {
         list_view().update(|view| view.query = query);
     }
 
     /// Folds a category's section away, or opens it again; `section` is
     /// its header's `section`.
-    pub fn toggle_section(section: String, cx: &mut ModuleCx) -> Result<(), String> {
-        let _ = cx;
+    pub fn toggle_section(section: String, _cx: &mut ModuleCx) -> Result<(), String> {
         let category = match section.as_str() {
             "" => None,
             id => Some(Uuid::parse_str(id).map_err(|_| format!("{id} is not a category."))?),
@@ -387,25 +373,18 @@ impl Session {
 
     /// Marks a bot read (through its newest reply), or unread.
     pub async fn set_read(bot: String, read: bool) -> Result<(), String> {
-        session::set_read(bot_id(&bot)?, read).await
+        session::set_read(parse_id(&bot, "bot")?, read).await
     }
 
     /// Mutes or unmutes a bot.
     pub async fn set_muted(bot: String, muted: bool) -> Result<(), String> {
-        session::set_muted(bot_id(&bot)?, muted).await
+        session::set_muted(parse_id(&bot, "bot")?, muted).await
     }
 
     /// Deletes a bot on the server. Its work stops and it leaves the list;
     /// its history, memory and files are kept.
     pub async fn delete_bot(bot: String) -> Result<(), String> {
-        session::delete_bot(bot_id(&bot)?).await
-    }
-}
-
-fn connected() -> Result<(), String> {
-    match session::link().get_untracked() {
-        Link::Connected(_) => Ok(()),
-        Link::None => Err("No server is connected.".into()),
+        session::delete_bot(parse_id(&bot, "bot")?).await
     }
 }
 
@@ -433,108 +412,104 @@ impl std::fmt::Debug for SecretValue {
 #[module]
 pub struct Chats;
 
-fn uuid(id: &str, what: &str) -> Result<Uuid, String> {
-    Uuid::parse_str(id).map_err(|_| format!("{id} is not a {what} id."))
-}
-
 #[module]
 impl Chats {
     /// Opens `bot`'s chat: loads its newest page, follows it live and keeps
     /// it read while it is open.
-    pub fn open(bot: String, cx: &mut ModuleCx) -> Result<(), String> {
-        let _ = cx;
-        crate::room::open(bot_id(&bot)?)
+    pub fn open(bot: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        crate::room::open(parse_id(&bot, "bot")?)
     }
 
     /// Closes one page of `bot`'s chat; the last closes the chat.
-    pub fn close(bot: String, cx: &mut ModuleCx) -> Result<(), String> {
-        let _ = cx;
-        crate::room::close(bot_id(&bot)?);
+    pub fn close(bot: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        crate::room::close(parse_id(&bot, "bot")?);
         Ok(())
     }
 
     /// The chat's transcript and composer, live.
-    pub fn state(bot: String, cx: &mut ModuleCx) -> Result<Memo<crate::room::ChatState>, String> {
-        let _ = cx;
-        crate::room::state(bot_id(&bot)?)
+    pub fn state(bot: String, _cx: &mut ModuleCx) -> Result<Memo<crate::room::ChatState>, String> {
+        crate::room::state(parse_id(&bot, "bot")?)
     }
 
     /// Sends `text` with the files picked, replying to the quoted message;
     /// whether the server took it. Clear the field only then, unless the
     /// owner typed meanwhile: a refused or lost message keeps its words.
     pub async fn send(bot: String, text: String) -> Result<bool, String> {
-        crate::room::send(bot_id(&bot)?, text).await
+        crate::room::send(parse_id(&bot, "bot")?, text).await
     }
 
     /// The owner changed the message: forgets why the last send failed.
-    pub fn edited(bot: String, cx: &mut ModuleCx) -> Result<(), String> {
-        let _ = cx;
-        crate::room::edited(bot_id(&bot)?)
+    pub fn edited(bot: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        crate::room::edited(parse_id(&bot, "bot")?)
     }
 
     /// Stops the bot's turn at work.
     pub async fn stop(bot: String) -> Result<(), String> {
-        crate::room::stop(bot_id(&bot)?).await
+        crate::room::stop(parse_id(&bot, "bot")?).await
     }
 
     /// Replies to message `item` with the next message; none drops the
     /// reply.
-    pub fn reply_to(bot: String, item: Option<String>, cx: &mut ModuleCx) -> Result<(), String> {
-        let _ = cx;
-        let item = item.map(|id| uuid(&id, "message")).transpose()?;
-        crate::room::reply_to(bot_id(&bot)?, item)
+    pub fn reply_to(bot: String, item: Option<String>, _cx: &mut ModuleCx) -> Result<(), String> {
+        let item = item.map(|id| parse_id(&id, "message")).transpose()?;
+        crate::room::reply_to(parse_id(&bot, "bot")?, item)
     }
 
     /// Reacts to the bot's message `item`: thumbs up, or down.
     pub async fn react(bot: String, item: String, up: bool) -> Result<(), String> {
-        crate::room::react(bot_id(&bot)?, uuid(&item, "message")?, up).await
+        crate::room::react(parse_id(&bot, "bot")?, parse_id(&item, "message")?, up).await
     }
 
     /// Runs a failed turn again; `attempt` is the attempt that failed.
-    pub fn retry(bot: String, turn: String, attempt: f64, cx: &mut ModuleCx) -> Result<(), String> {
-        let _ = cx;
-        crate::room::retry(bot_id(&bot)?, uuid(&turn, "turn")?, attempt as i64)
+    pub fn retry(
+        bot: String,
+        turn: String,
+        attempt: f64,
+        _cx: &mut ModuleCx,
+    ) -> Result<(), String> {
+        crate::room::retry(
+            parse_id(&bot, "bot")?,
+            parse_id(&turn, "turn")?,
+            attempt as i64,
+        )
     }
 
     /// Loads the page before the oldest loaded message.
-    pub fn load_older(bot: String, cx: &mut ModuleCx) -> Result<(), String> {
-        let _ = cx;
-        crate::room::load_older(bot_id(&bot)?)
+    pub fn load_older(bot: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        crate::room::load_older(parse_id(&bot, "bot")?)
     }
 
     /// Picks photos (`"photos"`) or files (`"files"`) for the next message
     /// and uploads them at once.
     pub async fn attach(bot: String, from: String) -> Result<(), String> {
-        crate::room::attach(bot_id(&bot)?, from).await
+        crate::room::attach(parse_id(&bot, "bot")?, from).await
     }
 
     /// Uploads a picked file that failed again.
-    pub fn retry_upload(bot: String, file: String, cx: &mut ModuleCx) -> Result<(), String> {
-        let _ = cx;
-        crate::room::retry_upload(bot_id(&bot)?, uuid(&file, "file")?)
+    pub fn retry_upload(bot: String, file: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        crate::room::retry_upload(parse_id(&bot, "bot")?, parse_id(&file, "file")?)
     }
 
     /// Takes a picked file out of the next message.
-    pub fn remove_file(bot: String, file: String, cx: &mut ModuleCx) -> Result<(), String> {
-        let _ = cx;
-        crate::room::remove_file(bot_id(&bot)?, uuid(&file, "file")?)
+    pub fn remove_file(bot: String, file: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        crate::room::remove_file(parse_id(&bot, "bot")?, parse_id(&file, "file")?)
     }
 
     /// Where a file of the chat is kept on the device, fetched first: for a
     /// thumbnail or the share sheet.
     pub async fn local_file(bot: String, file: String) -> Result<String, String> {
-        crate::room::local_file(bot_id(&bot)?, uuid(&file, "file")?).await
+        crate::room::local_file(parse_id(&bot, "bot")?, parse_id(&file, "file")?).await
     }
 
     /// Opens a file of the chat in the share sheet, where Quick Look,
     /// Files and other apps take it; fetched first.
     pub async fn share_file(bot: String, file: String) -> Result<(), String> {
-        let bot = bot_id(&bot)?;
-        let server = session::server_checked()?;
-        let path = crate::room::local_file(bot, uuid(&file, "file")?).await?;
+        let bot = parse_id(&bot, "bot")?;
+        let server = session::current()?;
+        let path = crate::room::local_file(bot, parse_id(&file, "file")?).await?;
         // A slow download for a server switched away from, or a chat closed
         // meanwhile, opens nothing over what shows now.
-        if !session::is_current_server(&server) || crate::room::chat(bot).is_err() {
+        if !session::is_current(&server) || crate::room::chat(bot).is_err() {
             return Ok(());
         }
         // From Rust: the app's cache is not a
@@ -549,10 +524,9 @@ impl Chats {
         bot: String,
         key: String,
         choices: Vec<String>,
-        cx: &mut ModuleCx,
+        _cx: &mut ModuleCx,
     ) -> Result<(), String> {
-        let _ = cx;
-        crate::room::answer_question(bot_id(&bot)?, &key, choices)
+        crate::room::answer_question(parse_id(&bot, "bot")?, &key, choices)
     }
 
     /// Sends a draft card's draft as it is shown: approves it, or once its
@@ -561,16 +535,14 @@ impl Chats {
         bot: String,
         key: String,
         version: f64,
-        cx: &mut ModuleCx,
+        _cx: &mut ModuleCx,
     ) -> Result<(), String> {
-        let _ = cx;
-        crate::room::send_draft(bot_id(&bot)?, &key, version as i64)
+        crate::room::send_draft(parse_id(&bot, "bot")?, &key, version as i64)
     }
 
     /// Discards a draft card's draft.
-    pub fn discard_draft(bot: String, key: String, cx: &mut ModuleCx) -> Result<(), String> {
-        let _ = cx;
-        crate::room::discard_draft(bot_id(&bot)?, &key)
+    pub fn discard_draft(bot: String, key: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        crate::room::discard_draft(parse_id(&bot, "bot")?, &key)
     }
 
     /// Saves the owner's edits to a draft; whether there was anything to
@@ -581,16 +553,14 @@ impl Chats {
         version: f64,
         subject: Option<String>,
         body: String,
-        cx: &mut ModuleCx,
+        _cx: &mut ModuleCx,
     ) -> Result<bool, String> {
-        let _ = cx;
-        crate::room::edit_draft(bot_id(&bot)?, &key, version as i64, subject, body)
+        crate::room::edit_draft(parse_id(&bot, "bot")?, &key, version as i64, subject, body)
     }
 
     /// Forgets a card's last request, as Cancel in its editor does.
-    pub fn reset_card(bot: String, key: String, cx: &mut ModuleCx) -> Result<(), String> {
-        let _ = cx;
-        crate::room::reset_card(bot_id(&bot)?, &key)
+    pub fn reset_card(bot: String, key: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        crate::room::reset_card(parse_id(&bot, "bot")?, &key)
     }
 
     /// Saves a secret card's values in the server's vault, or declines it
@@ -599,28 +569,26 @@ impl Chats {
         bot: String,
         key: String,
         values: Option<Vec<SecretValue>>,
-        cx: &mut ModuleCx,
+        _cx: &mut ModuleCx,
     ) -> Result<(), String> {
-        let _ = cx;
         let values = values.map(|values| {
             values
                 .into_iter()
                 .map(|v| (v.name, v.value))
                 .collect::<std::collections::BTreeMap<_, _>>()
         });
-        crate::room::answer_secret(bot_id(&bot)?, &key, values)
+        crate::room::answer_secret(parse_id(&bot, "bot")?, &key, values)
     }
 
     /// Marks a notice card handled.
-    pub fn dismiss_notice(bot: String, key: String, cx: &mut ModuleCx) -> Result<(), String> {
-        let _ = cx;
-        crate::room::dismiss_notice(bot_id(&bot)?, &key)
+    pub fn dismiss_notice(bot: String, key: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        crate::room::dismiss_notice(parse_id(&bot, "bot")?, &key)
     }
 
     /// Replies to a notice card with `words`, quoting it; a reply whose
     /// answer was lost is sent again as it was.
     pub async fn reply_notice(bot: String, key: String, words: String) -> Result<bool, String> {
-        crate::room::reply_notice(bot_id(&bot)?, key, words).await
+        crate::room::reply_notice(parse_id(&bot, "bot")?, key, words).await
     }
 
     /// The bots offered for the mention typed at the caret (`start` to
@@ -629,9 +597,8 @@ impl Chats {
         text: String,
         start: f64,
         end: f64,
-        cx: &mut ModuleCx,
+        _cx: &mut ModuleCx,
     ) -> Vec<crate::room::MentionOffer> {
-        let _ = cx;
         crate::room::mention_offers(&text, start as u32, end as u32)
     }
 
@@ -642,14 +609,13 @@ impl Chats {
         start: f64,
         end: f64,
         bot: String,
-        cx: &mut ModuleCx,
+        _cx: &mut ModuleCx,
     ) -> Result<Option<crate::room::Picked>, String> {
-        let _ = cx;
         Ok(crate::room::pick_mention(
             &text,
             start as u32,
             end as u32,
-            bot_id(&bot)?,
+            parse_id(&bot, "bot")?,
         ))
     }
 }
