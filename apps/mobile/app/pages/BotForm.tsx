@@ -8,7 +8,7 @@
 import { type Accessor, effect, type JSX, Scroll, signal, untracked, View } from "nsh";
 import { AlertDialog, Button, createNavStack, Dialog, NavPage, NavStack } from "nsh/base";
 import { Haptics } from "nsh/mobile";
-import { type AvatarChoice, BotAvatar, type BotFormState, BotForms, type ProfilePicker } from "else-native";
+import { type AvatarChoice, BotAvatar, type BotFormState, BotForms, type OptionItem, type PickList, type ProfileLists } from "else-native";
 import { bots } from "else-native/session";
 import { type Form, message, useForm } from "../components/forms";
 import { Group, LinkRow, NameField, OptionRow, Problem, Section } from "../components/Grouped";
@@ -244,16 +244,16 @@ function Choices(props: {
   );
 }
 
-const NO_PICKER: ProfilePicker = { providers: [], models: [], efforts: [], speeds: [] };
+const NO_PICKER: ProfileLists = { providers: [], models: [], efforts: [], speeds: [] };
 
 /** The provider, its model, the reasoning effort and the speed the new bot
  * starts with. */
 function ProfilePage(props: { form: Form<BotFormState> }) {
   const { form } = props;
-  const reader = signal<Accessor<ProfilePicker> | null>(null);
+  const reader = signal<Accessor<ProfileLists> | null>(null);
   form.act((id) => BotForms.profilePicker(id).then(reader.set));
   const picker = () => reader()?.() ?? NO_PICKER;
-  const rows = (list: string, options: ProfilePicker["providers"]) =>
+  const rows = (list: PickList, options: OptionItem[]) =>
     options.map((option) => (
       <OptionRow
         label={option.label}

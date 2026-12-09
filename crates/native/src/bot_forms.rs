@@ -10,13 +10,14 @@
 
 use else_client::request::Request;
 use else_wire::bots::{Avatar, AvatarColor, AvatarShape};
-use else_wire::settings::{FAST_TIER, ProfileChoice, ProviderInfo, effort_label};
+use else_wire::settings::{ProfileChoice, ProviderInfo};
 use nsh_core::prelude::*;
 use uuid::Uuid;
 
 use crate::api::CreateBotRequest;
 use crate::forms;
 use crate::ids::parse_id;
+use crate::screens::profile::{self, PickList, ProfileLists};
 use crate::session;
 use crate::tsx::wire_name;
 
@@ -273,35 +274,6 @@ pub struct BotFormState {
     pub done: Option<FormDone>,
 }
 
-/// A choice of the model picker.
-#[derive(Debug, Clone, Default, PartialEq, JsObject)]
-pub struct ProfileOption {
-    /// What `pickProfile` takes with its list.
-    pub id: String,
-    /// What it says.
-    pub label: String,
-    /// Why it cannot be picked (a provider not set up on the server).
-    pub detail: Option<String>,
-    /// It is the one picked.
-    pub picked: bool,
-    /// It can be picked.
-    pub enabled: bool,
-}
-
-/// New Bot's model picker: the provider, its model, the reasoning effort
-/// and the speed, as grouped lists. A list left empty is not shown.
-#[derive(Debug, Clone, Default, PartialEq, JsObject)]
-pub struct ProfilePicker {
-    /// The providers.
-    pub providers: Vec<ProfileOption>,
-    /// The picked provider's models.
-    pub models: Vec<ProfileOption>,
-    /// The picked model's reasoning efforts.
-    pub efforts: Vec<ProfileOption>,
-    /// Standard and Fast, when the model offers Fast.
-    pub speeds: Vec<ProfileOption>,
-}
-
 fn parse<T: serde::de::DeserializeOwned>(name: &str) -> Result<T, String> {
     serde_json::from_value(serde_json::Value::String(name.to_owned()))
         .map_err(|_| format!("{name} is not an avatar choice."))
@@ -314,115 +286,6 @@ fn new_parts(form: u32) -> Result<(Signal<Providers>, Signal<Option<ProfileChoic
         } => Ok((providers, model)),
         Kind::Edit { .. } => Err("Edit Bot has no model.".to_owned()),
     }
-}
-
-/// The picker's lists for `choice` among `providers`.
-pub fn picker(providers: &[ProviderInfo], choice: Option<&ProfileChoice>) -> ProfilePicker {
-    let option = |id: &str, label: String, picked: bool, enabled: bool| ProfileOption {
-        id: id.to_owned(),
-        label,
-        detail: None,
-        picked,
-        enabled,
-    };
-    let rows = providers
-        .iter()
-        .map(|provider| {
-            let usable = provider.state.cli_available;
-            ProfileOption {
-                detail: (!usable)
-                    .then(|| provider.state.cli_unavailable_reason.clone())
-                    .flatten()
-                    .or_else(|| (!usable).then(|| "Not set up on the server.".to_owned())),
-                ..option(
-                    &provider.state.id,
-                    provider.state.label.clone(),
-                    choice.is_some_and(|c| c.provider_id == provider.state.id),
-                    usable,
-                )
-            }
-        })
-        .collect();
-    let mut picker = ProfilePicker {
-        providers: rows,
-        ..ProfilePicker::default()
-    };
-    let Some(choice) = choice else {
-        return picker;
-    };
-    let Some(provider) = providers.iter().find(|p| p.state.id == choice.provider_id) else {
-        return picker;
-    };
-    let Some(model) = provider.catalog.model(&choice.model) else {
-        return picker;
-    };
-    // A provider the server cannot run stays shown, but its options cannot
-    // change until the owner picks a runnable one.
-    let usable = provider.state.cli_available;
-    picker.models = provider
-        .catalog
-        .models
-        .iter()
-        .map(|m| option(&m.id, m.label.clone(), m.id == choice.model, usable))
-        .collect();
-    picker.efforts = model
-        .efforts
-        .iter()
-        .map(|e| {
-            option(
-                e,
-                effort_label(e).to_owned(),
-                *e == choice.reasoning_effort,
-                usable,
-            )
-        })
-        .collect();
-    if model.tiers.iter().any(|tier| tier == FAST_TIER) {
-        picker.speeds = [("Standard", "default"), ("Fast", FAST_TIER)]
-            .into_iter()
-            .map(|(label, tier)| {
-                option(tier, label.to_owned(), choice.service_tier == tier, usable)
-            })
-            .collect();
-    }
-    picker
-}
-
-/// `choice` after picking `id` from `list` (`"provider"`, `"model"`,
-/// `"effort"` or `"speed"`). Each pick keeps the rest of the profile when
-/// the provider still offers it.
-pub fn pick(
-    providers: &[ProviderInfo],
-    choice: Option<ProfileChoice>,
-    list: &str,
-    id: &str,
-) -> Result<Option<ProfileChoice>, String> {
-    Ok(match list {
-        "provider" => {
-            let provider = providers
-                .iter()
-                .find(|p| p.state.id == id)
-                .ok_or_else(|| format!("{id} is not a provider."))?;
-            provider.choice(choice.as_ref()).or(choice)
-        }
-        "model" => {
-            let Some(mut next) = choice else {
-                return Ok(None);
-            };
-            let provider = providers.iter().find(|p| p.state.id == next.provider_id);
-            next.model = id.to_owned();
-            provider.and_then(|p| p.choice(Some(&next)))
-        }
-        "effort" => choice.map(|mut c| {
-            c.reasoning_effort = id.to_owned();
-            c
-        }),
-        "speed" => choice.map(|mut c| {
-            c.service_tier = id.to_owned();
-            c
-        }),
-        other => return Err(format!("{other} is not a list of the picker.")),
-    })
 }
 
 /// Creating a bot and editing one, for TSX: open a form, read its state,
@@ -591,31 +454,33 @@ impl BotForms {
     }
 
     /// New Bot's model picker, live.
-    pub fn profile_picker(form: u32, _cx: &mut ModuleCx) -> Result<Memo<ProfilePicker>, String> {
+    pub fn profile_picker(form: u32, _cx: &mut ModuleCx) -> Result<Memo<ProfileLists>, String> {
         let (providers, model) = new_parts(form)?;
         forms::state::<BotForm, _>(form, move |_| {
             let picked = model.get();
             providers.with(|providers| match providers {
-                Providers::Loaded { offered, .. } => picker(offered, picked.as_ref()),
-                _ => ProfilePicker::default(),
+                Providers::Loaded { offered, .. } => profile::lists(offered, picked.as_ref()),
+                _ => ProfileLists::default(),
             })
         })
     }
 
-    /// Picks option `id` of the picker's `list` (`"provider"`, `"model"`,
-    /// `"effort"` or `"speed"`).
+    /// Picks option `id` of the picker's `list`; rejects a pick the lists
+    /// do not offer or that the provider cannot run.
     pub fn pick_profile(
         form: u32,
-        list: String,
+        list: PickList,
         id: String,
         _cx: &mut ModuleCx,
     ) -> Result<(), String> {
         let (providers, model) = new_parts(form)?;
         let next = providers.with_untracked(|providers| match providers {
-            Providers::Loaded { offered, .. } => pick(offered, model.get_untracked(), &list, &id),
+            Providers::Loaded { offered, .. } => {
+                profile::pick(offered, model.get_untracked().as_ref(), list, &id)
+            }
             _ => Err("The providers have not loaded.".to_owned()),
         })?;
-        model.set(next);
+        model.set(Some(next));
         if let Kind::New { picked, .. } = forms::get::<BotForm>(form)?.kind {
             picked.set(true);
         }
@@ -706,7 +571,7 @@ impl BotForms {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use else_wire::settings::{Catalog, ModelInfo, ProviderState};
+    use else_wire::settings::{Catalog, FAST_TIER, ModelInfo, ProviderState};
 
     fn provider(id: &str, usable: bool, models: &[(&str, &[&str], &[&str])]) -> ProviderInfo {
         ProviderInfo {
@@ -796,66 +661,5 @@ mod tests {
             ),
             ("Model m1, High, Fast".into(), true)
         );
-    }
-
-    #[test]
-    fn the_picker_lists_the_picked_providers_options() {
-        let providers = [
-            provider(
-                "a",
-                true,
-                &[("m1", &["low", "high"], &["default", FAST_TIER])],
-            ),
-            provider("b", false, &[("m2", &["medium"], &["default"])]),
-        ];
-        let shown = picker(&providers, Some(&choice("a", "m1", "high", "default")));
-        let labels = |rows: &[ProfileOption]| {
-            rows.iter()
-                .map(|r| (r.label.clone(), r.picked, r.enabled))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            labels(&shown.providers),
-            [("A".into(), true, true), ("B".into(), false, false)]
-        );
-        assert_eq!(
-            shown.providers[1].detail.as_deref(),
-            Some("Not set up on the server.")
-        );
-        assert_eq!(labels(&shown.models), [("Model m1".into(), true, true)]);
-        assert_eq!(
-            labels(&shown.efforts),
-            [("Low".into(), false, true), ("High".into(), true, true)]
-        );
-        assert_eq!(
-            labels(&shown.speeds),
-            [
-                ("Standard".into(), true, true),
-                ("Fast".into(), false, true)
-            ]
-        );
-        let slow = picker(&providers, Some(&choice("b", "m2", "medium", "default")));
-        assert!(slow.speeds.is_empty(), "no Fast, no Speed list");
-        assert!(slow.models.iter().all(|m| !m.enabled), "not runnable");
-    }
-
-    #[test]
-    fn a_pick_keeps_what_the_provider_still_offers() {
-        let providers = [
-            provider(
-                "a",
-                true,
-                &[("m1", &["low", "high"], &["default", FAST_TIER])],
-            ),
-            provider("b", true, &[("m2", &["high"], &["default"])]),
-        ];
-        let start = Some(choice("a", "m1", "high", FAST_TIER));
-        let fast = pick(&providers, start.clone(), "speed", "default").unwrap();
-        assert_eq!(fast, Some(choice("a", "m1", "high", "default")));
-        let low = pick(&providers, start.clone(), "effort", "low").unwrap();
-        assert_eq!(low, Some(choice("a", "m1", "low", FAST_TIER)));
-        let moved = pick(&providers, start, "provider", "b").unwrap();
-        assert_eq!(moved, Some(choice("b", "m2", "high", "default")));
-        assert!(pick(&providers, None, "colour", "x").is_err());
     }
 }

@@ -9,6 +9,7 @@ pub mod bot_model;
 pub mod details;
 pub mod mail;
 pub mod model;
+pub mod profile;
 pub mod routine;
 pub mod rules;
 pub mod search;

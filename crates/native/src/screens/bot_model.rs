@@ -4,27 +4,15 @@
 //! the bot.
 
 use else_client::request::Request;
-use else_wire::settings::{FAST_TIER, ProfileChoice};
+use else_wire::settings::ProfileChoice;
 use nsh_core::prelude::*;
 use uuid::Uuid;
 
 use super::model::{self, ProfileInfo, Reconciled};
+use super::profile::{self, PickList, ProfileLists};
 use crate::forms;
 use crate::ids::parse_id;
 use crate::session;
-
-/// An option of a pick-one list.
-#[derive(Debug, Clone, Default, PartialEq, JsObject)]
-pub struct OptionItem {
-    /// What `pick` takes.
-    pub id: String,
-    pub label: String,
-    /// Under the label: why a provider cannot be picked.
-    pub detail: Option<String>,
-    pub picked: bool,
-    /// It can be picked; else it is dimmed.
-    pub enabled: bool,
-}
 
 /// The Model screen.
 #[derive(Debug, Clone, Default, PartialEq, JsObject)]
@@ -39,12 +27,8 @@ pub struct ModelState {
     pub gone_note: Option<String>,
     /// Under the lists: the bot follows the defaults.
     pub follows_note: Option<String>,
-    pub providers: Vec<OptionItem>,
-    /// The picked provider's models, its model's reasoning efforts and
-    /// speeds; empty when none applies.
-    pub models: Vec<OptionItem>,
-    pub efforts: Vec<OptionItem>,
-    pub speeds: Vec<OptionItem>,
+    /// The provider, model, reasoning and speed lists.
+    pub lists: ProfileLists,
     /// "Save" or "Saving…".
     pub save_label: String,
     /// Save is enabled: the choice changed and no save is under way.
@@ -84,68 +68,7 @@ fn model_state(
         .as_ref()
         .is_none_or(|s| !s.own)
         .then(|| model::FOLLOWS_NOTE.to_owned());
-    state.providers = info
-        .providers
-        .iter()
-        .map(|p| {
-            let detail = model::unusable(p);
-            OptionItem {
-                id: p.state.id.clone(),
-                label: p.state.label.clone(),
-                enabled: detail.is_none(),
-                detail,
-                picked: choice.is_some_and(|c| c.provider_id == p.state.id),
-            }
-        })
-        .collect();
-    let Some(choice) = choice else { return state };
-    let Some(provider) = info
-        .providers
-        .iter()
-        .find(|p| p.state.id == choice.provider_id)
-    else {
-        return state;
-    };
-    let Some(model) = provider.catalog.model(&choice.model) else {
-        return state;
-    };
-    // A saved provider the server cannot run stays shown, but its options
-    // cannot change until the owner picks a runnable one.
-    let usable = provider.state.cli_available;
-    let option = |id: &str, label: String, picked: bool| OptionItem {
-        id: id.to_owned(),
-        label,
-        detail: None,
-        picked,
-        enabled: usable,
-    };
-    state.models = provider
-        .catalog
-        .models
-        .iter()
-        .map(|m| option(&m.id, m.label.clone(), m.id == choice.model))
-        .collect();
-    state.efforts = model
-        .efforts
-        .iter()
-        .map(|e| {
-            option(
-                e,
-                else_wire::settings::effort_label(e).to_owned(),
-                *e == choice.reasoning_effort,
-            )
-        })
-        .collect();
-    if model.tiers.iter().any(|tier| tier == FAST_TIER) {
-        state.speeds = vec![
-            option(
-                "default",
-                "Standard".into(),
-                choice.service_tier == "default",
-            ),
-            option(FAST_TIER, "Fast".into(), choice.service_tier == FAST_TIER),
-        ];
-    }
+    state.lists = profile::lists(&info.providers, choice);
     state
 }
 
@@ -226,54 +149,16 @@ impl BotModel {
         Ok(forms::get::<Picker>(form)?.state)
     }
 
-    /// Picks an option of a list (`"provider"`, `"model"`, `"effort"` or
-    /// `"speed"`); each keeps the rest of the profile when the provider
-    /// still offers it.
-    pub fn pick(form: u32, list: String, id: String, _cx: &mut ModuleCx) -> Result<(), String> {
+    /// Picks option `id` of `list`; rejects a pick the lists do not offer
+    /// or that the provider cannot run. A provider or model pick keeps the
+    /// rest of the profile when the provider still offers it.
+    pub fn pick(form: u32, list: PickList, id: String, _cx: &mut ModuleCx) -> Result<(), String> {
         let picker = forms::get::<Picker>(form)?;
-        let Some(info) = untracked(|| picker.load.get()) else {
-            return Ok(());
-        };
-        let choice = picker.choice;
-        let current = choice.get_untracked();
-        let provider_of = |provider: &str| {
-            info.providers
-                .iter()
-                .find(|p| p.state.id == provider)
-                .filter(|p| p.state.cli_available)
-        };
-        match list.as_str() {
-            "provider" => {
-                if let Some(next) = provider_of(&id).and_then(|p| p.choice(current.as_ref())) {
-                    choice.set(Some(next));
-                }
-            }
-            "model" => {
-                let Some(mut next) = current else {
-                    return Ok(());
-                };
-                let Some(provider) = provider_of(&next.provider_id) else {
-                    return Ok(());
-                };
-                next.model = id;
-                choice.set(provider.choice(Some(&next)));
-            }
-            "effort" | "speed" => {
-                let Some(mut next) = current else {
-                    return Ok(());
-                };
-                if provider_of(&next.provider_id).is_none() {
-                    return Ok(());
-                }
-                if list == "effort" {
-                    next.reasoning_effort = id;
-                } else {
-                    next.service_tier = id;
-                }
-                choice.set(Some(next));
-            }
-            other => return Err(format!("{other} is not a list of the picker.")),
-        }
+        let info = untracked(|| picker.load.get())
+            .ok_or_else(|| "The providers have not loaded.".to_owned())?;
+        let current = picker.choice.get_untracked();
+        let next = profile::pick(&info.providers, current.as_ref(), list, &id)?;
+        picker.choice.set(Some(next));
         Ok(())
     }
 

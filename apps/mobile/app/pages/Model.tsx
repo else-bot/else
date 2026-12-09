@@ -4,7 +4,7 @@
 // `BotModel`); this page shows it and calls its actions.
 import { Scroll, Text, View } from "nsh";
 import { NavPage } from "nsh/base";
-import { BotModel, type ModelState, type OptionItem } from "else-native";
+import { BotModel, type ModelState, type OptionItem, type PickList } from "else-native";
 import { useForm } from "../components/forms";
 import { Footnote, OptionRow, Section, separated } from "../components/List";
 import { nav } from "../nav";
@@ -15,10 +15,7 @@ const LOADING: ModelState = {
   empty: null,
   goneNote: null,
   followsNote: null,
-  providers: [],
-  models: [],
-  efforts: [],
-  speeds: [],
+  lists: { providers: [], models: [], efforts: [], speeds: [] },
   saveLabel: "Save",
   canSave: false,
   saveProblem: null,
@@ -44,7 +41,7 @@ export function Model(props: { bot: string }) {
       .find((r) => r.name === "model" && r.bot === bot);
     if (page) nav().remove(page);
   };
-  const options = (list: string, items: OptionItem[]) =>
+  const options = (list: PickList, items: OptionItem[]) =>
     separated(
       items.map((item) => (
         <OptionRow
@@ -79,21 +76,21 @@ export function Model(props: { bot: string }) {
                 <If when={now.goneNote}>{(note) => <Footnote>{note()}</Footnote>}</If>
                 <View class="gap-6">
                   <Section title="Provider">
-                    <View>{options("provider", now.providers)}</View>
+                    <View>{options("provider", now.lists.providers)}</View>
                   </Section>
-                  <If when={now.models.length > 0}>
+                  <If when={now.lists.models.length > 0}>
                     <View class="gap-6">
                       <Section title="Model">
-                        <View>{options("model", now.models)}</View>
+                        <View>{options("model", now.lists.models)}</View>
                       </Section>
                       <Section title="Reasoning">
-                        <View>{options("effort", now.efforts)}</View>
+                        <View>{options("effort", now.lists.efforts)}</View>
                       </Section>
                     </View>
                   </If>
-                  <If when={now.speeds.length > 0}>
+                  <If when={now.lists.speeds.length > 0}>
                     <Section title="Speed">
-                      <View>{options("speed", now.speeds)}</View>
+                      <View>{options("speed", now.lists.speeds)}</View>
                     </Section>
                   </If>
                 </View>
