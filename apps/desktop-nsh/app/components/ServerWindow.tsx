@@ -14,6 +14,7 @@ import { ServerEditor } from "../settings/ServerEditor";
 import { IconEditor } from "./IconEditor";
 import { QuickSwitcher } from "./QuickSwitcher";
 import { ServerRail } from "./ServerRail";
+import { blurred, onKeyDown, onKeyUp } from "./serverKeys";
 
 export function ServerWindow(props: { children: JSX.Element }) {
   Servers.start();
@@ -21,8 +22,14 @@ export function ServerWindow(props: { children: JSX.Element }) {
   effect(landPendingBot);
   dockBadge();
   notifications();
+  // Holding Primary shows the rail's Primary+1…9 hints.
+  if (isAvailable) {
+    currentWindow().on("focusChange", ({ focused }) => {
+      if (!focused) blurred();
+    });
+  }
   return (
-    <View class="flex-1 flex-row">
+    <View class="flex-1 flex-row" onKeyDown={onKeyDown} onKeyUp={onKeyUp}>
       <ServerRail />
       <View class="flex-1">{props.children}</View>
       <QuickSwitcher />
