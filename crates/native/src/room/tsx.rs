@@ -198,10 +198,17 @@ impl Chats {
         room(parse_id(&bot, "bot")?)?.attach_paths(uris)
     }
 
-    /// Takes a picked file out of the next message.
+    /// Takes a picked file out of the next message; `undoRemove` puts it
+    /// back.
     pub fn remove_file(bot: String, file: String, _cx: &mut ModuleCx) -> Result<(), String> {
         let file = parse_id(&file, "file")?;
         room(parse_id(&bot, "bot")?)?.remove_file(file);
+        Ok(())
+    }
+
+    /// Puts back the file last taken out of the next message, where it was.
+    pub fn undo_remove(bot: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        room(parse_id(&bot, "bot")?)?.undo_remove();
         Ok(())
     }
 
