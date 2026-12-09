@@ -36,6 +36,9 @@ wording of every screen, and TSX lays them out.
   Rust ones once `ready` resolves, since dev builds have no top-level
   await), `follow` for any Rust accessor that arrives as a Promise, and
   the connect form's logic (`connectForm()`).
+- `ts/scope.ts`: shared TSX, imported as `else-native/scope`: `useScope`,
+  which opens what a page keeps open in Rust (a chat, a form, a details
+  lease) with the page and closes it when the page goes.
 
 Servers are saved in one of two stores. The phone keeps them in NSH
 storage with each owner key in the Keychain; off iOS, and on iOS builds
