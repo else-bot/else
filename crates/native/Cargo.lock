@@ -1161,6 +1161,7 @@ dependencies = [
 name = "else-native"
 version = "0.0.30"
 dependencies = [
+ "base64 0.23.1",
  "chrono",
  "else-client",
  "else-tailnet",
@@ -1168,6 +1169,7 @@ dependencies = [
  "futures-util",
  "libc",
  "log",
+ "markdown",
  "nsh-core",
  "nsh-extra",
  "nsh-oauth2",
@@ -1177,6 +1179,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "url",
  "uuid",
 ]
 

@@ -1,22 +1,27 @@
 // The selected bot's conversation: its header (Find, the details toggle),
 // the transcript at reading width, streaming in, the waits tray and the
 // composer. The chat's state is Rust's (`Chats`); this pane shows it.
-import { type Accessor, computed, List, Text, View } from "nsh";
+import { type Accessor, cleanup, computed, effect, keymap, List, type ListRef, Text, untracked, View } from "nsh";
 import { BotAvatar, type ChatLine, type ChatState, Chats } from "else-native";
 import { bots } from "else-native/session";
 import { useScope } from "else-native/scope";
-import { details, finding, loadOlder, toggleDetails, toggleFind } from "../store";
+import { details, finding, focusComposer, loadOlder, toggleDetails, toggleFind } from "../store";
+import { alertProblem } from "../ui/Dialog";
 import { IconButton } from "../ui/Button";
 import { Composer } from "./Composer";
 import { FindBar } from "./FindBar";
+import { PauseStrip } from "./PauseStrip";
 import { Line } from "./Lines";
+import { flash, revealRequest } from "./reveal";
 import { WaitsTray } from "./Waits";
+import { keepWarm } from "./warm";
 
 const EMPTY: ChatState = {
   status: "loading",
   problem: null,
   lines: [],
   busy: false,
+  notice: null,
   composer: {
     sending: false,
     problem: null,
@@ -28,10 +33,11 @@ const EMPTY: ChatState = {
   },
 };
 
-/** Opens `bot`'s chat while the calling component lives; its state, live. */
+/** Opens `bot`'s chat while the calling component lives; its state, live.
+ * A reply is read once its end shows in the transcript (`Chats.seeing`). */
 export function useChat(bot: string): Accessor<ChatState> {
   const chat = useScope(
-    () => Chats.open(bot),
+    () => Chats.openReadWhenSeen(bot),
     (lease) => Chats.state(lease),
     (lease) => Chats.close(lease),
     EMPTY,
@@ -44,6 +50,10 @@ export function useChat(bot: string): Accessor<ChatState> {
 
 export function Conversation(props: { bot: string }) {
   const chat = useChat(props.bot);
+  // The chat stays open after switching away, to show at once again; its
+  // transcript is no longer in view.
+  keepWarm(props.bot);
+  cleanup(() => Chats.seeing(props.bot, false).catch(() => {}));
   const record = computed(() => bots().find((b) => b.id === props.bot));
   const name = () => record()?.name ?? "";
   return (
@@ -85,6 +95,14 @@ export function Conversation(props: { bot: string }) {
           <Transcript bot={props.bot} lines={chat().lines} />
         </If>
       </View>
+      <If when={chat().notice}>
+        {(notice) => (
+          <View class="items-center px-6 pb-1">
+            <Text class="text-center text-xs text-destructive">{notice()}</Text>
+          </View>
+        )}
+      </If>
+      <PauseStrip />
       <WaitsTray bot={props.bot} name={name()} />
       <Composer bot={props.bot} state={chat()} />
     </View>
@@ -92,31 +110,73 @@ export function Conversation(props: { bot: string }) {
 }
 
 function Transcript(props: { bot: string; lines: ChatLine[] }) {
+  let list: ListRef | undefined;
+  // What is selected in the transcript and the message it starts in:
+  // Primary+Shift+C replies to that passage, as in the GPUI app.
+  let selected: { text: string; key: string | number | undefined } = { text: "", key: undefined };
+  keymap.bind(
+    "mod+shift+c",
+    () => {
+      const line = props.lines.find((l) => l.key === selected.key);
+      if (!line || selected.text.trim() === "" || (line.kind !== "bot" && line.kind !== "owner")) return;
+      Chats.replyToPassage(props.bot, line.id, selected.text).then(
+        focusComposer,
+        alertProblem("Couldn't reply to this passage"),
+      );
+    },
+    { when: "always" },
+  );
+  // Find asked for a message Rust has made part of the transcript: bring it
+  // near the middle and flash it.
+  effect(() => {
+    const asked = revealRequest();
+    if (!asked || asked.bot !== props.bot) return;
+    const index = untracked(() => props.lines.findIndex((line) => line.id === asked.item));
+    if (index < 0 || !list) return;
+    list.scrollToIndex({ index, viewPosition: 0.4, animated: true });
+    flash(asked.item);
+  });
   return (
-    <List
-      each={props.lines}
-      keyExtractor={(line) => line.key}
-      estimatedItemSize={80}
-      initialScrollAtEnd
-      alignment="bottom"
-      maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 80 }}
-      onLoadMoreAtStart={() => loadOlder(props.bot)}
+    <View
+      selectable
+      onSelectionChange={({ text, anchor }) => {
+        selected = { text, key: anchor?.key };
+      }}
       class="flex-1"
-      contentClass="py-4"
-      empty={
-        <View class="items-center py-16">
-          <Text class="text-[13px] text-muted-foreground">No messages yet. Say hello.</Text>
-        </View>
-      }
     >
-      {(line) => (
-        <View class="w-full items-center px-6">
-          <View class="w-full max-w-[760px]">
-            <Line bot={props.bot} line={line()} />
+      <List
+        ref={(node: ListRef) => {
+          list = node;
+        }}
+        each={props.lines}
+        keyExtractor={(line) => line.key}
+        estimatedItemSize={80}
+        initialScrollAtEnd
+        alignment="bottom"
+        maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 80 }}
+        onLoadMoreAtStart={() => loadOlder(props.bot)}
+        onViewableItemsChange={({ changed }) => {
+          // The hairline after the latest reply: its reply's end is in view.
+          const end = changed.find((token) => token.key === "end");
+          if (end) Chats.seeing(props.bot, end.isViewable).catch(() => {});
+        }}
+        class="flex-1"
+        contentClass="py-4"
+        empty={
+          <View class="items-center py-16">
+            <Text class="text-[13px] text-muted-foreground">No messages yet. Say hello.</Text>
           </View>
-        </View>
-      )}
-    </List>
+        }
+      >
+        {(line) => (
+          <View class="w-full items-center px-6">
+            <View class="w-full max-w-[760px]">
+              <Line bot={props.bot} line={line()} />
+            </View>
+          </View>
+        )}
+      </List>
+    </View>
   );
 }
 

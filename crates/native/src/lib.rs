@@ -7,11 +7,15 @@ mod api;
 mod asks;
 mod avatar;
 mod bots;
+mod chat_files;
 mod conversation;
 mod files;
 mod forms;
 mod ids;
+mod links;
 mod mentions;
+mod pages;
+mod pause;
 mod room;
 mod scopes;
 mod screens;
@@ -39,5 +43,9 @@ fn native(registry: &mut nsh_core::prelude::Registry) {
         .module::<screens::rules::BotRules>()
         .module::<screens::routine::BotRoutines>()
         .module::<screens::bot_model::BotModel>()
-        .module::<screens::welcome::WelcomeStep>();
+        .module::<screens::welcome::WelcomeStep>()
+        .module::<pause::ServerPauses>()
+        .module::<links::Links>()
+        .module::<pages::Pages>()
+        .module::<chat_files::ChatFiles>();
 }
