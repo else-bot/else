@@ -9,7 +9,7 @@ use std::time::UNIX_EPOCH;
 
 use else_client::api::Client;
 use else_client::origin::OwnerToken;
-use else_client::registry::Profile;
+use else_client::registry::{Profile, ServerId, ServerRegistry};
 use nsh_core::prelude::*;
 use tokio::sync::{oneshot, watch};
 
@@ -470,6 +470,9 @@ fn update_pane(snapshot: &Snapshot, target: &Target, name: Option<&str>) -> Upda
 }
 
 struct Updater {
+    /// The saved server a remote updater asks, as it was when it started:
+    /// a key edit or a removal ends it.
+    server: Option<(ServerId, Profile)>,
     commands: Commands,
     states: watch::Receiver<Snapshot>,
     /// The task copying its snapshots into [`Snapshots`]; it ends with the
@@ -487,6 +490,7 @@ thread_local! {
 
 fn start_updater(target: &Target) -> Result<Updater, String> {
     let handle = runtime::handle();
+    let mut server = None;
     let (commands, states) = match target {
         Target::App => updates::start_component(launch(), Component::App, handle),
         Target::LocalServer => updates::start_component(launch(), Component::Server, handle),
@@ -494,21 +498,72 @@ fn start_updater(target: &Target) -> Result<Updater, String> {
             let store = launch().store.clone()?;
             let registry = store.load()?;
             let wanted = else_client::registry::Origin::parse(origin)?;
-            let Profile { origin, token } = registry
+            let saved = registry
                 .servers
                 .iter()
                 .find(|saved| saved.profile.origin == wanted)
-                .map(|saved| saved.profile.clone())
                 .ok_or_else(|| format!("{origin} is not a saved server."))?;
-            let client = Client::new(origin, &token, handle.clone())?;
+            let client = Client::new(
+                saved.profile.origin.clone(),
+                &saved.profile.token,
+                handle.clone(),
+            )?;
+            server = Some((saved.id, saved.profile.clone()));
             updates::start_remote(Arc::new(client), handle)
         }
     };
     Ok(Updater {
+        server,
         commands,
         states,
         bridge: None,
     })
+}
+
+/// Whether an updater still asks the server it started for: the app's
+/// and the local installation's always do; a remote one while its server
+/// is saved under the same id with the same address and key.
+fn still_saved(server: &Option<(ServerId, Profile)>, registry: &ServerRegistry) -> bool {
+    match server {
+        None => true,
+        Some((id, profile)) => registry
+            .find(*id)
+            .is_some_and(|saved| saved.profile == *profile),
+    }
+}
+
+/// Ends the remote updaters whose server was removed or whose address or
+/// key changed, and forgets their snapshots; the next watch starts anew
+/// with the saved key, as the GPUI app drops views whose profile changed.
+fn sync_updaters() -> Result<(), String> {
+    let registry = launch().store.clone()?.load()?;
+    let ended: Vec<(Target, Updater)> = UPDATERS.with(|updaters| {
+        let mut updaters = updaters.borrow_mut();
+        let stale: Vec<Target> = updaters
+            .iter()
+            .filter(|(_, updater)| !still_saved(&updater.server, &registry))
+            .map(|(target, _)| target.clone())
+            .collect();
+        stale
+            .into_iter()
+            .filter_map(|target| updaters.remove(&target).map(|updater| (target, updater)))
+            .collect()
+    });
+    if ended.is_empty() {
+        return Ok(());
+    }
+    global::<Snapshots>().update(|all| {
+        for (target, _) in &ended {
+            all.0.remove(target);
+        }
+    });
+    // Dropping its commands and its last snapshot receiver ends the actor.
+    for (_, mut updater) in ended {
+        if let Some(bridge) = updater.bridge.take() {
+            bridge.cancel();
+        }
+    }
+    Ok(())
 }
 
 fn commands(target: &str) -> Result<Commands, String> {
@@ -538,6 +593,9 @@ impl Updates {
         _cx: &mut ModuleCx,
     ) -> Result<Memo<UpdatePane>, String> {
         let target = Target::parse(&target);
+        if let Err(why) = sync_updaters() {
+            log::warn!("{why}");
+        }
         let mut states = UPDATERS.with(|updaters| -> Result<_, String> {
             let mut updaters = updaters.borrow_mut();
             if !updaters.contains_key(&target) {
@@ -588,6 +646,12 @@ impl Updates {
     /// Restarts into the installed app; throws why it cannot.
     pub fn restart(target: String) -> Result<(), String> {
         commands(&target)?.restart()
+    }
+
+    /// Ends the updaters of saved servers that were removed or whose
+    /// address or key changed. Call it when the saved servers change.
+    pub fn sync(_cx: &mut ModuleCx) -> Result<(), String> {
+        sync_updaters()
     }
 }
 
@@ -698,6 +762,24 @@ mod tests {
             redact("Nothing answers.".into(), &token),
             "Nothing answers."
         );
+    }
+
+    #[test]
+    fn a_remote_updater_ends_once_its_server_is_removed_or_its_key_changes() {
+        let mut registry = ServerRegistry::default();
+        let profile = |key: char| {
+            Profile::parse("https://studio.example.com", &key.to_string().repeat(43)).unwrap()
+        };
+        let id = registry.upsert(profile('A'), None, None).unwrap();
+        let started = Some((id, profile('A')));
+        assert!(still_saved(&started, &registry));
+        registry.upsert(profile('B'), None, Some(id)).unwrap();
+        assert!(!still_saved(&started, &registry));
+        assert!(still_saved(&Some((id, profile('B'))), &registry));
+        registry.remove(id).unwrap();
+        assert!(!still_saved(&Some((id, profile('B'))), &registry));
+        // Rejected: the app's and the local server's updaters never end.
+        assert!(still_saved(&None, &registry));
     }
 
     #[test]
