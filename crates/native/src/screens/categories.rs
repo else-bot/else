@@ -311,16 +311,103 @@ pub struct CategoryPicker {
     pub problem: Option<String>,
 }
 
+/// A choice of the desktop's Move dialog.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct MoveOption {
+    /// What `chooseMove` takes; none for Unassigned.
+    pub id: Option<String>,
+    /// What it says: the category's name, "(current)" after the bot's own.
+    pub label: String,
+    /// The one Move would move the bot to.
+    pub chosen: bool,
+}
+
+/// The desktop's Move dialog, as GPUI's: pick a category, then Move.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct MoveDialog {
+    /// "Move Ada".
+    pub title: String,
+    /// Each category in the owner's order, then Unassigned.
+    pub options: Vec<MoveOption>,
+    /// Move can be pressed: another place is chosen and no move is out.
+    pub can_move: bool,
+    /// A move is out.
+    pub moving: bool,
+    /// Why the last move did not go through.
+    pub problem: Option<String>,
+    /// The server took the move: close the dialog.
+    pub done: bool,
+}
+
+/// The Move dialog's choices: the categories in order, then Unassigned,
+/// the bot's own marked "(current)".
+pub fn move_options(
+    categories: &[(Uuid, String)],
+    current: Option<Uuid>,
+    chosen: Option<Uuid>,
+) -> Vec<MoveOption> {
+    categories
+        .iter()
+        .map(|(id, name)| (Some(*id), name.clone()))
+        .chain(std::iter::once((None, "Unassigned".to_owned())))
+        .map(|(id, label)| MoveOption {
+            id: id.map(|id| id.to_string()),
+            label: if id == current {
+                format!("{label} (current)")
+            } else {
+                label
+            },
+            chosen: id == chosen,
+        })
+        .collect()
+}
+
 /// A bot's category picker.
 #[derive(Clone)]
 struct Picker {
     bot: Uuid,
     request: Signal<Request<Option<Uuid>>>,
+    /// The Move dialog's choice; none until the owner picks one, which
+    /// leaves the bot where it is.
+    choice: Signal<Option<Option<Uuid>>>,
+    /// The server took the Move dialog's move.
+    done: Signal<bool>,
 }
 
 impl Picker {
     fn current(&self) -> Option<Uuid> {
         session::bots().with(|bots| category_of(bots, self.bot))
+    }
+
+    /// Where Move would move the bot: the place chosen while the server
+    /// still has it, else where the bot is.
+    fn chosen(&self) -> Option<Uuid> {
+        match self.choice.get() {
+            Some(Some(id)) if categories().iter().any(|c| c.id == id) => Some(id),
+            Some(Some(_)) => self.current(),
+            Some(None) => None,
+            None => self.current(),
+        }
+    }
+
+    /// Moves the bot to `category`; `done`, if any, is set once the server
+    /// took it.
+    fn send(&self, category: Option<Uuid>, done: Option<Signal<bool>>) -> Result<(), String> {
+        let client = session::current()?.client.clone();
+        let (bot, request) = (self.bot, self.request);
+        session::submit(
+            request,
+            category,
+            move |category| client.set_category(bot, category),
+            move |saved| {
+                session::update_bot(saved);
+                request.try_set(Request::Idle);
+                if let Some(done) = done {
+                    done.try_set(true);
+                }
+            },
+        );
+        Ok(())
     }
 }
 
@@ -445,6 +532,8 @@ impl Categories {
         Ok(forms::open(move || Picker {
             bot,
             request: signal(Request::Idle),
+            choice: signal(None),
+            done: signal(false),
         }))
     }
 
@@ -477,18 +566,60 @@ impl Categories {
         if untracked(|| p.current()) == category {
             return Ok(());
         }
-        let client = session::current()?.client.clone();
-        let (bot, request) = (p.bot, p.request);
-        session::submit(
-            request,
-            category,
-            move |category| client.set_category(bot, category),
-            move |saved| {
-                session::update_bot(saved);
-                request.try_set(Request::Idle);
-            },
-        );
+        p.send(category, None)
+    }
+
+    /// The desktop's Move dialog on the picker, live.
+    pub fn mover(form: u32, _cx: &mut ModuleCx) -> Result<Memo<MoveDialog>, String> {
+        forms::state::<Picker, _>(form, |p| {
+            let named: Vec<(Uuid, String)> =
+                categories().into_iter().map(|c| (c.id, c.name)).collect();
+            let name = session::bots().with(|b| {
+                b.list
+                    .iter()
+                    .find(|bot| bot.id == p.bot)
+                    .map(|bot| bot.name.clone())
+            });
+            let (current, chosen) = (p.current(), p.chosen());
+            let moving = p.request.with(Request::busy);
+            MoveDialog {
+                title: format!("Move {}", name.as_deref().unwrap_or("the bot")),
+                options: move_options(&named, current, chosen),
+                can_move: !moving && chosen != current,
+                moving,
+                problem: p.request.with(|r| session::problem(r, session::RETRY_SAFE)),
+                done: p.done.get(),
+            }
+        })
+    }
+
+    /// Chooses where the Move dialog moves the bot (a `MoveOption`'s id),
+    /// or Unassigned with none; nothing moves until `moveBot`.
+    pub fn choose_move(
+        form: u32,
+        category: Option<String>,
+        _cx: &mut ModuleCx,
+    ) -> Result<(), String> {
+        let p = forms::get::<Picker>(form)?;
+        let category = category.map(|id| parse_id(&id, "category")).transpose()?;
+        p.choice.set(Some(category));
         Ok(())
+    }
+
+    /// Moves the bot where the Move dialog chose; `done` says when the
+    /// server took it. Refused while a move is out; a move to where the
+    /// bot already is closes the dialog at once.
+    pub fn move_bot(form: u32, _cx: &mut ModuleCx) -> Result<(), String> {
+        let p = forms::get::<Picker>(form)?;
+        if p.request.with_untracked(Request::busy) {
+            return Err("The bot is already moving.".to_owned());
+        }
+        let (current, chosen) = untracked(|| (p.current(), p.chosen()));
+        if chosen == current {
+            p.done.set(true);
+            return Ok(());
+        }
+        p.send(chosen, Some(p.done))
     }
 
     /// Closes an editor or a picker, as its page goes. A request it sent
@@ -588,6 +719,59 @@ mod tests {
             view.problem.as_deref(),
             Some("timed out It may have created Work. To try again, change the name back to Work.")
         );
+    }
+
+    #[test]
+    fn the_move_dialog_lists_categories_then_unassigned_and_marks_the_current() {
+        let [a, b] = [Uuid::from_u128(1), Uuid::from_u128(2)];
+        let named = [(a, "Work".to_owned()), (b, "Home".to_owned())];
+        assert_eq!(
+            move_options(&named, Some(a), None),
+            vec![
+                MoveOption {
+                    id: Some(a.to_string()),
+                    label: "Work (current)".into(),
+                    chosen: false
+                },
+                MoveOption {
+                    id: Some(b.to_string()),
+                    label: "Home".into(),
+                    chosen: false
+                },
+                MoveOption {
+                    id: None,
+                    label: "Unassigned".into(),
+                    chosen: true
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_move_goes_where_the_owner_chose_while_that_category_exists() {
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let at = chrono::DateTime::UNIX_EPOCH;
+        let work = Category {
+            id: Uuid::from_u128(1),
+            name: "Work".into(),
+            position: None,
+            created_at: at,
+            updated_at: at,
+        };
+        session::bots().update(|b| b.categories = vec![work]);
+        let picker = Picker {
+            bot: Uuid::from_u128(9),
+            request: signal(Request::Idle),
+            choice: signal(None),
+            done: signal(false),
+        };
+        assert_eq!(picker.chosen(), None, "unchosen: where the bot is");
+        picker.choice.set(Some(Some(Uuid::from_u128(1))));
+        assert_eq!(picker.chosen(), Some(Uuid::from_u128(1)));
+        // Deleted meanwhile: Move would leave the bot where it is.
+        session::bots().update(|b| b.categories.clear());
+        assert_eq!(picker.chosen(), None);
     }
 
     #[test]
