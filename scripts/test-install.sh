@@ -11,8 +11,11 @@ exec 9>.else-dev/install-cache.lock
 flock -n 9 || { echo "another run in this checkout owns its install caches" >&2; exit 1; }
 
 DISTROS=("$@")
-# The desktop app needs GTK 4.14, which Debian 12 lacks; the installer refuses it there.
-[ ${#DISTROS[@]} -gt 0 ] || DISTROS=(debian-13 ubuntu-24.04 ubuntu-26.04 arch)
+[ ${#DISTROS[@]} -gt 0 ] || DISTROS=(debian-12 debian-13 ubuntu-24.04 ubuntu-26.04 arch)
+
+# The desktop app needs GTK 4.14, which Debian 12 lacks: the installer refuses
+# it there, so Debian 12 installs and updates the server only.
+flags_for() { if [ "$1" = debian-12 ]; then echo --server-only; fi; }
 
 image_for() {
 	case "$1" in
@@ -104,10 +107,14 @@ echo "--- the installer refuses root"
 if sudo bash /src/install.sh --yes >/tmp/root.log 2>&1; then fail "ran as root"; fi
 grep -q "not as root" /tmp/root.log || fail "no root refusal"
 
+flags="${INSTALL_FLAGS:-}"
+app() { [ "$flags" != --server-only ]; }
+
 echo "--- install v0.0.1 through a pipe"
-cat /src/install.sh | ELSE_VERSION=0.0.1 bash -s -- --yes --from-source --skip-guest-image 2>&1 | tee /tmp/install.log
+# shellcheck disable=SC2086
+cat /src/install.sh | ELSE_VERSION=0.0.1 bash -s -- --yes --from-source --skip-guest-image $flags 2>&1 | tee /tmp/install.log
 [ "$(readlink $H/current)" = versions/0.0.1 ] || fail "current is $(readlink $H/current)"
-for f in $H/versions/0.0.1/bin/else-api $H/versions/0.0.1/bin/else-desktop $H/bin/elsebot \
+for f in $H/versions/0.0.1/bin/else-api $(app && echo $H/versions/0.0.1/bin/else-desktop) $H/bin/elsebot \
 	$H/microsandbox/bin/msb $H/toolchain/cargo/bin/cargo $H/data/owner-token; do
 	[ -e "$f" ] || fail "$f missing"
 done
@@ -117,7 +124,7 @@ done
 for outside in ~/.cargo ~/.rustup ~/.microsandbox ~/.config/else-bot ~/.local/share/else-bot; do
 	[ ! -e "$outside" ] || fail "$outside was created outside ~/.else"
 done
-for bin in $H/current/bin/else-api $H/current/app/else.bot/elsebot; do
+for bin in $H/current/bin/else-api $(app && echo $H/current/app/else.bot/elsebot); do
 	if ldd $bin | grep -q 'not found'; then fail "$bin has unresolved libraries"; fi
 done
 wait_health 0.0.1
@@ -140,7 +147,7 @@ wait_health 0.0.1
 bot="$(api -X POST $URL/v1/bots -d "{\"request_id\":\"$(uuid)\",\"name\":\"Worker\"}" | jq -r .bot.id)"
 busy="$(send '[synthetic:hang]')"
 wait_status "$busy" running
-if ~/.local/bin/elsebot update --yes --from-source --skip-guest-image >/tmp/refused.log 2>&1; then
+if ~/.local/bin/elsebot update --yes --from-source --skip-guest-image $flags >/tmp/refused.log 2>&1; then
 	cat /tmp/refused.log
 	fail "updated while busy"
 fi
@@ -158,7 +165,7 @@ api -X POST "$URL/v1/bots/$bot/cancel" -d "{\"request_id\":\"$(uuid)\"}" >/dev/n
 wait_status "$busy" interrupted
 done_before="$(send 'before the update')"
 wait_status "$done_before" completed
-~/.local/bin/elsebot update --yes --from-source --skip-guest-image 2>&1 | tee /tmp/update.log
+~/.local/bin/elsebot update --yes --from-source --skip-guest-image $flags 2>&1 | tee /tmp/update.log
 [ "$(readlink $H/current)" = versions/0.0.2 ] || fail "current is $(readlink $H/current)"
 wait_health 0.0.2
 [ -d $H/versions/0.0.1 ] || fail "the previous release was not kept"
@@ -171,7 +178,7 @@ wait_status "$after" completed
 check_db
 
 echo "--- running it again changes nothing"
-~/.local/bin/elsebot update --yes --from-source --skip-guest-image 2>&1 | tee /tmp/again.log
+~/.local/bin/elsebot update --yes --from-source --skip-guest-image $flags 2>&1 | tee /tmp/again.log
 grep -q "0.0.2 is installed; checking" /tmp/again.log || fail "not detected as current"
 grep -q "already installed" /tmp/again.log || fail "rebuilt"
 grep -q "all present" /tmp/again.log || fail "installed packages again"
@@ -195,7 +202,7 @@ for distro in "${DISTROS[@]}"; do
 		-v "$work/tree:/src:ro" -v "$work/repo.git:/repo.git:ro" -v "$work:/harness:ro" \
 		-v "else-install-$checkout-toolchain:/home/tester/.else/toolchain" \
 		-v "else-install-$checkout-build-$distro:/home/tester/.else/build" \
-        "$image" bash -c "bash /harness/prepare.sh && su - tester -c 'bash /harness/scenario.sh'" \
+        "$image" bash -c "bash /harness/prepare.sh && su - tester -c 'INSTALL_FLAGS=$(flags_for "$distro") bash /harness/scenario.sh'" \
 		>"$log" 2>&1 &
 	if wait $!; then
 		results+=("$distro: PASS ($(($(date +%s) - started)) s)")
