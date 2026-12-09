@@ -219,7 +219,24 @@ fn sync_monitors() {
             );
         }
     });
-    ANNOUNCERS.with(|a| a.borrow_mut().retain(|id, _| saved.find(*id).is_some()));
+    // A removed server's notifications go with it: pressing one would name
+    // a server no longer saved.
+    let removed: Vec<(ServerId, Announcer)> = ANNOUNCERS.with(|a| {
+        let mut a = a.borrow_mut();
+        let gone: Vec<ServerId> = a
+            .keys()
+            .filter(|id| saved.find(**id).is_none())
+            .copied()
+            .collect();
+        gone.into_iter()
+            .filter_map(|id| a.remove(&id).map(|announcer| (id, announcer)))
+            .collect()
+    });
+    for (server, announcer) in removed {
+        for bot in announcer.dismiss() {
+            close_alert(server, bot);
+        }
+    }
 }
 
 /// Takes a monitor's snapshots until it ends or its server changed.
@@ -399,12 +416,16 @@ fn announce(server: ServerId, bots: &[Bot]) {
         });
     }
     for bot in changes.close {
-        post(AlertEvent {
-            kind: "close".into(),
-            tag: alerts::tag(server, bot),
-            ..AlertEvent::default()
-        });
+        close_alert(server, bot);
     }
+}
+
+fn close_alert(server: ServerId, bot: Uuid) {
+    post(AlertEvent {
+        kind: "close".into(),
+        tag: alerts::tag(server, bot),
+        ..AlertEvent::default()
+    });
 }
 
 // ---- The quick switcher's memory ----
