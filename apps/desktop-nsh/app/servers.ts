@@ -5,6 +5,7 @@
 import { type Accessor, signal, untracked } from "nsh";
 import { type ServerEntry, Servers, type SwitcherView } from "else-native";
 import { bots, follow, link } from "else-native/session";
+import { closeSettings, settingsOpen } from "./settings/sheet";
 import { select } from "./store";
 import { alertProblem, confirm } from "./ui/Dialog";
 
@@ -60,8 +61,13 @@ export function landPendingBot() {
   });
 }
 
-/** Shows server `id`; its bots show at once from the last check. */
-export function openServer(id: string) {
+/** Shows server `id`; its bots show at once from the last check. Another
+ * server's panes replace this one's, so an open Settings sheet closes
+ * first, asking when its pane holds edits; kept edits keep this server.
+ * `bot` is selected once the new server's list has it. */
+export async function openServer(id: string, bot: string | null = null) {
+  if (untracked(activeServer)?.id !== id && untracked(settingsOpen) && !(await closeSettings())) return;
+  pendingBot.set(bot);
   Servers.select(id).catch(alertProblem("Couldn't open the server"));
 }
 
@@ -72,8 +78,7 @@ export function openBot(server: string, bot: string) {
     select(bot);
     return;
   }
-  pendingBot.set(bot);
-  openServer(server);
+  openServer(server, bot);
 }
 
 /** Opens the server with rail number `slot` (1…9), as Primary+1…9 do. */

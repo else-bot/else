@@ -62,10 +62,12 @@ export async function selectSection(section: SectionId) {
   current.set(section);
 }
 
-/** Closes the sheet, once the pane shown may be left; `force` does not ask. */
-export async function closeSettings(force = false) {
-  if (!force && !(await mayLeave())) return;
+/** Closes the sheet, once the pane shown may be left; `force` does not ask.
+ * Whether it closed (false when the owner kept their edits). */
+export async function closeSettings(force = false): Promise<boolean> {
+  if (!force && !(await mayLeave())) return false;
   dirty.set(false);
   emailBot.set(null);
   shown.set(false);
+  return true;
 }
