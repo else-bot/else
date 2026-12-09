@@ -197,31 +197,16 @@ impl BotForm {
     }
 
     fn problem(&self) -> Option<String> {
-        let message = match self.kind {
-            Kind::New { request, .. } => match request.get() {
-                Request::Failed(message) => message,
-                Request::Unconfirmed { error, .. } => format!(
-                    "{error} The bot may have been created. Creating it again unchanged cannot make two."
-                ),
-                _ => return None,
-            },
-            Kind::Edit { request, .. } => match request.get() {
-                Request::Failed(message) => message,
-                Request::Unconfirmed { error, .. } => {
-                    format!("{error} It may have been saved. Saving again is safe.")
-                }
-                _ => return None,
-            },
-        };
-        Some(redact(message))
-    }
-}
-
-/// `message` without the owner key.
-fn redact(message: String) -> String {
-    match session::server_checked() {
-        Ok(server) => server.redact(message),
-        Err(_) => message,
+        match self.kind {
+            Kind::New { request, .. } => session::problem(
+                &request.get(),
+                "The bot may have been created. Creating it again unchanged cannot make two.",
+            ),
+            Kind::Edit { request, .. } => session::problem(
+                &request.get(),
+                "It may have been saved. Saving again is safe.",
+            ),
+        }
     }
 }
 

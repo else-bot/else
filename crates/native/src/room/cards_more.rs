@@ -157,18 +157,8 @@ pub struct ConnectionCard {
     pub note_failed: bool,
 }
 
-fn problem<Op: Clone>(request: &Request<Op>) -> Option<String> {
-    match request {
-        Request::Unconfirmed { error, .. } => Some(format!(
-            "{error} It may have gone through; trying again is safe."
-        )),
-        other => other.error().map(str::to_owned),
-    }
-}
-
-/// The server's error without the owner key.
-fn redacted(error: impl ToString) -> String {
-    session::redact_keys(error.to_string())
+fn problem<Op>(request: &Request<Op>) -> Option<String> {
+    session::problem(request, session::RETRY_SAFE)
 }
 
 // ---- What the cards show -----------------------------------------------------
@@ -275,7 +265,7 @@ fn follow(state: SocialState, setup: Uuid, chat: Signal<Chat>, key: String) {
             // A settled setup (declined, or finished elsewhere) stops the
             // polling, whatever its last answer was.
             move |error| {
-                state.pairing_error.try_set(error.map(|e| server.redact(e)))
+                state.pairing_error.try_set(error.map(session::redact_keys))
                     && untracked(|| still_asked())
             },
         )
@@ -525,7 +515,7 @@ pub async fn skill_files(bot: Uuid, key: String) -> Result<SkillFiles, String> {
     let mut contents = client
         .skill_install(bot, install.id)
         .await
-        .map_err(redacted)?
+        .map_err(|err| session::redact_keys(err.to_string()))?
         .contents;
     Ok(SkillFiles {
         files: install

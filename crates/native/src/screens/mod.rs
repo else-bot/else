@@ -22,12 +22,6 @@ use else_client::request::Request;
 use crate::api::ClientError;
 use crate::session;
 
-/// `text` without the owner key, for an error the server or a proxy may
-/// have quoted the request in.
-pub(crate) fn redact(text: String) -> String {
-    session::redact_keys(text)
-}
-
 /// Closes every details page and model picker, as a switch of servers
 /// does: what they hold belongs to the old server.
 pub(crate) fn close_all() {
@@ -35,8 +29,8 @@ pub(crate) fn close_all() {
 }
 
 /// What a request's footnote says: why it failed, without the owner key.
-pub fn problem<Op>(request: &Request<Op>) -> Option<String> {
-    request.error().map(|error| redact(error.to_owned()))
+pub(crate) fn problem<Op>(request: &Request<Op>) -> Option<String> {
+    session::problem(request, session::RETRY_SAFE)
 }
 
 /// [`session::submit`], resolving with what `done` returned once the

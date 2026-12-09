@@ -195,7 +195,7 @@ impl Mail {
             .view_email(account, message)
             .await
             .map(|email| EmailView::of(&email))
-            .map_err(|err| server.redact(err.to_string()))
+            .map_err(|err| session::redact_keys(err.to_string()))
     }
 
     /// Downloads the email's attachment `part` (named `name`) and opens it

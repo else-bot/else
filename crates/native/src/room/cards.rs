@@ -164,13 +164,7 @@ pub(super) fn item(ask: &Ask, room: &Room) -> AskItem {
     let key = ask.key();
     let key_saved = key.clone();
     let state = request(room, &key).get();
-    let problem = match &state {
-        Request::Unconfirmed { error, .. } => Some(format!(
-            "{} It may have gone through; trying again is safe.",
-            session::redact_keys(error.clone())
-        )),
-        other => other.error().map(|e| session::redact_keys(e.to_owned())),
-    };
+    let problem = session::problem(&state, session::RETRY_SAFE);
     let mut item = AskItem {
         key,
         busy: state.busy(),
@@ -577,7 +571,7 @@ pub async fn reply_notice(bot: Uuid, key: String, words: String) -> Result<bool,
         .clone()
         .capabilities()
         .await
-        .map_err(|err| server.redact(err.to_string()))?
+        .map_err(|err| session::redact_keys(err.to_string()))?
         .answers_notice;
     // From the text, so a double tap while this loads posts once.
     let request_id = Uuid::new_v5(&notice.id, text.as_bytes());

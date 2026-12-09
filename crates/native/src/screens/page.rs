@@ -326,7 +326,7 @@ fn open_page(bot: Uuid) -> Result<(), String> {
                     let server = session::server_checked()?;
                     model::load_profile(server.client.clone(), bot)
                         .await
-                        .map_err(|err| server.redact(err))
+                        .map_err(session::redact_keys)
                 },
             );
             // The rules are read again whenever the bot saves a new
@@ -345,7 +345,7 @@ fn open_page(bot: Uuid) -> Result<(), String> {
                         .clone()
                         .rules(bot)
                         .await
-                        .map_err(|err| server.redact(err.to_string()))
+                        .map_err(|err| session::redact_keys(err.to_string()))
                 },
             );
             Page {
@@ -1194,7 +1194,7 @@ fn open_picker(bot: Uuid) -> Result<(), String> {
                     let server = session::server_checked()?;
                     model::load_profile(server.client.clone(), bot)
                         .await
-                        .map_err(|err| server.redact(err))
+                        .map_err(session::redact_keys)
                 },
             );
             let choice = signal(None::<ProfileChoice>);
@@ -1224,13 +1224,7 @@ fn open_picker(bot: Uuid) -> Result<(), String> {
                 });
                 save.with(|r| {
                     state.save_label = if r.busy() { "Saving…" } else { "Save" }.to_owned();
-                    state.save_problem = match r {
-                        Request::Failed(message) => Some(super::redact(message.clone())),
-                        Request::Unconfirmed { error, .. } => {
-                            model::save_problem(None, Some(&super::redact(error.clone())))
-                        }
-                        _ => None,
-                    };
+                    state.save_problem = session::problem(r, model::SAVE_UNCONFIRMED);
                 });
                 state.can_save = ready.get();
                 state

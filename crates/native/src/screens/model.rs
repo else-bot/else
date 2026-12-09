@@ -144,13 +144,6 @@ pub fn gone_note(info: &ProfileInfo) -> Option<String> {
 /// The footnote under the lists while the bot follows the defaults.
 pub const FOLLOWS_NOTE: &str = "The bot follows the server's defaults until you save a model here.";
 
-/// What a failed save says.
-pub fn save_problem(failed: Option<&str>, unconfirmed: Option<&str>) -> Option<String> {
-    match (failed, unconfirmed) {
-        (_, Some(error)) => Some(format!(
-            "{error} It may have saved. Save checks the server before saving again."
-        )),
-        (Some(error), None) => Some(error.to_owned()),
-        (None, None) => None,
-    }
-}
+/// What a save whose outcome is unknown adds to its error.
+pub(crate) const SAVE_UNCONFIRMED: &str =
+    "It may have saved. Save checks the server before saving again.";

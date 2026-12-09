@@ -53,12 +53,6 @@ pub struct Server {
 }
 
 impl Server {
-    /// `text` without the owner key, for errors a server or proxy may have
-    /// quoted the request in.
-    pub(crate) fn redact(&self, text: String) -> String {
-        redact_keys(text.replace(self.profile.token.expose(), "<owner key>"))
-    }
-
     fn chat(&self, bot: Uuid) -> Option<Signal<Chat>> {
         self.chats.borrow().get(&bot).copied()
     }
@@ -420,7 +414,7 @@ fn handle(server: &Rc<Server>, event: LiveEvent) {
     match event {
         LiveEvent::Connected => live_state().set(LiveState::Live),
         LiveEvent::Disconnected(reason) => {
-            live_state().set(LiveState::Offline(server.redact(reason)));
+            live_state().set(LiveState::Offline(redact_keys(reason)));
         }
         LiveEvent::Unauthorized => live_state().set(LiveState::Unauthorized),
         LiveEvent::Bots(list) => bots().set(Bots::of(list)),
@@ -510,7 +504,7 @@ async fn load_bots(server: Rc<Server>) {
     match result {
         Ok(list) => bots().set(Bots::of(list)),
         Err(ClientError::Unauthorized) => live_state().set(LiveState::Unauthorized),
-        Err(err) => live_state().set(LiveState::Offline(server.redact(err.to_string()))),
+        Err(err) => live_state().set(LiveState::Offline(redact_keys(err.to_string()))),
     }
 }
 
@@ -603,7 +597,7 @@ fn load(server: Rc<Server>, bot: Uuid, chat: Signal<Chat>) {
                 }
                 Err(err) => {
                     if chat.with_untracked(|c| matches!(c, Chat::Loading | Chat::Failed(_))) {
-                        chat.set(Chat::Failed(server.redact(err.to_string())));
+                        chat.set(Chat::Failed(redact_keys(err.to_string())));
                     }
                 }
             }
@@ -658,6 +652,23 @@ pub fn redact_keys(text: String) -> String {
             .iter()
             .fold(text, |text, key| text.replace(key.as_str(), "<owner key>"))
     })
+}
+
+/// What an unconfirmed request adds when resending it under its request ID
+/// cannot repeat it.
+pub(crate) const RETRY_SAFE: &str = "It may have gone through; trying again is safe.";
+
+/// What a request's footnote says, without the owner key of any server used
+/// since launch: why it failed, or why its outcome is unknown followed by
+/// `unconfirmed`, which says what trying again does.
+pub(crate) fn problem<Op>(request: &Request<Op>, unconfirmed: &str) -> Option<String> {
+    match request {
+        Request::Unconfirmed { error, .. } => {
+            Some(format!("{} {unconfirmed}", redact_keys(error.clone())))
+        }
+        Request::Failed(error) => Some(redact_keys(error.clone())),
+        _ => None,
+    }
 }
 
 /// The folder a server's downloaded files are kept in. Attachment IDs are
@@ -734,7 +745,7 @@ pub async fn set_read(bot: Uuid, read: bool) -> Result<(), String> {
     if is_current(&server) {
         refresh_held(server.clone());
     }
-    result.map_err(|err| server.redact(err.to_string()))
+    result.map_err(|err| redact_keys(err.to_string()))
 }
 
 /// Loads the bot list again; resolves when it has loaded or failed. It runs
@@ -755,7 +766,7 @@ pub async fn set_muted(bot: Uuid, muted: bool) -> Result<(), String> {
             }
             Ok(())
         }
-        Err(err) => Err(server.redact(err.to_string())),
+        Err(err) => Err(redact_keys(err.to_string())),
     }
 }
 
@@ -771,7 +782,7 @@ pub async fn delete_bot(bot: Uuid) -> Result<(), String> {
             }
             Ok(())
         }
-        Err(err) => Err(server.redact(err.to_string())),
+        Err(err) => Err(redact_keys(err.to_string())),
     }
 }
 
@@ -780,6 +791,27 @@ mod tests {
     use super::*;
     use crate::bots::Reading;
     use else_wire::bots::ReplyPosition;
+
+    #[test]
+    fn problems_never_show_a_remembered_owner_key() {
+        let key = "k".repeat(43);
+        remember_key(&Profile::parse("https://else.example.com", &key).unwrap());
+        let unconfirmed = Request::Unconfirmed {
+            op: (),
+            error: format!("timed out sending Bearer {key}"),
+        };
+        assert_eq!(
+            problem(&unconfirmed, RETRY_SAFE).as_deref(),
+            Some(
+                "timed out sending Bearer <owner key> It may have gone through; trying again is safe."
+            )
+        );
+        let failed = Request::<()>::Failed(format!("400: bad token {key}"));
+        assert_eq!(
+            problem(&failed, RETRY_SAFE).as_deref(),
+            Some("400: bad token <owner key>")
+        );
+    }
 
     #[test]
     fn each_origin_keeps_its_files_apart() {

@@ -333,13 +333,13 @@ impl Search {
         page.owner.run(|| {
             spawn(async move {
                 let outcome = match find(server.client.clone(), bot, wanted).await {
-                    Results::Failed(message) => Results::Failed(server.redact(message)),
+                    Results::Failed(message) => Results::Failed(session::redact_keys(message)),
                     Results::Found { total, found } => Results::Found {
                         total,
                         found: found
                             .into_iter()
                             .map(|f| Found {
-                                item: f.item.map_err(|err| server.redact(err)),
+                                item: f.item.map_err(session::redact_keys),
                                 ..f
                             })
                             .collect(),
@@ -367,7 +367,7 @@ impl Search {
         let server = session::server_checked()?;
         let items = around(server.client.clone(), bot, hit)
             .await
-            .map_err(|err| server.redact(err))?;
+            .map_err(session::redact_keys)?;
         let (items, at) = in_context(items, item)?;
         Ok(MatchView {
             messages: items

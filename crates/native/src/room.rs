@@ -623,13 +623,11 @@ pub fn state(bot: Uuid) -> Result<Memo<ChatState>, String> {
 }
 
 fn composer_item(room: &Room) -> ComposerItem {
-    let problem = room.outbox.with(|o| match o {
-        Request::Unconfirmed { error, .. } => Some(format!(
-            "{} It may have been sent. Sending it again unchanged cannot post it twice.",
-            session::redact_keys(error.clone())
-        )),
-        Request::Failed(error) => Some(session::redact_keys(error.clone())),
-        _ => None,
+    let problem = room.outbox.with(|o| {
+        session::problem(
+            o,
+            "It may have been sent. Sending it again unchanged cannot post it twice.",
+        )
     });
     let quote = room.quote.get();
     room.pending.with(|pending| ComposerItem {
@@ -767,7 +765,7 @@ pub async fn stop(bot: Uuid) -> Result<(), String> {
         .cancel(bot, request)
         .await
         .map(drop)
-        .map_err(|err| server.redact(err.to_string()))
+        .map_err(|err| session::redact_keys(err.to_string()))
 }
 
 /// Sets the message the next one replies to: message `item` of the chat.
@@ -855,7 +853,7 @@ pub async fn react(bot: Uuid, item: Uuid, up: bool) -> Result<(), String> {
         }
         Err(err) => Err(format!(
             "{} It may have been sent. Choosing it again can't send it twice.",
-            server.redact(err.to_string())
+            session::redact_keys(err.to_string())
         )),
     }
 }

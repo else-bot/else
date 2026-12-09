@@ -40,7 +40,7 @@ pub async fn run(
         {
             Ok(())
         }
-        Err(err) => Err(super::redact(err.to_string())),
+        Err(err) => Err(session::redact_keys(err.to_string())),
     };
     session::reload_chat(bot);
     result

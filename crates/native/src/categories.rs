@@ -229,13 +229,6 @@ impl Picker {
     }
 }
 
-fn redact(message: &str) -> String {
-    match session::server_checked() {
-        Ok(server) => server.redact(message.to_owned()),
-        Err(_) => message.to_owned(),
-    }
-}
-
 fn uuid(id: &str, what: &str) -> Result<Uuid, String> {
     Uuid::parse_str(id).map_err(|_| format!("{id} is not a {what} id."))
 }
@@ -305,7 +298,7 @@ impl Categories {
                 can_move_up: idle && at.is_some_and(|at| at > 0),
                 can_move_down: idle && at.is_some_and(|at| at + 1 < n),
                 idle,
-                problem: e.request.with(|r| r.error().map(redact)),
+                problem: e.request.with(|r| session::problem(r, session::RETRY_SAFE)),
                 done: e.done.get(),
             }
         })
@@ -415,7 +408,7 @@ impl Categories {
                         picked: current == id,
                     })
                     .collect(),
-                problem: p.request.with(|r| r.error().map(redact)),
+                problem: p.request.with(|r| session::problem(r, session::RETRY_SAFE)),
             }
         })
     }
