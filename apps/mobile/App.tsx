@@ -4,8 +4,7 @@ import { computed, effect, mount, signal, untracked, View } from "nsh";
 import { createNavStack, NavPage, NavStack } from "nsh/base";
 import { Window } from "nsh/desktop";
 import { Session } from "else-native";
-import { link, ready } from "else-native/session";
-import { follow } from "./app/follow";
+import { follow, link, ready } from "else-native/session";
 import { newStack } from "./app/nav";
 import { BotList } from "./app/pages/BotList";
 import { FormSheet } from "./app/pages/BotForm";
@@ -36,7 +35,7 @@ function Connected() {
   const stack = newStack();
   // A bot deleted while its screens are open, here or on another device:
   // they close.
-  const deleted = follow(Session.deletions(), { bot: null, serial: 0 }, () => ({ bot: null, serial: 0 }));
+  const deleted = follow(Session.deletions(), { bot: null, serial: 0 });
   effect(() => {
     const bot = deleted().bot;
     if (!bot) return;

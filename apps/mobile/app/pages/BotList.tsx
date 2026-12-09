@@ -10,6 +10,7 @@ import bellSlash from "../../assets/bell-slash.svg";
 import magnifyingGlass from "../../assets/magnifyingglass.svg";
 import { SwipeRow, type SwipeAction } from "../components/Swipe";
 import { nav } from "../nav";
+import { message } from "../scope";
 
 export function BotList() {
   const refreshing = signal(false);
@@ -279,7 +280,7 @@ async function confirmDelete(bot: string, name: string) {
 /** Shows what went wrong in an alert titled `title`. */
 function showError(title: string) {
   return (error: unknown) => {
-    const description = error instanceof Error ? error.message : String(error);
+    const description = message(error);
     AlertDialog.show({ title, description, actions: [{ id: "ok", label: "OK", role: "cancel" }] });
   };
 }

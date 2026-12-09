@@ -5,6 +5,7 @@ import { Button, NavPage } from "nsh/base";
 import { Cards, type SkillFileItem, type SkillFiles as Files } from "else-native";
 import { Card, Chevron, Section, separated } from "../components/Grouped";
 import { nav } from "../nav";
+import { message } from "../scope";
 
 type Load = { kind: "loading" } | { kind: "failed"; message: string } | { kind: "loaded"; files: Files };
 
@@ -12,7 +13,7 @@ export function SkillFiles(props: { bot: string; askKey: string; title: string }
   const load = signal<Load>({ kind: "loading" });
   Cards.skillFiles(props.bot, props.askKey).then(
     (files) => load.set({ kind: "loaded", files }),
-    (error) => load.set({ kind: "failed", message: error instanceof Error ? error.message : String(error) }),
+    (error) => load.set({ kind: "failed", message: message(error) }),
   );
   return (
     <NavPage title={props.title} headerLargeTitle={false}>

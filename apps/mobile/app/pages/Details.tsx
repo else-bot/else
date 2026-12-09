@@ -3,11 +3,11 @@
 // it is watching and what wakes it, and Delete. The lists come from the
 // bot's open chat, so they follow its live updates. The state is Rust's
 // (`else-native`'s `Details`); this page shows it and calls its actions.
-import { type Accessor, cleanup, effect, Scroll, Text, View } from "nsh";
+import { type Accessor, effect, Scroll, Text, View } from "nsh";
 import { AlertDialog, Button, NavPage } from "nsh/base";
 import { BotAvatar, type DetailsItem, type DetailsList, type DetailsState, Details } from "else-native";
 import { ActionRow, Card, Footnote, LinkRow, Section, Separator, SwitchRow } from "../components/Grouped";
-import { follow, message } from "../follow";
+import { message, type Scope, useScope } from "../scope";
 import { nav, type Route } from "../nav";
 
 const EMPTY: DetailsState = {
@@ -30,24 +30,25 @@ const EMPTY: DetailsState = {
   sections: [],
 };
 
-/** Opens `bot`'s details while the calling page lives (and its chat, for
- * the lists); resolves once they are open. */
-export function openDetails(bot: string): Promise<void> {
-  const opened = Details.open(bot);
-  cleanup(() => {
-    opened.then(() => Details.close(bot)).catch(() => {});
-  });
-  return opened;
+/** Opens `bot`'s details (and its chat, for the lists) while the calling
+ * page lives, and reads what `read` takes from them: the details, its
+ * rules or a routine. */
+export function useBot<S>(bot: string, read: (bot: string) => Promise<Accessor<S>>, empty: S): Scope<string, S> {
+  return useScope(
+    () => Details.open(bot).then(() => bot),
+    read,
+    (opened) => Details.close(opened),
+    empty,
+  );
 }
 
 /** `bot`'s details, live, while the calling page lives. */
 export function useDetails(bot: string): Accessor<DetailsState> {
-  const opened = openDetails(bot);
-  return follow(
-    opened.then(() => Details.state(bot)),
-    EMPTY,
-    (problem) => ({ ...EMPTY, lists: "failed", listsProblem: problem }),
-  );
+  const details = useBot(bot, (opened) => Details.state(opened), EMPTY);
+  return () => {
+    const problem = details.failed();
+    return problem === null ? details.state() : { ...EMPTY, lists: "failed", listsProblem: problem };
+  };
 }
 
 /** Closes every page of `bot`, as deleting it does. */

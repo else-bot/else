@@ -6,9 +6,8 @@ import { effect, Scroll, Text, View } from "nsh";
 import { AlertDialog, NavPage } from "nsh/base";
 import { BotRoutines, type RoutineState, type RoutineView } from "else-native";
 import { ActionRow, Card, Footnote, Section, separated, Separator, SwitchRow } from "../components/Grouped";
-import { follow } from "../follow";
 import { nav } from "../nav";
-import { openDetails } from "./Details";
+import { useBot } from "./Details";
 
 const NONE: RoutineState = {
   title: "Routine",
@@ -22,11 +21,7 @@ export function Routine(props: { bot: string; routine: string }) {
   const { bot, routine } = props;
   const route = { name: "routine", bot, routine } as const;
   const leave = () => nav().remove(nav().routes().find((r) => r.name === "routine" && r.routine === routine) ?? route);
-  const state = follow(
-    openDetails(bot).then(() => BotRoutines.routine(bot, routine)),
-    NONE,
-    () => NONE,
-  );
+  const state = useBot(bot, (opened) => BotRoutines.routine(opened, routine), NONE).state;
   // Gone from the loaded lists (deleted elsewhere, or run once): the page
   // closes.
   effect(() => {

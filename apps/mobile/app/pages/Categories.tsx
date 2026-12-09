@@ -3,18 +3,17 @@
 // picker that moves a bot into one. The server keeps them and their order
 // for every device; the bot list follows its live updates. The editor and
 // the picker are Rust's (`else-native`'s `Categories`).
-import { type Accessor, effect, Scroll, signal, untracked, View } from "nsh";
+import { effect, Scroll, signal, untracked, View } from "nsh";
 import { AlertDialog, NavPage } from "nsh/base";
 import { type CategoryEditor, type CategoryPicker, type CategoryRow, Categories } from "else-native";
-import { message, useForm } from "../components/forms";
+import { follow } from "else-native/session";
+import { message, useScope } from "../scope";
 import { ActionRow, Card, Footnote, LinkRow, NameField, OptionRow, Section, separated } from "../components/Grouped";
 import { nav, type Route } from "../nav";
 
 /** The categories, in the owner's order, each opening its editor. */
 export function CategoryList() {
-  const reader = signal<Accessor<CategoryRow[]> | null>(null);
-  Categories.list().then(reader.set);
-  const list = () => reader()?.() ?? [];
+  const list = follow<CategoryRow[]>(Categories.list(), []);
   return (
     <NavPage title="Categories" headerLargeTitle={false}>
       <Scroll class="flex-1 bg-background">
@@ -57,7 +56,7 @@ const NO_EDITOR: CategoryEditor = {
 export function CategoryEditorPage(props: { route: Extract<Route, { name: "category" }> }) {
   const route = props.route;
   const isNew = route.category === null;
-  const form = useForm(
+  const form = useScope(
     () => Categories.openEditor(route.category),
     (id) => Categories.editor(id),
     (id) => Categories.close(id),
@@ -146,7 +145,7 @@ const NO_PICKER: CategoryPicker = { options: [], problem: null };
 
 /** Moves `bot` into a category, or out to Unassigned. */
 export function CategoryPickerPage(props: { bot: string }) {
-  const form = useForm(
+  const form = useScope(
     () => Categories.openPicker(props.bot),
     (id) => Categories.picker(id),
     (id) => Categories.close(id),

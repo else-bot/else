@@ -5,7 +5,7 @@
 import { Scroll, Text, View } from "nsh";
 import { NavPage } from "nsh/base";
 import { BotModel, type ModelState, type OptionItem, type PickList } from "else-native";
-import { useForm } from "../components/forms";
+import { useScope } from "../scope";
 import { Footnote, OptionRow, Section, separated } from "../components/Grouped";
 import { nav } from "../nav";
 
@@ -23,7 +23,7 @@ const LOADING: ModelState = {
 
 export function Model(props: { bot: string }) {
   const bot = props.bot;
-  const form = useForm(
+  const form = useScope(
     () => BotModel.open(bot),
     (id) => BotModel.state(id),
     (id) => BotModel.close(id),
@@ -34,7 +34,7 @@ export function Model(props: { bot: string }) {
     return problem === null ? form.state() : { ...LOADING, status: "failed", problem };
   };
   const save = async () => {
-    const id = form.id();
+    const id = form.handle();
     if (id === null || !(await BotModel.save(id).catch(() => false))) return;
     const page = nav()
       .routes()

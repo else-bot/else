@@ -7,19 +7,14 @@ import { Scroll, Text, View } from "nsh";
 import { AlertDialog, NavPage } from "nsh/base";
 import { BotRules, type RulesState, type VersionState } from "else-native";
 import { ActionRow, Card, Footnote, LinkRow, Section, separated } from "../components/Grouped";
-import { follow } from "../follow";
 import { nav } from "../nav";
-import { openDetails } from "./Details";
+import { useBot } from "./Details";
 
 const NO_RULES: RulesState = { loaded: false, rules: [], history: [] };
 
 export function Rules(props: { bot: string }) {
   const bot = props.bot;
-  const state = follow(
-    openDetails(bot).then(() => BotRules.rules(bot)),
-    NO_RULES,
-    () => NO_RULES,
-  );
+  const state = useBot(bot, (opened) => BotRules.rules(opened), NO_RULES).state;
   return (
     <NavPage title="Rules" headerLargeTitle={false}>
       <Scroll class="flex-1 bg-background">
@@ -85,11 +80,7 @@ const NO_VERSION: VersionState = {
 /** One version: who changed what, its diff, and Undo or Restore. */
 export function RulesVersion(props: { bot: string; version: number }) {
   const bot = props.bot;
-  const state = follow(
-    openDetails(bot).then(() => BotRules.version(bot, props.version)),
-    NO_VERSION,
-    () => NO_VERSION,
-  );
+  const state = useBot(bot, (opened) => BotRules.version(opened, props.version), NO_VERSION).state;
   const restore = async () => {
     const offered = state().restore;
     if (!offered) return;

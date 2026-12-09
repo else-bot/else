@@ -2,28 +2,27 @@
 // who wrote it and its text; a tap shows the message among its neighbours,
 // as iOS Messages shows a search result in context. The search is Rust's
 // (`else-native`'s `Search`); these pages show it.
-import { type Accessor, cleanup, computed, List, Scroll, signal, Text, View } from "nsh";
+import { type Accessor, computed, List, Scroll, signal, Text, View } from "nsh";
 import { Input, NavPage } from "nsh/base";
 import { type ContextMessage, type MatchView, Search, type SearchView } from "else-native";
 import { Footnote, Group, Section, separated } from "../components/Grouped";
 import { nav } from "../nav";
+import { message, useScope } from "../scope";
 
 const IDLE: SearchView = { note: "Search this chat's messages.", header: null, matches: [], footer: null };
 
 /** Opens a search of `bot`'s chat while the calling component lives; what
  * it shows, live. */
 function useSearch(bot: string): Accessor<SearchView> {
-  const reader = signal<Accessor<SearchView> | null>(null);
-  const failed = signal<string | null>(null);
-  Search.open(bot)
-    .then(() => Search.view(bot))
-    .then((read) => reader.set(read))
-    .catch((error) => failed.set(error instanceof Error ? error.message : String(error)));
-  cleanup(() => Search.close(bot));
+  const search = useScope(
+    () => Search.open(bot).then(() => bot),
+    (opened) => Search.view(opened),
+    (opened) => Search.close(opened),
+    IDLE,
+  );
   return computed(() => {
-    const problem = failed();
-    if (problem) return { ...IDLE, note: problem };
-    return reader()?.() ?? IDLE;
+    const problem = search.failed();
+    return problem ? { ...IDLE, note: problem } : search.state();
   });
 }
 
@@ -83,7 +82,7 @@ export function Match(props: { bot: string; item: string; seq: number }) {
   const loaded = signal<Loaded>({ kind: "loading" });
   Search.context(props.bot, props.item, props.seq).then(
     (view) => loaded.set({ kind: "shown", view }),
-    (error) => loaded.set({ kind: "failed", message: error instanceof Error ? error.message : String(error) }),
+    (error) => loaded.set({ kind: "failed", message: message(error) }),
   );
   const shown = computed(() => {
     const now = loaded();

@@ -34,7 +34,8 @@ wording of every screen, and TSX lays them out.
 - `ts/session.ts`: shared TSX, imported as `else-native/session`. It has
   the `link`, `bots` and `botList` accessors (TSX signals that follow the
   Rust ones once `ready` resolves, since dev builds have no top-level
-  await) and the connect form's logic (`connectForm()`).
+  await), `follow` for any Rust accessor that arrives as a Promise, and
+  the connect form's logic (`connectForm()`).
 
 Off iOS, and on iOS builds without a Keychain group (the simulator), the
 owner key falls back to NSH storage, which TSX can read too. The desktop

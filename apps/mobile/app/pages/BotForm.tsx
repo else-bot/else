@@ -10,7 +10,7 @@ import { AlertDialog, Button, createNavStack, Dialog, NavPage, NavStack } from "
 import { Haptics } from "nsh/mobile";
 import { type AvatarChoice, BotAvatar, type BotFormState, BotForms, type OptionItem, type PickList, type ProfileLists } from "else-native";
 import { bots } from "else-native/session";
-import { type Form, message, useForm } from "../components/forms";
+import { type Form, message, useScope } from "../scope";
 import { Group, LinkRow, NameField, OptionRow, Problem, Section, separated } from "../components/Grouped";
 import { closeSheet, nav, sheet, type SheetRoute } from "../nav";
 
@@ -37,7 +37,7 @@ type SheetPage = "form" | "model";
 
 function Presented(props: { route: SheetRoute }) {
   const route = props.route;
-  const form = useForm(
+  const form = useScope(
     () => (route.name === "new-bot" ? BotForms.openNew() : BotForms.openEdit(route.bot)),
     (id) => BotForms.state(id),
     (id) => BotForms.close(id),

@@ -4,6 +4,7 @@ import { Scroll, signal, Text, View } from "nsh";
 import { NavPage } from "nsh/base";
 import { type EmailView, Mail } from "else-native";
 import { Footnote, Group, LinkRow, Section, separated, ValueRow } from "../components/Grouped";
+import { message } from "../scope";
 
 type Loaded = { kind: "loading" } | { kind: "failed"; message: string } | { kind: "shown"; email: EmailView };
 
@@ -11,7 +12,7 @@ export function Email(props: { mail: string; title: string }) {
   const loaded = signal<Loaded>({ kind: "loading" });
   Mail.read(props.mail).then(
     (email) => loaded.set({ kind: "shown", email }),
-    (error) => loaded.set({ kind: "failed", message: error instanceof Error ? error.message : String(error) }),
+    (error) => loaded.set({ kind: "failed", message: message(error) }),
   );
   return (
     <NavPage title={props.title} headerLargeTitle={false}>
@@ -39,7 +40,7 @@ function Shown(props: { mail: string; email: EmailView }) {
     status.set({ running: true, line: `Downloading ${name}…` });
     Mail.openAttachment(props.mail, email.parts[index], name).then(
       () => status.set(null),
-      (error) => status.set({ running: false, line: error instanceof Error ? error.message : String(error) }),
+      (error) => status.set({ running: false, line: message(error) }),
     );
   };
   return (

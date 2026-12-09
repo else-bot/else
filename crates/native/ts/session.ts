@@ -1,17 +1,32 @@
 // The connected server's state and the connect form's logic, for both
 // apps' TSX screens. The state lives in Rust (`src/session.rs`); these are
 // its accessors and the calls that change it.
-import { type Accessor, cleanup, computed, effect, signal } from "nsh";
+import { type Accessor, cleanup, computed, signal } from "nsh";
 import { type BotItem, type BotList, type LinkState, Session } from "else-native";
 
-// The Rust accessors arrive as Promises, and dev builds have no top-level
-// await: each is mirrored in a TSX signal once it has come (`ready`).
-function mirror<T>(initial: T, accessor: Promise<Accessor<T>>): [Accessor<T>, Promise<void>] {
-  const value = signal(initial);
-  const arrived = accessor.then((read) => {
-    effect(() => value.set(read()));
+/** Rust state that arrives as a Promise of an accessor (dev builds have
+ * no top-level await): its value once it has come, `empty` until then, and
+ * what `failed` makes of why it did not come. */
+export function follow<T>(
+  accessor: Promise<Accessor<T>>,
+  empty: T,
+  failed: (problem: string) => T = () => empty,
+): Accessor<T> {
+  const reader = signal<Accessor<T> | null>(null);
+  const problem = signal<string | null>(null);
+  accessor
+    .then((read) => reader.set(read))
+    .catch((error) => problem.set(error instanceof Error ? error.message : String(error)));
+  return computed(() => {
+    const why = problem();
+    if (why !== null) return failed(why);
+    return reader()?.() ?? empty;
   });
-  return [value, arrived];
+}
+
+// Each accessor below follows Rust's once it has come (`ready`).
+function mirror<T>(initial: T, accessor: Promise<Accessor<T>>): [Accessor<T>, Promise<void>] {
+  return [follow(accessor, initial), accessor.then(() => {})];
 }
 
 const [linkValue, linkReady] = mirror<LinkState>(
