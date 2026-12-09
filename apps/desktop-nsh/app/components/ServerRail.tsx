@@ -1,0 +1,231 @@
+// The server rail on the window's edge: one icon per saved server with a
+// short name under it, in the order the owner drags them into, and Add at
+// the bottom. Each icon carries its server's unread replies (top right),
+// the requests waiting on the owner (bottom left), and its health (bottom
+// right); a server that does not answer shows its last counts dimmed.
+// Primary+1…9 open the first nine; the hover card names each one's keys.
+import { keymap, type PanEvent, signal, Text, View } from "nsh";
+import { Button as BaseButton, HoverCard } from "nsh/base";
+import { isAvailable, Menu, type MenuItem } from "nsh/desktop";
+import type { ServerEntry } from "else-native";
+import {
+  detail,
+  openServer,
+  openServerDialog,
+  openSlot,
+  removeServer,
+  servers,
+  shiftServer,
+  toggleSwitcher,
+} from "../servers";
+import { Servers } from "else-native";
+import { label } from "../ui/Button";
+import { alertProblem } from "../ui/Dialog";
+import { Icon } from "../ui/Icon";
+import { ServerIcon } from "./ServerIcon";
+
+const ICON = 40;
+/** A row's height, icon and name with their gaps: what a drag moves by. */
+const ROW = 66;
+
+export function ServerRail() {
+  keymap.bind({
+    "mod+1": () => openSlot(1),
+    "mod+2": () => openSlot(2),
+    "mod+3": () => openSlot(3),
+    "mod+4": () => openSlot(4),
+    "mod+5": () => openSlot(5),
+    "mod+6": () => openSlot(6),
+    "mod+7": () => openSlot(7),
+    "mod+8": () => openSlot(8),
+    "mod+9": () => openSlot(9),
+    "mod+k": toggleSwitcher,
+  });
+  // The server being dragged.
+  const dragged = signal<string | null>(null);
+  return (
+    <View role="list" accessibilityLabel="Servers" class="w-[76px] border-r border-sidebar-border bg-rail">
+      <View class="flex-1 gap-1 px-1.5 pt-2">
+        {() =>
+          servers().map((entry, at) => (
+            <RailItem entry={entry} at={at} dragged={dragged()} onDrag={(on) => dragged.set(on ? entry.id : null)} />
+          ))
+        }
+      </View>
+      <BaseButton
+        onPress={() => openServerDialog({ kind: "add" })}
+        accessibilityLabel="Add a server"
+        testID="rail-add"
+        class="group mx-1.5 my-2 cursor-pointer items-center gap-[5px] rounded-[10px] py-2"
+      >
+        <View class="size-10 items-center justify-center rounded-[11px] border border-dashed border-border">
+          <Icon name="plus" tone="muted" />
+        </View>
+        <Text class="text-[9.5px] text-muted-foreground group-hover:text-foreground">Add</Text>
+      </BaseButton>
+    </View>
+  );
+}
+
+function RailItem(props: {
+  entry: ServerEntry;
+  at: number;
+  dragged: string | null;
+  onDrag: (dragging: boolean) => void;
+}) {
+  const entry = () => props.entry;
+  const dragging = () => props.dragged === entry().id;
+  const a11y = () =>
+    [entry().name, entry().health === "connecting" ? "Connecting…" : entry().status, entry().summary]
+      .filter(Boolean)
+      .join(". ");
+  // A drag moves the server by whole rows once released.
+  const dropped = (e: PanEvent) => {
+    const by = Math.round(e.translation.y / ROW);
+    props.onDrag(false);
+    if (e.cancelled || by === 0) return;
+    const list = servers();
+    const to = list[Math.min(Math.max(props.at + by, 0), list.length - 1)];
+    if (to && to.id !== entry().id) {
+      Servers.reorder(entry().id, to.id).catch(alertProblem("Couldn't move the server"));
+    }
+  };
+  const button = (
+    <BaseButton
+      onPress={() => {
+        Servers.remember(entry().id, null).catch(() => {});
+        openServer(entry().id);
+      }}
+      onContextMenu={(e) => openServerMenu(entry(), props.at, e.pagePosition)}
+      accessibilityLabel={a11y()}
+      accessibilityState={{ selected: entry().active }}
+      testID={`rail-${entry().id}`}
+      class={`cursor-pointer items-center gap-2 rounded-[10px] px-0.5 pt-2 pb-[7px] ${
+        entry().active ? "bg-selected" : "hover:bg-hover"
+      } ${dragging() ? "opacity-50" : ""}`}
+    >
+      <Face entry={entry()} />
+      <Text
+        class={`line-clamp-1 w-[60px] text-center text-[9.5px] leading-[11px] ${
+          entry().active ? "font-semibold text-foreground" : "text-muted-foreground"
+        }`}
+      >
+        {entry().name}
+      </Text>
+    </BaseButton>
+  );
+  return (
+    <View onPanStart={() => props.onDrag(true)} onPanEnd={dropped}>
+      <HoverCard
+        placement="right"
+        align="start"
+        offset={8}
+        openDelay={400}
+        open={props.dragged ? false : undefined}
+        popupClass="rounded-(--radius) border border-border bg-popover shadow-md"
+        trigger={button}
+      >
+        <RailCard entry={entry()} />
+      </HoverCard>
+    </View>
+  );
+}
+
+/** The icon with its badges. */
+function Face(props: { entry: ServerEntry }) {
+  const entry = () => props.entry;
+  const dot = () => {
+    switch (entry().health) {
+      case "online":
+        return "bg-success";
+      case "unauthorized":
+      case "incompatible":
+        return "bg-warning";
+      default:
+        return "";
+    }
+  };
+  return (
+    <View style={{ width: ICON, height: ICON }}>
+      <View class={entry().health === "offline" && !entry().active ? "opacity-60" : ""}>
+        <ServerIcon face={entry().icon} size={ICON} />
+      </View>
+      <If when={entry().unreadLabel}>
+        {(count) => (
+          <View
+            class={`absolute -top-1.5 -right-1.5 h-4 min-w-4 items-center justify-center rounded-full border-2 border-rail px-1 ${
+              entry().stale ? "bg-muted" : "bg-primary"
+            }`}
+          >
+            <Text class={`text-[9px] font-bold ${entry().stale ? "text-muted-foreground" : "text-primary-foreground"}`}>
+              {count()}
+            </Text>
+          </View>
+        )}
+      </If>
+      <If when={entry().waiting > 0}>
+        <View
+          class={`absolute -bottom-1.5 -left-1.5 h-4 min-w-4 items-center justify-center rounded-full border-2 border-rail px-1 ${
+            entry().stale ? "bg-muted" : "bg-warning"
+          }`}
+        >
+          <Text class="text-[9px] font-bold text-background">{entry().waiting}</Text>
+        </View>
+      </If>
+      <View
+        accessibilityElementsHidden
+        class={`absolute -right-[3px] -bottom-[3px] size-3.5 items-center justify-center rounded-full bg-rail`}
+      >
+        <View
+          class={`size-2 rounded-full ${dot() || "border-[1.5px] border-muted-foreground"} ${
+            entry().health === "connecting" || entry().health === "checking" ? "opacity-60" : ""
+          }`}
+        />
+      </View>
+    </View>
+  );
+}
+
+/** The hover card: name, health, what the bots want, address and keys. */
+function RailCard(props: { entry: ServerEntry }) {
+  const entry = () => props.entry;
+  const more = () => Math.max(entry().requests.length - 3, 0);
+  return (
+    <View class="max-w-[260px] gap-1 px-3 py-2">
+      <View class="flex-row items-center gap-2">
+        <Text class="text-[13px] font-semibold text-popover-foreground">{entry().name}</Text>
+        <If when={entry().slot}>
+          {(slot) => <Text class="text-[11px] text-faint-foreground">{label(`mod+${slot()}`)}</Text>}
+        </If>
+      </View>
+      <Text class="text-xs text-muted-foreground">{entry().health === "connecting" ? "Connecting…" : detail(entry())}</Text>
+      <If when={entry().problem}>{(why) => <Text class="line-clamp-2 text-xs text-destructive">{why()}</Text>}</If>
+      {entry()
+        .requests.slice(0, 3)
+        .map((request) => (
+          <Text class="text-xs text-warning">{request}</Text>
+        ))}
+      <If when={more() > 0}>
+        <Text class="text-xs text-muted-foreground">{`and ${more()} more`}</Text>
+      </If>
+      <Text class="text-[11px] text-faint-foreground">{entry().host}</Text>
+    </View>
+  );
+}
+
+/** A server's menu: its icon, its connection, its place, removing it. */
+async function openServerMenu(entry: ServerEntry, at: number, position?: { x: number; y: number }) {
+  if (!isAvailable) return;
+  const count = servers().length;
+  const items: MenuItem[] = [
+    { label: "Change icon…", onSelect: () => openServerDialog({ kind: "icon", server: entry.id }) },
+    { label: "Edit connection…", onSelect: () => openServerDialog({ kind: "edit", server: entry.id }) },
+    { label: "Check now", onSelect: () => Servers.recheck(entry.id).catch(() => {}) },
+    { type: "separator" },
+    { label: "Move up", disabled: at === 0, onSelect: () => shiftServer(entry.id, -1) },
+    { label: "Move down", disabled: at + 1 >= count, onSelect: () => shiftServer(entry.id, 1) },
+    { type: "separator" },
+    { label: "Remove connection…", onSelect: () => removeServer(entry) },
+  ];
+  await Menu.popup(items, position);
+}
