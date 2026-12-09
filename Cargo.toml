@@ -1,5 +1,5 @@
 [workspace]
-members = ["apps/api", "apps/desktop", "crates/client", "crates/plain-text", "crates/tailnet", "crates/visual", "crates/wire"]
+members = ["apps/api", "crates/client", "crates/plain-text", "crates/tailnet", "crates/visual", "crates/wire"]
 exclude = ["crates/native", "crates/native-desktop"]
 resolver = "3"
 
@@ -9,7 +9,6 @@ edition = "2024"
 rust-version = "1.100"
 
 [workspace.dependencies]
-else-client = { path = "crates/client" }
 else-plain-text = { path = "crates/plain-text" }
 else-tailnet = { path = "crates/tailnet" }
 else-visual = { path = "crates/visual" }
@@ -48,6 +47,3 @@ unused_dependencies = "warn"
 [profile.dev]
 debug = 0
 
-# Table scrollbar (#460) and wrapped-row selection (#485), pinned until they land upstream.
-[patch.crates-io]
-gpui-base = { git = "https://github.com/else-bot/gpui-kit", rev = "f7ea1221e882d424263727596b909c040534b2de" }
