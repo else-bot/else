@@ -90,18 +90,17 @@ pub fn use_label(connection: &Connection) -> String {
 /// How to scan the WhatsApp code.
 pub const SCAN_HELP: &str = "In WhatsApp on the phone that has your account, open Settings → Linked devices → Link a device, then scan this code.";
 
-/// Follows setup `setup`'s WhatsApp pairing: the server answers once it
-/// changed past the revision the card has. `show` gets each state and
+/// Follows a WhatsApp pairing, a setup card's or a signed-out connection's
+/// (`target`): the server answers once it changed past the revision shown. `show` gets each state and
 /// returns false once no one shows it; `failed` gets why a call failed (or
 /// none once one works), with the same answer. A failed call starts the
 /// pairing again after three seconds.
 pub async fn follow_pairing(
     client: Arc<Client>,
-    setup: Uuid,
+    target: PairingTarget,
     show: impl Fn(Pairing) -> bool,
     failed: impl Fn(Option<String>) -> bool,
 ) {
-    let target = PairingTarget::Setup(setup);
     let mut next: Result<PairingView, ClientError> =
         client.clone().start_social_pairing(target).await;
     loop {
