@@ -11,11 +11,9 @@ Agents (disposable omabox on Linux, Synthetic only, foreground until Ctrl-C):
 import argparse
 from dataclasses import dataclass
 import fcntl
-import hashlib
 import json
 import os
 from pathlib import Path
-import plistlib
 import re
 import shutil
 import signal
@@ -29,7 +27,7 @@ import urllib.request
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
-ICON = ROOT / "media/branding/icons/else-bot.icns"
+DESKTOP = ROOT / "apps/desktop"
 SCRIPT = Path(__file__).resolve()
 MARKER = ".else-dev-session"
 NAME = re.compile(r"(?!runs$)[A-Za-z0-9_-]{1,64}")
@@ -40,9 +38,7 @@ INHERITED = {"ELSE_CODEX_BIN", "ELSE_CODEX_ALLOW_UNVERIFIED", "ELSE_CLAUDE_BIN",
              "ELSE_MAX_ACTIVE_TURNS", "ELSE_SYNTHETIC_PROVIDER"}
 DARWIN = sys.platform == "darwin"
 MAC_RUN = ("dev.py run needs omabox, which is Linux only. On macOS run `scripts/dev.py api` and "
-           "`scripts/dev.py desktop` in two terminals of this checkout. Agents verifying the native "
-           "desktop use `python3 .agents/skills/verify-else/verify.py --session NAME --backend process "
-           "--api-binary PATH --desktop-binary PATH`; see .agents/skills/verify-else/native-desktop.md")
+           "`scripts/dev.py desktop` in two terminals of this checkout.")
 
 
 class Refused(Exception):
@@ -103,35 +99,6 @@ def published_url(data, pid):
     return manifest["url"]
 
 
-def publish_app(binary, root, identifier, name):
-    """Publish a complete, immutable macOS app and return its executable."""
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    staged = root / f".staging-{uuid.uuid4().hex}"
-    contents = staged / f"{name}.app/Contents"
-    try:
-        (contents / "MacOS").mkdir(parents=True)
-        shutil.copy2(binary, contents / "MacOS/else-desktop")
-        (contents / "Resources").mkdir()
-        shutil.copy2(ICON, contents / "Resources" / ICON.name)
-        (contents / "Info.plist").write_bytes(plistlib.dumps({
-            "CFBundleIdentifier": identifier, "CFBundleName": name, "CFBundleDisplayName": name,
-            "CFBundleExecutable": "else-desktop", "CFBundlePackageType": "APPL",
-            "CFBundleIconFile": ICON.name,
-            "NSHighResolutionCapable": True}))
-        digest = hashlib.sha256()
-        for part in ("MacOS/else-desktop", "Info.plist", f"Resources/{ICON.name}"):
-            with (contents / part).open("rb") as source:
-                digest.update(hashlib.file_digest(source, "sha256").digest())
-        final = root / digest.hexdigest()[:16]
-        try:
-            staged.rename(final)
-        except OSError:
-            require(final.is_dir(), f"cannot publish {final}")
-        return final / f"{name}.app/Contents/MacOS/else-desktop"
-    finally:
-        shutil.rmtree(staged, ignore_errors=True)
-
-
 def try_lock(path, create):
     """An exclusively flocked descriptor, None when another process holds it, or 0 when absent."""
     flags = os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC | (os.O_CREAT if create else 0)
@@ -165,12 +132,6 @@ class Session:
     token_file = property(lambda self: self.data / "owner-token")
     lock_path = property(lambda self: self.state.parent / f".{self.state.name}.lock")
     owner = property(lambda self: {"checkout": str(self.checkout), "session": self.name})
-    label = property(lambda self: f"else.bot · {self.checkout.name} · {self.name} · {self.bundle_id[-6:]}")
-    bundle_id = property(lambda self: "bot.else.dev." + hashlib.sha256(
-        json.dumps([str(self.checkout), self.name, str(self.state)]).encode()).hexdigest()[:16])
-
-    def app(self, binary):
-        return publish_app(binary, self.state / "apps", self.bundle_id, self.label)
 
     def env(self, host_providers):
         env = clean_env(host_providers)
@@ -377,8 +338,6 @@ def desktop_env(session, url):
     env = clean_env(host_providers=False)
     env.update(ELSE_API_URL=url, ELSE_OWNER_TOKEN_FILE=str(session.token_file),
                ELSE_DESKTOP_CONFIG_FILE=str(session.desktop_profile(url)))
-    if DARWIN:
-        env["ELSE_DESKTOP_TITLE"] = session.label
     return env
 
 
@@ -404,7 +363,7 @@ def owned_window(box, pid, alive, timeout=60):
         windows = json.loads(subprocess.check_output(["omabox", "windows", "-b", box, "--json"],
                                                     cwd=ROOT, text=True))
         mine = [w["address"] for w in windows if w.get("pid") == pid]
-        foreign = [w["address"] for w in windows if w.get("class") == "else-bot" and w.get("pid") != pid]
+        foreign = [w["address"] for w in windows if w.get("class") == "bot.else.desktop" and w.get("pid") != pid]
         require(len(mine) <= 1 and not foreign,
                 f"refusing ambiguous windows in {box}: pid {pid} owns {mine}, others {foreign}")
         return mine[0] if mine else None
@@ -415,7 +374,8 @@ def run_box(args):
     """Agent GUI testing: a new isolated omabox owning its API, desktop, state, and evidence."""
     require(shutil.which("omabox"), MAC_RUN if DARWIN else "omabox is required; read the omabox skill first")
     api = build("else-api", args.api_binary)
-    desktop = None if args.api_only else build("else-desktop", args.desktop_binary)
+    # The desktop is an NSH app: its runner reads nsh/ beside it, so its directory is mounted.
+    desktop = str(Path(args.desktop_binary).resolve()) if args.desktop_binary else None
     mounts = {str(Path(api).parent)} | ({str(Path(desktop).parent)} if desktop else set())
     if not args.api_binary:
         # Dev builds read age's translations from the dependency source at runtime.
@@ -514,7 +474,9 @@ def main(argv=None):
     common.add_argument("--session", default="default", help="session name (default: default)")
     common.add_argument("--dir", help="explicit state directory; still refuses one another session owns")
     common.add_argument("--api-binary", help="use this else-api instead of building it")
-    common.add_argument("--desktop-binary", help="use this else-desktop instead of building it")
+    common.add_argument("--desktop-binary",
+                        help="run this packaged desktop runner (`nsh package` in apps/desktop: else.bot/elsebot, "
+                             "or else.bot.app/Contents/MacOS/elsebot) instead of `nsh run`")
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
     for name, text in [("reset", "recreate this session's state and run setup"),
@@ -525,8 +487,8 @@ def main(argv=None):
                        ("drop", "remove this session's state")]:
         commands.add_parser(name, parents=[common], help=text)
     commands.add_parser("sql", parents=[common], help="read-only SQL on the session database").add_argument("query")
-    commands.add_parser("run", parents=[common], help="agent GUI testing in a new isolated omabox").add_argument(
-        "--api-only", action="store_true")
+    commands.add_parser("run", parents=[common],
+                        help="agent GUI testing in a new isolated omabox (the desktop only with --desktop-binary)")
     tests = commands.add_parser("test", help="workspace tests in a new isolated omabox, with durable logs")
     tests.add_argument("-p", "--package", help="test only this Cargo package")
     tests.add_argument("--test", help="test only this integration target")
@@ -569,11 +531,16 @@ def main(argv=None):
         require(os.environ.get("WAYLAND_DISPLAY") != "omabox-guard",
                 "no display here (omabox guard): run the desktop from your own terminal, or use `dev.py run`")
         url = session.doctor()["url"]
-        binary = build("else-desktop", args.desktop_binary)
-        if DARWIN:
-            binary = str(session.app(binary))
-        os.chdir("/")
-        os.execve(binary, [binary], desktop_env(session, url))
+        env = desktop_env(session, url)
+        if args.desktop_binary:
+            binary = str(Path(args.desktop_binary).resolve())
+            os.chdir("/")
+            os.execve(binary, [binary], env)
+        # The NSH app from this checkout, with hot reload; NSH names the
+        # CLI it was built for in apps/desktop/nsh.lock.
+        nsh = os.environ.get("NSH", "nsh")
+        os.chdir(DESKTOP)
+        os.execvpe(nsh, [nsh, "run", "App.tsx", "--target", "macos" if DARWIN else "linux"], env)
     elif args.command == "curl":
         url = session.doctor()["url"]
         require(not any(re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", a) or a in ("--next", "-:") for a in extra),
