@@ -82,9 +82,11 @@ pub(crate) fn room(bot: Uuid) -> Result<Rc<Room>, String> {
     Ok(Rc::clone(&**ROOMS.get(&bot)?))
 }
 
-/// The chat `lease` holds, while that lease is open.
-pub(crate) fn leased(lease: Lease) -> Result<Rc<Room>, String> {
-    Ok(Rc::clone(&**ROOMS.leased(lease)?))
+/// The chat `lease` holds and the page's owner for what it reads, while
+/// that lease is open.
+pub(crate) fn leased(lease: Lease) -> Result<(Rc<Room>, Owner), String> {
+    let lent = ROOMS.leased(lease)?;
+    Ok((Rc::clone(&**lent), lent.page()))
 }
 
 /// Whether `room` is still `bot`'s open chat, not closed or replaced.

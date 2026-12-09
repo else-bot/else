@@ -16,14 +16,15 @@ use uuid::Uuid;
 
 use super::model::{self, ProfileInfo};
 use super::routine::Change;
-use crate::scopes::{Lease, Registry, Scope, Scopes};
+use crate::scopes::{Lease, Lent, Registry, Scope, Scopes};
 use crate::session::{self, Chat};
 
 /// Requests by what they act on.
 type Requests<K, Op> = RefCell<HashMap<K, Signal<Request<Op>>>>;
 
 /// A bot's open data. Each state handed to TSX is a memo made per call
-/// under its owner, as forms and searches make theirs, and goes with it.
+/// under the owner of the lease that asked, so it goes when that page
+/// closes, not when the last page of the bot does.
 pub struct OpenBot {
     pub bot: Uuid,
     /// The room's owner, live until every room closes (a server switch).
@@ -49,8 +50,9 @@ pub fn get(bot: Uuid) -> Result<Rc<Scope<OpenBot>>, String> {
     OPEN.get(&bot)
 }
 
-/// The open data `lease` holds, while that lease is open.
-pub fn leased(lease: Lease) -> Result<Rc<Scope<OpenBot>>, String> {
+/// The open data `lease` holds, with the page's owner for what it reads,
+/// while that lease is open.
+pub fn leased(lease: Lease) -> Result<Lent<OpenBot>, String> {
     OPEN.leased(lease)
 }
 

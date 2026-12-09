@@ -93,7 +93,7 @@ fn open_picker(bot: Uuid) -> Result<Lease, String> {
 
 /// The picker `lease` holds.
 fn leased(lease: Lease) -> Result<std::rc::Rc<Scope<Picker>>, String> {
-    PICKERS.leased(lease)
+    Ok(PICKERS.leased(lease)?.scope().clone())
 }
 
 /// Picks option `id` of `list` in the picker `lease` holds.

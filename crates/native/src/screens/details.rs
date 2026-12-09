@@ -373,9 +373,9 @@ impl Details {
     pub fn state(lease: Lease, _cx: &mut ModuleCx) -> Result<Memo<DetailsState>, String> {
         let page = bot::leased(lease)?;
         let bot = page.bot;
-        // Weak: the memo lives under the page it reads.
-        let held = Rc::downgrade(&page);
-        Ok(page.owner().run(move || {
+        // Weak: the memo reads the bot's data, which may go first.
+        let held = Rc::downgrade(page.scope());
+        Ok(page.page().run(move || {
             computed(move || {
                 held.upgrade()
                     .map(|page| details_state(bot, &page))

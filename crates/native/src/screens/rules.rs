@@ -228,7 +228,7 @@ impl BotRules {
         let bot = page.bot;
         let rules = page.rules;
         Ok(page
-            .owner()
+            .page()
             .run(move || computed(move || rules.with(|file| rules_state(bot, file)))))
     }
 
@@ -243,7 +243,7 @@ impl BotRules {
         let bot = page.bot;
         let rules = page.rules;
         let request = page.restore(number);
-        Ok(page.owner().run(move || {
+        Ok(page.page().run(move || {
             computed(move || {
                 let mut state = rules.with(|file| version_state(bot, number, file));
                 state.request = request.with(RequestStatus::of);

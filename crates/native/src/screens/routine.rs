@@ -304,8 +304,8 @@ impl BotRoutines {
         let id = parse_id(&routine, "routine")?;
         let page = bot::leased(lease)?;
         let request = page.change(id);
-        let held = Rc::downgrade(&page);
-        Ok(page.owner().run(move || {
+        let held = Rc::downgrade(page.scope());
+        Ok(page.page().run(move || {
             computed(move || {
                 let Some(held) = held.upgrade() else {
                     return RoutineState::default();

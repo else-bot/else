@@ -86,9 +86,10 @@ impl Waits {
     /// The tray of the chat `lease` holds (`Chats.open`), live; `name`
     /// names the bot until the list has it.
     pub fn tray(lease: Lease, name: String, _cx: &mut ModuleCx) -> Result<Memo<WaitTray>, String> {
-        let bot = crate::room::leased(lease)?.bot();
-        let (owner, chat, requests) = stops(bot)?;
-        Ok(owner.run(move || {
+        let (room, page) = crate::room::leased(lease)?;
+        let bot = room.bot();
+        let (_, chat, requests) = stops(bot)?;
+        Ok(page.run(move || {
             computed(move || {
                 // Follows a rename.
                 let name = session::bots().with(|b| {

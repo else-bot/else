@@ -57,7 +57,8 @@ impl Chats {
 
     /// The transcript and composer of the chat `lease` holds, live.
     pub fn state(lease: Lease, _cx: &mut ModuleCx) -> Result<Memo<ChatState>, String> {
-        Ok(leased(lease)?.state())
+        let (room, page) = leased(lease)?;
+        Ok(room.state(page))
     }
 
     /// Sends `text` with the files picked, replying to the quoted message;

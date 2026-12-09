@@ -279,12 +279,12 @@ impl Search {
     }
 
     /// What the search `lease` holds shows, live; its memo ends with the
-    /// search.
+    /// page's lease.
     pub fn view(lease: Lease, _cx: &mut ModuleCx) -> Result<Memo<SearchView>, String> {
         let page = PAGES.leased(lease)?;
         let results = page.results;
         Ok(page
-            .owner()
+            .page()
             .run(move || computed(move || results.with(SearchView::of))))
     }
 

@@ -4,7 +4,9 @@
 //! key share it.
 //!
 //! Each open hands its page a [`Lease`] of its own, which the page closes
-//! once: the scope goes when its last lease closes. A lease closed again,
+//! once: the scope goes when its last lease closes. A lease has an owner
+//! of its own too, for what one page reads of the scope (a memo), which
+//! goes when that page closes rather than with the scope. A lease closed again,
 //! or one from before a switch of servers ([`Registry::close_all`]), closes
 //! nothing, so a late close never takes a scope opened since by another
 //! page of the same key.
@@ -57,13 +59,45 @@ impl<T> Deref for Scope<T> {
     }
 }
 
+/// A scope as one lease holds it: the scope, and the page's own owner.
+pub struct Lent<T> {
+    scope: Rc<Scope<T>>,
+    page: Owner,
+}
+
+impl<T> Lent<T> {
+    /// The scope it holds.
+    pub fn scope(&self) -> &Rc<Scope<T>> {
+        &self.scope
+    }
+
+    /// The owner of what this page reads of the scope: it goes when the
+    /// lease closes, or with the scope.
+    pub fn page(&self) -> Owner {
+        self.page
+    }
+}
+
+impl<T> Deref for Lent<T> {
+    type Target = Scope<T>;
+
+    fn deref(&self) -> &Scope<T> {
+        &self.scope
+    }
+}
+
+/// An open lease: the key it holds and its page's owner.
+struct Held<K> {
+    key: K,
+    page: Owner,
+}
+
 /// The open scopes of one kind, by key, and the leases that hold them.
 pub struct Scopes<K, T> {
     /// What `get` says of a key or lease that is not open.
     closed: &'static str,
     open: RefCell<HashMap<K, Rc<Scope<T>>>>,
-    /// The key each open lease holds.
-    leases: RefCell<HashMap<Lease, K>>,
+    leases: RefCell<HashMap<Lease, Held<K>>>,
     /// The last lease handed out.
     last: Cell<Lease>,
 }
@@ -94,10 +128,12 @@ pub trait Registry<K, T> {
     /// `key`'s scope, while it is open.
     fn get(&'static self, key: &K) -> Result<Rc<Scope<T>>, String>;
 
-    /// The scope `lease` holds, while that lease is open.
-    fn leased(&'static self, lease: Lease) -> Result<Rc<Scope<T>>, String>;
+    /// The scope `lease` holds, with its page's owner, while that lease is
+    /// open.
+    fn leased(&'static self, lease: Lease) -> Result<Lent<T>, String>;
 
-    /// Closes `lease`; the last lease on a scope disposes it. Nothing when
+    /// Closes `lease` and disposes its page's owner; the last lease on a
+    /// scope disposes it. Nothing when
     /// the lease is closed already or from before [`Self::close_all`].
     fn release(&'static self, lease: Lease);
 
@@ -128,10 +164,11 @@ impl<K: Hash + Eq + Clone + 'static, T: 'static> Registry<K, T> for LocalKey<Sco
             }
         };
         scope.leases.set(scope.leases.get() + 1);
+        let (page, ()) = Owner::detached().run(|| nsh_core::element::create_root(|| ()));
         Ok(self.with(|s| {
             let lease = s.last.get().wrapping_add(1);
             s.last.set(lease);
-            s.leases.borrow_mut().insert(lease, key);
+            s.leases.borrow_mut().insert(lease, Held { key, page });
             lease
         }))
     }
@@ -146,18 +183,27 @@ impl<K: Hash + Eq + Clone + 'static, T: 'static> Registry<K, T> for LocalKey<Sco
         })
     }
 
-    fn leased(&'static self, lease: Lease) -> Result<Rc<Scope<T>>, String> {
-        let key = self.with(|s| s.leases.borrow().get(&lease).cloned());
-        match key {
-            Some(key) => self.get(&key),
+    fn leased(&'static self, lease: Lease) -> Result<Lent<T>, String> {
+        let held = self.with(|s| {
+            s.leases
+                .borrow()
+                .get(&lease)
+                .map(|held| (held.key.clone(), held.page))
+        });
+        match held {
+            Some((key, page)) => Ok(Lent {
+                scope: self.get(&key)?,
+                page,
+            }),
             None => Err(self.with(|s| s.closed.to_owned())),
         }
     }
 
     fn release(&'static self, lease: Lease) {
-        let Some(key) = self.with(|s| s.leases.borrow_mut().remove(&lease)) else {
+        let Some(Held { key, page }) = self.with(|s| s.leases.borrow_mut().remove(&lease)) else {
             return;
         };
+        page.dispose();
         let Ok(scope) = self.get(&key) else { return };
         let left = scope.leases.get().saturating_sub(1);
         scope.leases.set(left);
@@ -168,10 +214,15 @@ impl<K: Hash + Eq + Clone + 'static, T: 'static> Registry<K, T> for LocalKey<Sco
     }
 
     fn close_all(&'static self) {
-        let open: Vec<_> = self.with(|s| {
-            s.leases.borrow_mut().clear();
-            s.open.borrow_mut().drain().collect()
+        let (leases, open): (Vec<_>, Vec<_>) = self.with(|s| {
+            (
+                s.leases.borrow_mut().drain().collect(),
+                s.open.borrow_mut().drain().collect(),
+            )
         });
+        for (_, held) in leases {
+            held.page.dispose();
+        }
         for (_, scope) in open {
             scope.owner.dispose();
         }
@@ -225,6 +276,27 @@ mod tests {
         assert!(OPEN.leased(second).is_ok());
         OPEN.release(second);
         assert!(!scope.owner().is_live());
+    }
+
+    #[test]
+    fn what_a_page_reads_goes_when_its_lease_closes() {
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let first = OPEN.open(5, || Ok(signal(2))).unwrap();
+        let second = OPEN.open(5, || Ok(signal(2))).unwrap();
+        let lent = OPEN.leased(first).unwrap();
+        let value = **lent;
+        let read = lent.page().run(|| computed(move || value.get() * 10));
+        assert_eq!(read.get_untracked(), 20);
+        OPEN.release(first);
+        assert!(!lent.page().is_live(), "the page's read went with it");
+        assert!(
+            lent.owner().is_live(),
+            "the other page still holds the scope"
+        );
+        let other = OPEN.leased(second).unwrap();
+        OPEN.close_all();
+        assert!(!other.page().is_live());
     }
 
     #[test]

@@ -326,10 +326,11 @@ fn registry() -> else_client::mention::Registry {
 }
 
 impl Room {
-    /// The chat's state, live; its memo ends with the room.
-    pub fn state(self: &Rc<Self>) -> Memo<ChatState> {
+    /// The chat's state, live, under `page`, the owner of the page that
+    /// reads it.
+    pub fn state(self: &Rc<Self>, page: Owner) -> Memo<ChatState> {
         let room = Rc::clone(self);
-        self.owner.run(move || {
+        page.run(move || {
             computed(move || {
                 let registry = registry();
                 room.chat.with(|chat| {
