@@ -14,6 +14,8 @@ export function Dialog(props: {
   children?: JSX.Element;
   footer: JSX.Element;
   wide?: boolean;
+  /** The two-column dialogs (Create bot, New category), as wide as GPUI's. */
+  large?: boolean;
   testID?: string;
 }) {
   return (
@@ -26,7 +28,7 @@ export function Dialog(props: {
       animation="fade"
       backdropClass="bg-transparent"
       class={`m-auto max-w-full gap-4 rounded-(--radius-lg) border border-border bg-popover p-5 shadow-xl ${
-        props.wide ? "w-[520px]" : "w-[400px]"
+        props.large ? "w-[704px]" : props.wide ? "w-[520px]" : "w-[400px]"
       }`}
     >
       <View class="gap-1">
