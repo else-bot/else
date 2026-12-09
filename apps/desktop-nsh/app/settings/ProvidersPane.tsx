@@ -4,7 +4,7 @@
 // chosen one's card on the right. The Settings sheet (another component)
 // lays the pane out; this is the pane alone. The drafts and their saves
 // are Rust's (`ProvidersPane`).
-import { signal, Text, View } from "nsh";
+import { computed, signal, Text, View } from "nsh";
 import { type ProviderDetail, ProvidersPane as Pane, type ProvidersState } from "else-native";
 import { useScope } from "else-native/scope";
 import { Button, IconButton } from "../ui/Button";
@@ -38,37 +38,42 @@ const MODES = [
 export function ProvidersPane() {
   const scope = useScope(() => Pane.open(), (lease) => Pane.state(lease), (lease) => Pane.close(lease), EMPTY);
   const state = (): ProvidersState => scope.state();
+  const failed = computed(() => (scope.failed() !== null || state().view === "failed" ? (scope.failed() ?? state().error ?? "") : null));
+  const view = computed(() => (failed() !== null ? "failed" : state().view));
   return (
     <View class="gap-5" testID="providers-pane">
       <PaneHeading title="Providers" detail="Choose how each provider connects on this server." />
       {() => {
-        const now = state();
-        if (scope.failed() !== null || now.view === "failed") {
+        // Only the switch between the views rebuilds; the ready view reads
+        // `state()` where it is used, so a keystroke's new state keeps the
+        // card's fields (and their focus).
+        const kind = view();
+        if (kind === "failed") {
           return (
             <View class="items-start gap-2">
-              <Text class="text-sm text-warning">{scope.failed() ?? now.error ?? ""}</Text>
+              <Text class="text-sm text-warning">{failed() ?? ""}</Text>
               <Button label="Retry" onPress={() => Pane.retry().catch(() => {})} />
             </View>
           );
         }
-        if (now.view === "loading") return <Text class="text-sm text-muted-foreground">Loading provider settings…</Text>;
-        if (now.view === "empty") return <Text class="text-sm text-muted-foreground">No providers are configured.</Text>;
+        if (kind === "loading") return <Text class="text-sm text-muted-foreground">Loading provider settings…</Text>;
+        if (kind === "empty") return <Text class="text-sm text-muted-foreground">No providers are configured.</Text>;
         return (
           <View class="gap-3">
-            <If when={now.vaultError}>{(why) => <Text class="text-sm text-warning">{why()}</Text>}</If>
+            <If when={state().vaultError}>{(why) => <Text class="text-sm text-warning">{why()}</Text>}</If>
             <View class="flex-row items-stretch overflow-hidden rounded-(--radius-lg) border border-border">
               <View class="w-[220px] gap-0.5 border-r border-border bg-secondary/40 p-1.5">
-                {now.providers.map((row) => (
+                {state().providers.map((row) => (
                   <View
                     role="button"
                     accessibilityLabel={`${row.label}, ${row.route}, ${row.available ? "available" : "unavailable"}${
                       row.dirty ? ", unsaved changes" : ""
                     }`}
-                    accessibilityState={{ selected: row.id === now.selected }}
+                    accessibilityState={{ selected: row.id === state().selected }}
                     onPress={() => Pane.select(row.id).catch(() => {})}
                     testID={`provider-${row.id}`}
                     class={`cursor-pointer flex-row items-center gap-2.5 rounded-(--radius) px-2.5 py-2 hover:bg-hover ${
-                      row.id === now.selected ? "bg-selected" : ""
+                      row.id === state().selected ? "bg-selected" : ""
                     }`}
                   >
                     <Monogram label={row.label} />
@@ -85,7 +90,11 @@ export function ProvidersPane() {
                   </View>
                 ))}
               </View>
-              <If when={now.detail}>{(detail) => <Card detail={detail()} />}</If>
+              {/* One card per provider: it keeps its typed model ID while
+                  the state changes and starts empty for another provider. */}
+              <Each of={state().detail ? [state().detail!] : []} key={(detail) => detail.id}>
+                {(detail) => <Card detail={detail()} />}
+              </Each>
             </View>
           </View>
         );

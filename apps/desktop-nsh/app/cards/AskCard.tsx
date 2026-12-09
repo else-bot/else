@@ -293,20 +293,23 @@ function SecretCard(props: { bot: string; ask: AskItem }) {
         {(site) => <Text class="text-[13px] text-muted-foreground">{`For ${site()}`}</Text>}
       </If>
       <View class="gap-3">
-        {secret().env.map((name) => (
-          <View class="gap-1">
-            <Text class="font-mono text-xs text-muted-foreground">{name}</Text>
-            <Input
-              masked
-              value={values()[name] ?? ""}
-              onChange={({ value }) => values.set({ ...values(), [name]: value })}
-              autoCapitalize="none"
-              autoCorrect={false}
-              accessibilityLabel={name}
-              class="h-8 rounded-(--radius) border border-input bg-background px-2.5 text-[13px] text-foreground focus:border-ring"
-            />
-          </View>
-        ))}
+        {/* Kept by name: a new card state must not recreate a field being typed in. */}
+        <Each of={secret().env}>
+          {(name) => (
+            <View class="gap-1">
+              <Text class="font-mono text-xs text-muted-foreground">{name()}</Text>
+              <Input
+                masked
+                value={values()[name()] ?? ""}
+                onChange={({ value }) => values.set({ ...values(), [name()]: value })}
+                autoCapitalize="none"
+                autoCorrect={false}
+                accessibilityLabel={name()}
+                class="h-8 rounded-(--radius) border border-input bg-background px-2.5 text-[13px] text-foreground focus:border-ring"
+              />
+            </View>
+          )}
+        </Each>
       </View>
       <Text class="text-xs text-muted-foreground">Saved in the server's vault, where every bot can use it.</Text>
       <View class="flex-row flex-wrap justify-end gap-2">

@@ -5,6 +5,7 @@
 // too) go to the guest, and the host clipboard follows into it. The screen
 // and its states are Rust's (`Computer`, `<ComputerScreen>`).
 import {
+  cleanup,
   Clipboard,
   effect,
   type KeyEvent,
@@ -21,8 +22,9 @@ import { Dialog as BaseDialog } from "nsh/base";
 import { BotAvatar, Computer, ComputerScreen, type ComputerView, type Handoff, type Keys } from "else-native";
 import { bots } from "else-native/session";
 import { useScope } from "else-native/scope";
-import { handBack, takeOverPending, tookOver, useHandoff } from "../computer";
+import { handBack, setControlling, takeOverPending, tookOver, useHandoff } from "../computer";
 import { Button } from "../ui/Button";
+import { useModal } from "../ui/Dialog";
 import { Icon } from "../ui/Icon";
 import { Segments } from "../ui/Segments";
 
@@ -80,6 +82,7 @@ export function ComputerTab(props: { bot: string; name: string; avatarShape: str
     }
   });
   const press = () => Computer.press(bot).catch(() => {});
+  useModal(() => state().expanded);
   return (
     <View class="flex-1 gap-2 p-4" testID="computer-tab">
       <If
@@ -223,6 +226,10 @@ function Expanded(props: { bot: string; name: string; state: ComputerView; hando
     }
     controlling.set(now);
   });
+  // The app's shortcuts stand down while the keys go to the computer.
+  const focused = signal(false);
+  effect(() => setControlling(props.state.controlling && focused()));
+  cleanup(() => setControlling(false));
   const key = (e: KeyEvent, down: boolean) => {
     if (!props.state.controlling) return;
     const id = e.code !== "" ? e.code : e.key.toLowerCase();
@@ -261,8 +268,14 @@ function Expanded(props: { bot: string; name: string; state: ComputerView; hando
             size.width = e.bounds.size.width;
             size.height = e.bounds.size.height;
           }}
-          onFocus={shareClipboard}
-          onBlur={() => Computer.release(bot)}
+          onFocus={() => {
+            focused.set(true);
+            shareClipboard();
+          }}
+          onBlur={() => {
+            focused.set(false);
+            Computer.release(bot);
+          }}
           onPress={props.state.clickable ? () => Computer.press(bot).catch(() => {}) : undefined}
           onMouseMove={(e) => {
             if (props.state.controlling) Computer.pointerMove(bot, at(e.position));

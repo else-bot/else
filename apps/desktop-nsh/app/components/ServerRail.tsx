@@ -23,13 +23,15 @@ import { label } from "../ui/Button";
 import { alertProblem } from "../ui/Dialog";
 import { Icon } from "../ui/Icon";
 import { ServerIcon } from "./ServerIcon";
+import { controlling } from "../computer";
 import { hint, hintsShown } from "./serverKeys";
 
 const ICON = 40;
 /** A row's height, icon and name with their gaps: what a drag moves by. */
 const ROW = 66;
 
-export function ServerRail() {
+/** Primary+1…9 and Primary+K, while the keys are the app's. */
+function RailKeys() {
   keymap.bind({
     "mod+1": () => openSlot(1),
     "mod+2": () => openSlot(2),
@@ -42,16 +44,23 @@ export function ServerRail() {
     "mod+9": () => openSlot(9),
     "mod+k": toggleSwitcher,
   });
+  return null;
+}
+
+export function ServerRail() {
   // The server being dragged.
   const dragged = signal<string | null>(null);
   return (
     <View role="list" accessibilityLabel="Servers" class="w-[76px] border-r border-sidebar-border bg-rail">
+      <If when={!controlling()}>
+        <RailKeys />
+      </If>
       <View class="flex-1 gap-1 px-1.5 pt-2">
-        {() =>
-          servers().map((entry, at) => (
-            <RailItem entry={entry} at={at} dragged={dragged()} onDrag={(on) => dragged.set(on ? entry.id : null)} />
-          ))
-        }
+        <Each of={servers()} key={(entry) => entry.id}>
+          {(entry, at) => (
+            <RailItem entry={entry()} at={at()} dragged={dragged()} onDrag={(on) => dragged.set(on ? entry().id : null)} />
+          )}
+        </Each>
       </View>
       <BaseButton
         onPress={() => openServerDialog({ kind: "add" })}
