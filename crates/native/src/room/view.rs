@@ -60,6 +60,8 @@ pub struct OutcomeItem {
     pub retrying: bool,
     /// Why the last retry failed.
     pub retry_error: Option<String>,
+    /// It failed because the bot's model cannot run now: offer another.
+    pub switch_model: bool,
 }
 
 /// Work handed between bots.
@@ -396,6 +398,7 @@ fn outcome_item(outcome: &Outcome, room: &Room) -> OutcomeItem {
         retry_attempt: retry.map(|r| r.attempt as f64),
         retrying: request.as_ref().is_some_and(Request::busy),
         retry_error: request.and_then(|r| r.error().map(|e| session::redact_keys(e.to_owned()))),
+        switch_model: outcome.switch_model,
     }
 }
 

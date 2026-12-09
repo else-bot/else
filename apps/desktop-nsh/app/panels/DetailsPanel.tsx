@@ -3,7 +3,7 @@
 // reminders, what it watches and what wakes it, and Delete. The model, the
 // rules, a version and a routine open inside the panel, with Back. The
 // state is Rust's (`Details`, `BotModel`, `BotRules`, `BotRoutines`).
-import { type Accessor, effect, Scroll, signal, Text, View } from "nsh";
+import { type Accessor, effect, Scroll, signal, Text, untracked, View } from "nsh";
 import { isAvailable, Menu } from "nsh/desktop";
 import { BotAvatar, type DetailsItem, type DetailsState, Details } from "else-native";
 import { type Scope, useScope } from "else-native/scope";
@@ -12,6 +12,7 @@ import { Button, IconButton } from "../ui/Button";
 import { alertProblem, confirm } from "../ui/Dialog";
 import { Switch } from "../ui/Switch";
 import { Note, Problem } from "../ui/Text";
+import { modelRequest } from "../components/switchModel";
 import { ModelView } from "./ModelView";
 import { RoutineView } from "./RoutineView";
 import { RulesView, VersionView } from "./RulesView";
@@ -72,6 +73,11 @@ export function DetailsPanel(props: { bot: string }) {
         return "Details";
     }
   };
+  // "Switch model" in the transcript opens the Model view.
+  effect(() => {
+    const asked = modelRequest();
+    if (asked?.bot === bot && untracked(() => top().view) !== "model") untracked(() => push({ view: "model" }));
+  });
   // Back on the details, the model and rules are read again.
   effect(() => {
     Details.shown(bot, top().view === "details").catch(() => {});
