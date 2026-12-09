@@ -40,6 +40,10 @@ import maximize2 from "../../assets/icons/maximize-2.svg";
 import minimize2 from "../../assets/icons/minimize-2.svg";
 import cloud from "../../assets/icons/cloud.svg";
 import x from "../../assets/icons/x.svg";
+import undo2 from "../../assets/icons/undo-2.svg";
+import folder from "../../assets/icons/folder.svg";
+import users from "../../assets/icons/users.svg";
+import arrowRight from "../../assets/icons/arrow-right.svg";
 // The Settings sheet's.
 import cloudUpload from "../../assets/icons/cloud-upload.svg";
 import cpu from "../../assets/icons/cpu.svg";
@@ -91,6 +95,10 @@ const ICONS = {
   "minimize-2": minimize2,
   cloud,
   x,
+  undo: undo2,
+  folder,
+  users,
+  "arrow-right": arrowRight,
   // The Settings sheet's.
   "cloud-upload": cloudUpload,
   cpu,

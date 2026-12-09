@@ -26,6 +26,7 @@ const EMPTY: BotFormState = {
   shapes: [],
   colors: [],
   model: null,
+  categories: [],
   done: null,
 };
 

@@ -617,6 +617,20 @@ pub fn stop_button(conversation: &Conversation) -> StopButton {
     }
 }
 
+/// The Stop button with the stop this app sent: Stopping while the turn
+/// it stopped (`stopping`, its request) is still the one at work, as the
+/// GPUI desktop's own stopping set.
+pub fn stop_with_sent(
+    button: StopButton,
+    stopping: Option<Uuid>,
+    active: Option<Uuid>,
+) -> StopButton {
+    match (stopping, active) {
+        (Some(sent), Some(now)) if sent == now => StopButton::Stopping,
+        _ => button,
+    }
+}
+
 /// Whether the newest item is the owner's and the bot has not started
 /// writing: shown as a typing indicator.
 pub fn thinking(conversation: &Conversation) -> bool {
