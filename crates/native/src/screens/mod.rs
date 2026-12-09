@@ -19,8 +19,8 @@ use else_client::request::Request;
 
 use crate::session;
 
-/// Closes every details page and model picker, as a switch of servers
-/// does: what they hold belongs to the old server.
+/// Closes every details page, as a switch of servers does: what they hold
+/// belongs to the old server.
 pub(crate) fn close_all() {
     page::close_all();
 }

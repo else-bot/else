@@ -15,6 +15,7 @@ mod forms;
 mod ids;
 mod mentions;
 mod room;
+mod scopes;
 mod screens;
 mod server;
 mod session;

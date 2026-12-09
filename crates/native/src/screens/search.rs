@@ -2,9 +2,6 @@
 //! who wrote it and its text; a match opens among its neighbours, as iOS
 //! Messages shows a search result in context.
 
-use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use else_wire::conversation::SearchHit;
@@ -15,6 +12,7 @@ use uuid::Uuid;
 
 use crate::api::Client;
 use crate::ids::parse_id;
+use crate::scopes::{Registry, Scopes};
 use crate::session;
 
 /// The most matches listed; the footer says how many there are.
@@ -241,21 +239,13 @@ pub struct MatchView {
 
 /// An open search page: what it found, and its newest search.
 struct Page {
-    open: Cell<u32>,
-    owner: Owner,
     results: Signal<Results>,
     /// Each search supersedes the one before: only the newest lands.
     round: Signal<u64>,
 }
 
 thread_local! {
-    static PAGES: RefCell<HashMap<Uuid, Rc<Page>>> = RefCell::default();
-}
-
-fn page(bot: Uuid) -> Result<Rc<Page>, String> {
-    PAGES
-        .with(|pages| pages.borrow().get(&bot).cloned())
-        .ok_or_else(|| "This search is closed.".to_owned())
+    static PAGES: Scopes<Uuid, Page> = Scopes::new("This search is closed.");
 }
 
 /// Searching a bot's chat. Open a search when its page shows and close it
@@ -267,43 +257,26 @@ pub struct Search;
 impl Search {
     /// Opens a search of `bot`'s chat, or counts one more page of it.
     pub fn open(bot: String, _cx: &mut ModuleCx) -> Result<(), String> {
-        let bot = parse_id(&bot, "bot")?;
-        if let Ok(page) = page(bot) {
-            page.open.set(page.open.get() + 1);
-            return Ok(());
-        }
-        // No parent: the page that asked may go before the search does.
-        let (_, page) = Owner::detached().run(|| {
-            nsh_core::element::create_root(|| Page {
-                open: Cell::new(1),
-                owner: Owner::current(),
+        PAGES.open(parse_id(&bot, "bot")?, || {
+            Ok(Page {
                 results: signal(Results::Idle),
                 round: signal(0),
             })
-        });
-        PAGES.with(|pages| pages.borrow_mut().insert(bot, Rc::new(page)));
-        Ok(())
+        })
     }
 
     /// Closes one page of `bot`'s search; the last ends it.
     pub fn close(bot: String, _cx: &mut ModuleCx) -> Result<(), String> {
-        let bot = parse_id(&bot, "bot")?;
-        let Ok(page) = page(bot) else { return Ok(()) };
-        let left = page.open.get().saturating_sub(1);
-        page.open.set(left);
-        if left == 0 {
-            PAGES.with(|pages| pages.borrow_mut().remove(&bot));
-            page.owner.dispose();
-        }
+        PAGES.release(&parse_id(&bot, "bot")?);
         Ok(())
     }
 
     /// What the search shows, live; its memo ends with the search.
     pub fn view(bot: String, _cx: &mut ModuleCx) -> Result<Memo<SearchView>, String> {
-        let page = page(parse_id(&bot, "bot")?)?;
+        let page = PAGES.get(&parse_id(&bot, "bot")?)?;
         let results = page.results;
         Ok(page
-            .owner
+            .owner()
             .run(move || computed(move || results.with(SearchView::of))))
     }
 
@@ -311,7 +284,7 @@ impl Search {
     /// search supersedes this one.
     pub fn find(bot: String, query: String, _cx: &mut ModuleCx) -> Result<(), String> {
         let bot = parse_id(&bot, "bot")?;
-        let page = page(bot)?;
+        let page = PAGES.get(&bot)?;
         let wanted = query.trim().to_owned();
         let (results, round) = (page.results, page.round);
         // A new search, even an empty one, makes any earlier one stale.
@@ -323,7 +296,7 @@ impl Search {
         }
         let server = session::current()?;
         results.set(Results::Searching);
-        page.owner.run(|| {
+        page.owner().run(|| {
             spawn(async move {
                 let outcome = match find(server.client.clone(), bot, wanted).await {
                     Results::Failed(message) => Results::Failed(session::redact_keys(message)),

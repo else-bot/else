@@ -2,11 +2,11 @@
 // and the speed, as grouped lists the way iOS Settings picks one option.
 // Save saves it to the bot. The state is Rust's (`else-native`'s
 // `BotModel`); this page shows it and calls its actions.
-import { cleanup, Scroll, Text, View } from "nsh";
+import { Scroll, Text, View } from "nsh";
 import { NavPage } from "nsh/base";
 import { BotModel, type ModelState, type OptionItem } from "else-native";
+import { useForm } from "../components/forms";
 import { Footnote, OptionRow, Section, separated } from "../components/List";
-import { follow } from "../follow";
 import { nav } from "../nav";
 
 const LOADING: ModelState = {
@@ -26,17 +26,19 @@ const LOADING: ModelState = {
 
 export function Model(props: { bot: string }) {
   const bot = props.bot;
-  const opened = BotModel.open(bot);
-  cleanup(() => {
-    opened.then(() => BotModel.close(bot)).catch(() => {});
-  });
-  const state = follow(
-    opened.then(() => BotModel.state(bot)),
+  const form = useForm(
+    () => BotModel.open(bot),
+    (id) => BotModel.state(id),
+    (id) => BotModel.close(id),
     LOADING,
-    (problem) => ({ ...LOADING, status: "failed", problem }),
   );
+  const state = () => {
+    const problem = form.failed();
+    return problem === null ? form.state() : { ...LOADING, status: "failed", problem };
+  };
   const save = async () => {
-    if (!(await BotModel.save(bot).catch(() => false))) return;
+    const id = form.id();
+    if (id === null || !(await BotModel.save(id).catch(() => false))) return;
     const page = nav()
       .routes()
       .find((r) => r.name === "model" && r.bot === bot);
@@ -50,7 +52,7 @@ export function Model(props: { bot: string }) {
           detail={item.detail}
           picked={item.picked}
           enabled={item.enabled}
-          onPress={() => BotModel.pick(bot, list, item.id)}
+          onPress={() => form.act((id) => BotModel.pick(id, list, item.id))}
         />
       )),
     );

@@ -5,7 +5,7 @@
 //! TSX reads display-ready state and calls the actions.
 
 use std::any::Any;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -24,7 +24,9 @@ use super::model::{self, ProfileInfo, Reconciled};
 use super::problem;
 use super::routine::{self, Change};
 use super::rules;
+use crate::forms;
 use crate::ids::parse_id;
+use crate::scopes::{Registry, Scope, Scopes};
 use crate::session::{self, Chat};
 use crate::tsx::wire_name;
 
@@ -218,8 +220,6 @@ type Requests<K, Op> = RefCell<HashMap<K, Signal<Request<Op>>>>;
 
 /// A bot's details while a page of it shows.
 struct Page {
-    open: Cell<u32>,
-    owner: Owner,
     /// The room's owner, live until every room closes (a server switch).
     room: Owner,
     chat: Signal<Chat>,
@@ -238,13 +238,11 @@ struct Page {
 }
 
 thread_local! {
-    static PAGES: RefCell<HashMap<Uuid, Rc<Page>>> = RefCell::default();
+    static PAGES: Scopes<Uuid, Page> = Scopes::new("These details are closed.");
 }
 
-fn page(bot: Uuid) -> Result<Rc<Page>, String> {
-    PAGES
-        .with(|pages| pages.borrow().get(&bot).cloned())
-        .ok_or_else(|| "These details are closed.".to_owned())
+fn page(bot: Uuid) -> Result<Rc<Scope<Page>>, String> {
+    PAGES.get(&bot)
 }
 
 impl Page {
@@ -252,7 +250,9 @@ impl Page {
     fn chat<R>(&self, f: impl FnOnce(&Chat) -> R) -> Option<R> {
         self.room.is_live().then(|| self.chat.with(f))
     }
+}
 
+impl Scope<Page> {
     /// The memo for `key`, made once under the page.
     fn memo<T: Clone + PartialEq + 'static>(
         &self,
@@ -267,7 +267,7 @@ impl Page {
         {
             return *memo;
         }
-        let memo = self.owner.run(make);
+        let memo = self.owner().run(make);
         self.memos.borrow_mut().insert(key, Box::new(memo));
         memo
     }
@@ -279,102 +279,84 @@ impl Page {
     ) -> Signal<Request<Op>> {
         *map.borrow_mut()
             .entry(key)
-            .or_insert_with(|| self.owner.run(|| signal(Request::Idle)))
+            .or_insert_with(|| self.owner().run(|| signal(Request::Idle)))
     }
 }
 
 fn open_page(bot: Uuid) -> Result<(), String> {
     crate::room::open(bot)?;
-    if let Ok(page) = page(bot) {
-        page.open.set(page.open.get() + 1);
-        return Ok(());
-    }
-    let (room, chat) = match crate::room::chat(bot) {
-        Ok(found) => found,
-        Err(err) => {
-            crate::room::close(bot);
-            return Err(err);
-        }
-    };
-    let (owner, page) = Owner::detached().run(|| {
-        nsh_core::element::create_root(move || {
-            let on_top = signal(true);
-            let live = move || room.is_live();
-            // Reconnecting reads again. The first read does not wait for
-            // the socket: a proxy may serve HTTP while it blocks WebSockets.
-            let reachable = computed(move || {
-                !matches!(
-                    session::live_state().get(),
-                    session::LiveState::Offline(_) | session::LiveState::Unauthorized
-                )
-            });
-            // The model is read again after each bot.updated: the bot may
-            // have changed its own model.
-            let updates = computed(move || {
-                if live() {
-                    chat.with(|c| c.conversation().map_or(0, |c| c.bot_updates()))
-                } else {
-                    0
-                }
-            });
-            let model = resource(
-                move || on_top.get().then(|| (updates.get(), reachable.get())),
-                move |_, _| async move {
-                    let server = session::current()?;
-                    model::load_profile(server.client.clone(), bot)
-                        .await
-                        .map_err(session::redact_keys)
-                },
-            );
-            // The rules are read again whenever the bot saves a new
-            // version, also while the Rules page shows them.
-            let version = computed(move || {
-                live()
-                    .then(|| chat.with(|c| c.conversation().and_then(|c| c.extras().rules_version)))
-                    .flatten()
-            });
-            let rules = resource(
-                move || Some((version.get(), on_top.get(), reachable.get())),
-                move |_, _| async move {
-                    let server = session::current()?;
-                    server
-                        .client
-                        .clone()
-                        .rules(bot)
-                        .await
-                        .map_err(|err| session::redact_keys(err.to_string()))
-                },
-            );
-            Page {
-                open: Cell::new(1),
-                owner: Owner::current(),
-                room,
-                chat,
-                on_top,
-                model,
-                rules,
-                mute: signal(Request::Idle),
-                delete: signal(Request::Idle),
-                restores: RefCell::default(),
-                changes: RefCell::default(),
-                memos: RefCell::default(),
-            }
+    PAGES
+        .open(bot, || {
+            let (room, chat) = crate::room::chat(bot)?;
+            Ok(make_page(bot, room, chat))
         })
+        .inspect_err(|_| crate::room::close(bot))
+}
+
+fn make_page(bot: Uuid, room: Owner, chat: Signal<Chat>) -> Page {
+    let on_top = signal(true);
+    let live = move || room.is_live();
+    // Reconnecting reads again. The first read does not wait for
+    // the socket: a proxy may serve HTTP while it blocks WebSockets.
+    let reachable = computed(move || {
+        !matches!(
+            session::live_state().get(),
+            session::LiveState::Offline(_) | session::LiveState::Unauthorized
+        )
     });
-    debug_assert_eq!(owner, page.owner);
-    PAGES.with(|pages| pages.borrow_mut().insert(bot, Rc::new(page)));
-    Ok(())
+    // The model is read again after each bot.updated: the bot may
+    // have changed its own model.
+    let updates = computed(move || {
+        if live() {
+            chat.with(|c| c.conversation().map_or(0, |c| c.bot_updates()))
+        } else {
+            0
+        }
+    });
+    let model = resource(
+        move || on_top.get().then(|| (updates.get(), reachable.get())),
+        move |_, _| async move {
+            let server = session::current()?;
+            model::load_profile(server.client.clone(), bot)
+                .await
+                .map_err(session::redact_keys)
+        },
+    );
+    // The rules are read again whenever the bot saves a new
+    // version, also while the Rules page shows them.
+    let version = computed(move || {
+        live()
+            .then(|| chat.with(|c| c.conversation().and_then(|c| c.extras().rules_version)))
+            .flatten()
+    });
+    let rules = resource(
+        move || Some((version.get(), on_top.get(), reachable.get())),
+        move |_, _| async move {
+            let server = session::current()?;
+            server
+                .client
+                .clone()
+                .rules(bot)
+                .await
+                .map_err(|err| session::redact_keys(err.to_string()))
+        },
+    );
+    Page {
+        room,
+        chat,
+        on_top,
+        model,
+        rules,
+        mute: signal(Request::Idle),
+        delete: signal(Request::Idle),
+        restores: RefCell::default(),
+        changes: RefCell::default(),
+        memos: RefCell::default(),
+    }
 }
 
 fn close_page(bot: Uuid) {
-    if let Ok(page) = page(bot) {
-        let left = page.open.get().saturating_sub(1);
-        page.open.set(left);
-        if left == 0 {
-            PAGES.with(|pages| pages.borrow_mut().remove(&bot));
-            page.owner.dispose();
-        }
-    }
+    PAGES.release(&bot);
     crate::room::close(bot);
 }
 
@@ -682,7 +664,7 @@ fn find_routine(page: &Page, id: Uuid) -> Option<Routine> {
 fn send_change(
     bot: Uuid,
     id: Uuid,
-    page: &Page,
+    page: &Scope<Page>,
     change: Change,
 ) -> impl Future<Output = bool> + use<> {
     let request = page.request(&page.changes, id);
@@ -840,7 +822,7 @@ impl Details {
         let request = page.request(&page.restores, version as i64);
         let rules = page.rules;
         // The resource goes with the page; a restore can outlive it.
-        let owner = page.owner;
+        let owner = page.owner();
         let refetch = move || {
             if owner.is_live() {
                 rules.refetch();
@@ -1059,23 +1041,12 @@ pub struct ModelState {
 }
 
 struct Picker {
-    open: Cell<u32>,
-    owner: Owner,
+    bot: Uuid,
     load: Resource<ProfileInfo, String>,
     choice: Signal<Option<ProfileChoice>>,
     save: Signal<Request<ProfileChoice>>,
     ready: Memo<bool>,
     state: Memo<ModelState>,
-}
-
-thread_local! {
-    static PICKERS: RefCell<HashMap<Uuid, Rc<Picker>>> = RefCell::default();
-}
-
-fn picker(bot: Uuid) -> Result<Rc<Picker>, String> {
-    PICKERS
-        .with(|p| p.borrow().get(&bot).cloned())
-        .ok_or_else(|| "The model picker is closed.".to_owned())
 }
 
 fn model_state(
@@ -1165,69 +1136,58 @@ fn model_state(
     state
 }
 
-fn open_picker(bot: Uuid) -> Result<(), String> {
-    if let Ok(picker) = picker(bot) {
-        picker.open.set(picker.open.get() + 1);
-        return Ok(());
-    }
+fn open_picker(bot: Uuid) -> Result<u32, String> {
     session::current()?;
-    let (owner, picker) = Owner::detached().run(|| {
-        nsh_core::element::create_root(move || {
-            let load = resource(
-                || Some(()),
-                move |(), _| async move {
-                    let server = session::current()?;
-                    model::load_profile(server.client.clone(), bot)
-                        .await
-                        .map_err(session::redact_keys)
-                },
-            );
-            let choice = signal(None::<ProfileChoice>);
-            let save = signal(Request::<ProfileChoice>::Idle);
-            // The picker opens on what the bot uses now, once it has loaded.
-            let opened = stored(false);
-            effect(move || {
-                if let Some(info) = load.get()
-                    && !opened.replace(true)
-                {
-                    choice.set(model::shown(&info.providers, info.saved.as_ref()));
-                }
-            });
-            // Changed from what the bot uses now, own or followed: opening
-            // the screen and tapping Save cannot pin the defaults by accident.
-            let dirty = computed(move || match load.get() {
-                Some(ProfileInfo { saved, .. }) => {
-                    let chosen = choice.get();
-                    chosen.is_some() && chosen != saved.map(|s| s.choice)
-                }
-                None => false,
-            });
-            let ready = computed(move || dirty.get() && !save.with(Request::busy));
-            let state = computed(move || {
-                let mut state = choice.with(|choice| {
-                    load.with(|info| model_state(info, load.error(), choice.as_ref()))
-                });
-                save.with(|r| {
-                    state.save_label = if r.busy() { "Saving…" } else { "Save" }.to_owned();
-                    state.save_problem = session::problem(r, model::SAVE_UNCONFIRMED);
-                });
-                state.can_save = ready.get();
-                state
-            });
-            Picker {
-                open: Cell::new(1),
-                owner: Owner::current(),
-                load,
-                choice,
-                save,
-                ready,
-                state,
+    Ok(forms::open(move || {
+        let load = resource(
+            || Some(()),
+            move |(), _| async move {
+                let server = session::current()?;
+                model::load_profile(server.client.clone(), bot)
+                    .await
+                    .map_err(session::redact_keys)
+            },
+        );
+        let choice = signal(None::<ProfileChoice>);
+        let save = signal(Request::<ProfileChoice>::Idle);
+        // The picker opens on what the bot uses now, once it has loaded.
+        let opened = stored(false);
+        effect(move || {
+            if let Some(info) = load.get()
+                && !opened.replace(true)
+            {
+                choice.set(model::shown(&info.providers, info.saved.as_ref()));
             }
-        })
-    });
-    debug_assert_eq!(owner, picker.owner);
-    PICKERS.with(|p| p.borrow_mut().insert(bot, Rc::new(picker)));
-    Ok(())
+        });
+        // Changed from what the bot uses now, own or followed: opening
+        // the screen and tapping Save cannot pin the defaults by accident.
+        let dirty = computed(move || match load.get() {
+            Some(ProfileInfo { saved, .. }) => {
+                let chosen = choice.get();
+                chosen.is_some() && chosen != saved.map(|s| s.choice)
+            }
+            None => false,
+        });
+        let ready = computed(move || dirty.get() && !save.with(Request::busy));
+        let state = computed(move || {
+            let mut state = choice
+                .with(|choice| load.with(|info| model_state(info, load.error(), choice.as_ref())));
+            save.with(|r| {
+                state.save_label = if r.busy() { "Saving…" } else { "Save" }.to_owned();
+                state.save_problem = session::problem(r, model::SAVE_UNCONFIRMED);
+            });
+            state.can_save = ready.get();
+            state
+        });
+        Picker {
+            bot,
+            load,
+            choice,
+            save,
+            ready,
+            state,
+        }
+    }))
 }
 
 /// A bot's provider and model, picked as iOS Settings picks one option:
@@ -1238,35 +1198,26 @@ pub struct BotModel;
 
 #[module]
 impl BotModel {
-    /// Opens `bot`'s model picker and reads its profile.
-    pub fn open(bot: String, _cx: &mut ModuleCx) -> Result<(), String> {
+    /// Opens `bot`'s model picker and reads its profile; its id.
+    pub fn open(bot: String, _cx: &mut ModuleCx) -> Result<u32, String> {
         open_picker(parse_id(&bot, "bot")?)
     }
 
-    /// Closes one page of the picker; the last forgets the choice.
-    pub fn close(bot: String, _cx: &mut ModuleCx) -> Result<(), String> {
-        let bot = parse_id(&bot, "bot")?;
-        if let Ok(picker) = picker(bot) {
-            let left = picker.open.get().saturating_sub(1);
-            picker.open.set(left);
-            if left == 0 {
-                PICKERS.with(|p| p.borrow_mut().remove(&bot));
-                picker.owner.dispose();
-            }
-        }
-        Ok(())
+    /// Closes the picker, forgetting the choice. A save it sent goes on.
+    pub fn close(form: u32, _cx: &mut ModuleCx) {
+        forms::close(form);
     }
 
     /// The picker, live.
-    pub fn state(bot: String, _cx: &mut ModuleCx) -> Result<Memo<ModelState>, String> {
-        Ok(picker(parse_id(&bot, "bot")?)?.state)
+    pub fn state(form: u32, _cx: &mut ModuleCx) -> Result<Memo<ModelState>, String> {
+        Ok(forms::get::<Picker>(form)?.state)
     }
 
     /// Picks an option of a list (`"provider"`, `"model"`, `"effort"` or
     /// `"speed"`); each keeps the rest of the profile when the provider
     /// still offers it.
-    pub fn pick(bot: String, list: String, id: String, _cx: &mut ModuleCx) -> Result<(), String> {
-        let picker = picker(parse_id(&bot, "bot")?)?;
+    pub fn pick(form: u32, list: String, id: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        let picker = forms::get::<Picker>(form)?;
         let Some(info) = untracked(|| picker.load.get()) else {
             return Ok(());
         };
@@ -1316,9 +1267,9 @@ impl BotModel {
     /// Saves the choice to the bot. A save whose outcome is unknown checks
     /// the server first, so it neither repeats nor overwrites a change made
     /// on another device. Whether it saved: then close the page.
-    pub async fn save(bot: String) -> Result<bool, String> {
-        let bot = parse_id(&bot, "bot")?;
-        let picker = picker(bot)?;
+    pub async fn save(form: u32) -> Result<bool, String> {
+        let picker = forms::get::<Picker>(form)?;
+        let bot = picker.bot;
         let Some(picked) = picker.choice.get_untracked() else {
             return Ok(false);
         };
@@ -1329,7 +1280,7 @@ impl BotModel {
         let load = picker.load;
         let choice = picker.choice;
         // The page may close before the answer comes.
-        let owner = picker.owner;
+        let owner = forms::owner(form)?;
         let retry = save.with_untracked(|r| r.unconfirmed_op() == Some(&picked));
         let loaded = untracked(|| load.get()).and_then(|info| info.saved);
         let client = session::current()?.client.clone();
@@ -1374,16 +1325,9 @@ impl BotModel {
     }
 }
 
-/// Closes every details page and model picker, as a switch of servers
-/// does. Their TSX pages close with the old server's screens; a late
-/// `close` then finds nothing.
+/// Closes every details page, as a switch of servers does. Their TSX
+/// pages close with the old server's screens; a late `close` then finds
+/// nothing.
 pub(super) fn close_all() {
-    let pages: Vec<_> = PAGES.with(|pages| pages.borrow_mut().drain().collect());
-    for (_, page) in pages {
-        page.owner.dispose();
-    }
-    let pickers: Vec<_> = PICKERS.with(|pickers| pickers.borrow_mut().drain().collect());
-    for (_, picker) in pickers {
-        picker.owner.dispose();
-    }
+    PAGES.close_all();
 }
