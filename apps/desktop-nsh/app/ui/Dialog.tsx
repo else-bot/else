@@ -1,0 +1,69 @@
+// A titled dialog over the window, its actions in a footer: Cancel first,
+// the primary action last. The desktops do not dim the window behind it;
+// its border and shadow set it apart. Confirmations that cannot be undone
+// use the platform's alert (`confirm`) instead.
+import type { JSX } from "nsh";
+import { Text, View } from "nsh";
+import { AlertDialog, Dialog as BaseDialog } from "nsh/base";
+
+export function Dialog(props: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  title: string;
+  description?: string | null;
+  children?: JSX.Element;
+  footer: JSX.Element;
+  wide?: boolean;
+  testID?: string;
+}) {
+  return (
+    <BaseDialog
+      open={props.open}
+      testID={props.testID}
+      onOpenChange={(e) => props.onOpenChange(e.open)}
+      accessibilityLabel={props.title}
+      accessibilityDescription={props.description ?? undefined}
+      animation="fade"
+      backdropClass="bg-transparent"
+      class={`m-auto max-w-full gap-4 rounded-(--radius-lg) border border-border bg-popover p-5 shadow-xl ${
+        props.wide ? "w-[520px]" : "w-[400px]"
+      }`}
+    >
+      <View class="gap-1">
+        <Text role="header" class="text-[15px] font-semibold text-popover-foreground">
+          {props.title}
+        </Text>
+        <If when={props.description}>
+          {(text) => <Text class="text-[13px] leading-5 text-muted-foreground">{text()}</Text>}
+        </If>
+      </View>
+      {props.children}
+      <View class="flex-row justify-end gap-2">{props.footer}</View>
+    </BaseDialog>
+  );
+}
+
+/** Asks the platform's alert whether to go ahead with `verb` (a destructive
+ * action named by its verb); true when the user chose it. */
+export async function confirm(title: string, description: string, verb: string): Promise<boolean> {
+  const { action } = await AlertDialog.show({
+    title,
+    description,
+    actions: [
+      { id: "cancel", label: "Cancel", role: "cancel" },
+      { id: "go", label: verb, role: "destructive" },
+    ],
+  });
+  return action === "go";
+}
+
+/** Says in the platform's alert why `title` did not happen. */
+export function alertProblem(title: string) {
+  return (error: unknown) => {
+    AlertDialog.show({
+      title,
+      description: error instanceof Error ? error.message : String(error),
+      actions: [{ id: "ok", label: "OK", role: "cancel" }],
+    });
+  };
+}
