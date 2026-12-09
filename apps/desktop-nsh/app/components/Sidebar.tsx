@@ -9,7 +9,7 @@ import { isAvailable, Menu, type MenuItem } from "nsh/desktop";
 import { type BotItem, type BotLine, BotAvatar, Categories, Session } from "else-native";
 import { botList, link } from "else-native/session";
 import { IconButton } from "../ui/Button";
-import { alertProblem } from "../ui/Dialog";
+import { alertProblem, confirm } from "../ui/Dialog";
 import { Icon } from "../ui/Icon";
 import { pointerOff, pointerOn } from "./warm";
 import {
@@ -20,6 +20,7 @@ import {
   moveSelection,
   newBot,
   newCategory,
+  openDialog,
   registerSidebar,
   select,
   selected,
@@ -85,6 +86,7 @@ function Line(props: { line: BotLine }) {
       {(header) => (
         <BaseButton
           onPress={() => header().collapsible && Session.toggleSection(header().section)}
+          onContextMenu={(e) => header().section && openCategoryMenu(header().section, e.pagePosition)}
           accessibilityLabel={`${header().title}, ${header().count}`}
           accessibilityState={{ expanded: header().collapsible ? !header().collapsed : undefined }}
           class={`mt-3 h-7 flex-row items-center gap-1 rounded-(--radius) px-2 ${
@@ -165,25 +167,60 @@ function BotRow(props: { bot: BotItem }) {
   );
 }
 
+/** A category's menu, as the GPUI sidebar has it: rename it, or delete it
+ * (its bots move to Unassigned). Unassigned has none. */
+async function openCategoryMenu(category: string, at?: { x: number; y: number }) {
+  if (!isAvailable) return;
+  const connected = link().session !== 0;
+  await Menu.popup(
+    [
+      {
+        label: "Rename category…",
+        disabled: !connected,
+        onSelect: () => openDialog({ kind: "category", category }),
+      },
+      { type: "separator" },
+      { label: "Delete category…", disabled: !connected, onSelect: () => deleteCategory(category) },
+    ],
+    at,
+  );
+}
+
+async function deleteCategory(category: string) {
+  const form = await Categories.openEditor(category);
+  try {
+    const prompt = await Categories.deletePrompt(form);
+    if (await confirm(prompt.title, prompt.description, "Delete")) {
+      await Categories.deleteCategory(form).catch(alertProblem("Couldn't delete the category"));
+    }
+  } catch (error) {
+    alertProblem("Couldn't delete the category")(error);
+  } finally {
+    Categories.close(form);
+  }
+}
+
 /** A bot's menu: move it, mark it read or unread, mute it, rename it or
  * delete it. Each item's label says what it does now. */
 async function openBotMenu(bot: BotItem, at?: { x: number; y: number }) {
   if (!isAvailable) return;
   const move = await moveItems(bot.id);
+  // As the GPUI bot menu: a silenced bot (muted, not waiting on the owner)
+  // has no read mark to toggle, and the main bot's Delete shows disabled.
+  const silenced = bot.muted && !bot.needsYou;
   const items: (MenuItem | false)[] = [
-    { label: "Move to", submenu: move.items },
-    { type: "separator" },
-    {
-      label: bot.read ? "Mark as Unread" : "Mark as Read",
+    { label: "Move to", submenu: move.items, disabled: !move.movable },
+    !silenced && {
+      label: bot.read ? "Mark as unread" : "Mark as read",
       onSelect: () => Session.setRead(bot.id, !bot.read).catch(alertProblem("Couldn't mark it")),
     },
     {
-      label: bot.muted ? "Unmute" : "Mute",
+      label: bot.muted ? "Unmute bot" : "Mute bot",
       onSelect: () => Session.setMuted(bot.id, !bot.muted).catch(alertProblem("Couldn't change the mute")),
     },
+    { label: "Rename bot", onSelect: () => editBot(bot.id) },
     { type: "separator" },
-    { label: "Rename…", onSelect: () => editBot(bot.id) },
-    !bot.main && { label: "Delete…", shortcut: "mod+shift+d", onSelect: () => deleteBot(bot.id) },
+    { label: "Delete bot…", shortcut: "mod+shift+d", disabled: bot.main, onSelect: () => deleteBot(bot.id) },
   ];
   await Menu.popup(items, at);
   move.done();
@@ -191,13 +228,18 @@ async function openBotMenu(bot: BotItem, at?: { x: number; y: number }) {
 
 /** The "Move to" submenu: Unassigned and each category, the bot's checked,
  * from a category picker kept open until the move it starts settles. */
-async function moveItems(bot: string): Promise<{ items: MenuItem[]; done: () => void }> {
+async function moveItems(bot: string): Promise<{ items: MenuItem[]; movable: boolean; done: () => void }> {
   const form = await Categories.openPicker(bot);
   const state = await Categories.picker(form);
   let moving = false;
-  const items: MenuItem[] = state().options.map((option) => ({
+  // The categories, then Unassigned below a separator, as the GPUI menu
+  // lists them; the bot's own place is checked and cannot be picked.
+  const options = state().options;
+  const ordered = [...options.filter((o) => o.id != null), ...options.filter((o) => o.id == null)];
+  const items: MenuItem[] = ordered.map((option) => ({
     label: option.label,
     checked: option.picked,
+    disabled: option.picked,
     onSelect: () => {
       moving = true;
       // The move's outcome shows in the list; a refusal says why.
@@ -206,7 +248,9 @@ async function moveItems(bot: string): Promise<{ items: MenuItem[]; done: () => 
         .finally(() => Categories.close(form));
     },
   }));
-  return { items, done: () => moving || Categories.close(form) };
+  const categories = options.filter((o) => o.id != null).length;
+  if (categories > 0 && categories < items.length) items.splice(categories, 0, { type: "separator" });
+  return { items, movable: categories > 0, done: () => moving || Categories.close(form) };
 }
 
 /** What the list says while it has no bots. */
