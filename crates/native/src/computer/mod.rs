@@ -45,6 +45,10 @@ fn frames() -> Signal<Frames> {
 enum Step {
     /// Read the computer's state, then stream or sleep.
     Check,
+    /// Asleep: read its state again in a while, still showing it asleep.
+    Poll,
+    /// Stream the running desktop.
+    Stream,
     /// Resume it, then stream with wake.
     Wake,
     /// Ask for an upgrade, then wait for it.
@@ -52,6 +56,36 @@ enum Step {
     /// Poll until the running upgrade ends.
     WatchUpgrade,
     Done,
+}
+
+/// How often an asleep computer is read again.
+const POLL: Duration = Duration::from_secs(3);
+
+impl Step {
+    /// What follows reading the computer's state.
+    fn after(checked: Checked) -> Self {
+        match checked {
+            Checked::Upgrading => Self::WatchUpgrade,
+            Checked::Unavailable => Self::Done,
+            Checked::Running => Self::Stream,
+            Checked::Asleep { wake: true } => Self::Wake,
+            Checked::Asleep { wake: false } => Self::Poll,
+        }
+    }
+
+    /// What the screen shows as the step starts. A poll keeps the asleep
+    /// screen, as the GPUI app does, instead of flashing "Checking".
+    fn prepare(self, viewer: &mut Viewer) {
+        match self {
+            Self::Check => viewer.begin(false),
+            Self::Wake => viewer.begin(true),
+            Self::StartUpgrade => {
+                viewer.release();
+                viewer.watch_upgrade();
+            }
+            Self::Poll | Self::Stream | Self::WatchUpgrade | Self::Done => {}
+        }
+    }
 }
 
 struct Driver {
@@ -87,6 +121,12 @@ impl Driver {
         }
     }
 
+    /// Changes the viewer for session `generation`'s answer, unless a newer
+    /// session started meanwhile: a stale answer lands nowhere.
+    fn land<R>(&self, generation: u64, f: impl FnOnce(&mut Viewer) -> R) -> Option<R> {
+        (self.generation.get() == generation).then(|| self.change(f))
+    }
+
     fn show(&self, frame: stream::Frame) {
         let src = ImageSrc::rgba(frame.width, frame.height, frame.pixels);
         frames().update(|f| {
@@ -119,49 +159,33 @@ impl Driver {
     }
 
     fn prepare(&self, step: Step) {
-        match step {
-            Step::Check => self.change(|v| v.begin(false)),
-            Step::Wake => self.change(|v| v.begin(true)),
-            Step::StartUpgrade => self.change(|v| {
-                v.release();
-                v.watch_upgrade();
-            }),
-            Step::WatchUpgrade | Step::Done => {}
-        }
+        self.change(|v| step.prepare(v));
+    }
+
+    /// Reads the computer's state for session `generation`; the step after.
+    async fn check(&self, generation: u64) -> Step {
+        let result = self.client.clone().computer(self.bot).await;
+        let landed = self.land(generation, |v| match result {
+            Ok(state) => Step::after(v.checked(state)),
+            Err(error) => {
+                v.fail(error.to_string());
+                Step::Done
+            }
+        });
+        landed.unwrap_or(Step::Done)
     }
 
     async fn step(&self, generation: u64, step: Step) -> Step {
-        let current = || self.generation.get() == generation;
         match step {
-            Step::Check => {
-                let state = match self.client.clone().computer(self.bot).await {
-                    Ok(state) => state,
-                    Err(error) => {
-                        if current() {
-                            self.change(|v| v.fail(error.to_string()));
-                        }
-                        return Step::Done;
-                    }
-                };
-                if !current() {
-                    return Step::Done;
-                }
-                match self.change(|v| v.checked(state)) {
-                    Checked::Upgrading => Step::WatchUpgrade,
-                    Checked::Unavailable => Step::Done,
-                    Checked::Running => self.stream(generation, false).await,
-                    Checked::Asleep { wake: true } => Step::Wake,
-                    Checked::Asleep { wake: false } => {
-                        timer(Duration::from_secs(3)).await;
-                        Step::Check
-                    }
-                }
+            Step::Check => self.check(generation).await,
+            Step::Poll => {
+                timer(POLL).await;
+                self.check(generation).await
             }
+            Step::Stream => self.stream(generation, false).await,
             Step::Wake => {
                 if let Err(error) = self.client.clone().resume_computer(self.bot).await {
-                    if current() {
-                        self.change(|v| v.fail(error.to_string()));
-                    }
+                    self.land(generation, |v| v.fail(error.to_string()));
                     return Step::Done;
                 }
                 self.stream(generation, true).await
@@ -169,9 +193,7 @@ impl Driver {
             Step::StartUpgrade => match self.client.clone().upgrade_computer(self.bot).await {
                 Ok(()) => Step::WatchUpgrade,
                 Err(error) => {
-                    if current() {
-                        self.change(|v| v.refuse_upgrade(error.to_string()));
-                    }
+                    self.land(generation, |v| v.refuse_upgrade(error.to_string()));
                     Step::Check
                 }
             },
@@ -186,9 +208,7 @@ impl Driver {
                             status: 400..=499, ..
                         }),
                     ) => {
-                        if current() {
-                            self.change(|v| v.fail(error.to_string()));
-                        }
+                        self.land(generation, |v| v.fail(error.to_string()));
                         return Step::Done;
                     }
                     Err(_) => {}
@@ -533,4 +553,130 @@ pub fn ComputerScreen(props: ComputerScreenProps) -> impl IntoElement {
         .inset_0()
         .object_fit(ResizeMode::Contain)
         .label("Computer screen")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use else_wire::computers::ComputerState;
+
+    fn computer(state: &str) -> ComputerState {
+        serde_json::from_value(serde_json::json!({
+            "bot_id": null, "state": state, "desired_state": "auto",
+            "desktop_available": true, "default_memory_mib": 4096,
+            "runtime_name": null, "cpus": 2, "active_leases": 0,
+            "last_used_at": null, "last_error": null,
+            "image": "else-guest:2", "latest_image": "else-guest:3", "memory_mib": 4096
+        }))
+        .unwrap()
+    }
+
+    /// A driver with no session running, as `Computer.open` makes one.
+    fn driver() -> Rc<Driver> {
+        let profile =
+            crate::server::Profile::parse("https://computer.example", &"k".repeat(43)).unwrap();
+        Rc::new(Driver {
+            bot: Uuid::from_u128(1),
+            client: crate::api::connect(&profile).unwrap(),
+            owner: Owner::detached(),
+            viewer: RefCell::new(Viewer::default()),
+            view: signal(Viewer::default().state()),
+            session: RefCell::new(None),
+            generation: Cell::new(1),
+        })
+    }
+
+    fn screen(driver: &Driver) -> (String, String) {
+        let view = driver.view.get_untracked();
+        (view.screen, view.title)
+    }
+
+    fn asleep() -> (String, String) {
+        ("asleep".into(), "Computer is asleep".into())
+    }
+
+    #[test]
+    fn an_asleep_computer_is_polled_without_leaving_the_asleep_screen() {
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let driver = driver();
+        driver.prepare(Step::Check);
+        assert_eq!(
+            screen(&driver),
+            ("loading".into(), "Checking computer…".into())
+        );
+        let next = driver.land(1, |v| Step::after(v.checked(computer("stopped"))));
+        assert_eq!(next, Some(Step::Poll));
+        driver.prepare(Step::Poll);
+        assert_eq!(screen(&driver), asleep());
+        // Still asleep at the next poll: it polls again, the screen unchanged.
+        let next = driver.land(1, |v| Step::after(v.checked(computer("stopped"))));
+        assert_eq!(next, Some(Step::Poll));
+        driver.prepare(Step::Poll);
+        assert_eq!(screen(&driver), asleep());
+        // Running at last: it streams.
+        let next = driver.land(1, |v| Step::after(v.checked(computer("running"))));
+        assert_eq!(next, Some(Step::Stream));
+    }
+
+    #[test]
+    fn a_take_over_wakes_an_asleep_computer() {
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let driver = driver();
+        driver.prepare(Step::Check);
+        // Asked while the state is being read: no wake yet, but the check
+        // that finds it asleep wakes it.
+        assert!(!driver.change(Viewer::take_over));
+        let next = driver.land(1, |v| Step::after(v.checked(computer("stopped"))));
+        assert_eq!(next, Some(Step::Wake));
+        driver.prepare(Step::Wake);
+        assert_eq!(screen(&driver), ("waking".into(), "Waking up…".into()));
+    }
+
+    #[test]
+    fn a_refused_upgrade_says_why_and_reads_the_computer_again() {
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let driver = driver();
+        driver.prepare(Step::Check);
+        driver.land(1, |v| v.checked(computer("running")));
+        driver.prepare(Step::StartUpgrade);
+        assert_eq!(
+            screen(&driver),
+            ("upgrading".into(), "Upgrading computer…".into())
+        );
+        driver.land(1, |v| v.refuse_upgrade("409: a task is running".into()));
+        driver.prepare(Step::Check);
+        let view = driver.view.get_untracked();
+        assert_eq!(view.screen, "loading");
+        assert_eq!(
+            view.upgrade.map(|note| (note.message, note.action)),
+            Some((
+                "409: a task is running".into(),
+                Some("Try upgrading again".into())
+            ))
+        );
+    }
+
+    #[test]
+    fn a_stale_sessions_answer_lands_nowhere() {
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let driver = driver();
+        driver.prepare(Step::Check);
+        driver.land(1, |v| v.checked(computer("stopped")));
+        driver.prepare(Step::Poll);
+        // A wake started session 2; session 1's late answers are dropped.
+        driver.generation.set(2);
+        driver.prepare(Step::Wake);
+        assert_eq!(
+            driver.land(1, |v| Step::after(v.checked(computer("stopped")))),
+            None
+        );
+        assert_eq!(driver.land(1, |v| v.fail("timed out".into())), None);
+        assert_eq!(screen(&driver), ("waking".into(), "Waking up…".into()));
+        assert_eq!(driver.land(2, |v| v.fail("timed out".into())), Some(()));
+        assert_eq!(driver.view.get_untracked().screen, "failed");
+    }
 }
