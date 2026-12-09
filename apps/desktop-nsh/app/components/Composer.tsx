@@ -1,0 +1,198 @@
+// The composer: Enter sends, Shift+Enter starts a new line, Escape goes
+// back to the sidebar. The files picked for the next message upload at
+// once; a reply shows what it quotes; typing @ offers bots to mention; Stop
+// shows while the bot works and nothing is typed. The message being sent,
+// its files and the quote are Rust's (`Chats`); the text is the field's.
+import { cleanup, computed, type InputRef, keymap, signal, Text, View } from "nsh";
+import { Button as BaseButton, Input } from "nsh/base";
+import { BotAvatar, type ChatState, Chats, type MentionOffer } from "else-native";
+import { focusSidebar, registerComposer } from "../store";
+import { IconButton } from "../ui/Button";
+import { alertProblem } from "../ui/Dialog";
+import { Icon } from "../ui/Icon";
+import { Chip } from "./Files";
+
+export function Composer(props: { bot: string; state: ChatState }) {
+  const composer = () => props.state.composer;
+  const draft = signal("");
+  // The selection (UTF-16 units) and whether an input method composes: a
+  // mention is offered only at a plain caret.
+  const selection = signal({ start: 0, end: 0 });
+  const composing = signal(false);
+  const focused = signal(false);
+  let field: InputRef | undefined;
+  const height = signal(20);
+  const empty = computed(() => draft().trim() === "" && composer().files.length === 0);
+  const canSend = computed(() => !empty() && composer().uploaded && !composer().sending);
+  const showStop = computed(() => props.state.busy && empty());
+
+  const send = () => {
+    if (!canSend()) return;
+    const typed = draft().trim();
+    Chats.send(props.bot, typed)
+      .then((taken) => {
+        // Only once the server took it, and only what was sent: a refused
+        // or lost message keeps its words, and words typed meanwhile stay.
+        if (taken && draft().trim() === typed) draft.set("");
+      })
+      .catch(() => {});
+  };
+
+  const offers = signal<MentionOffer[]>([]);
+  const offer = () => {
+    const { start, end } = selection();
+    if (composing()) return offers.set([]);
+    const text = draft();
+    Chats.mentionOffers(text, start, end).then(
+      (offered) => {
+        const now = selection();
+        if (!composing() && draft() === text && now.start === start && now.end === end) offers.set(offered);
+      },
+      () => offers.set([]),
+    );
+  };
+  const pick = async (bot: string) => {
+    const { start, end } = selection();
+    const text = draft();
+    const picked = await Chats.pickMention(text, start, end, bot);
+    const now = selection();
+    if (!picked || draft() !== text || now.start !== start || now.end !== end || composing()) return;
+    draft.set(picked.text);
+    field?.setSelection(picked.caret, picked.caret);
+    offers.set([]);
+    field?.focus();
+  };
+
+  const notice = () => composer().problem ?? composer().attachNotice ?? null;
+  cleanup(() => registerComposer(undefined));
+
+  return (
+    <View class="w-full items-center px-6 pb-4">
+      <View class="w-full max-w-[760px] gap-2">
+        <If when={notice()}>{(text) => <Text class="text-xs leading-4 text-destructive">{text()}</Text>}</If>
+        <If when={offers().length > 0}>
+          <View class="overflow-hidden rounded-(--radius-lg) border border-border bg-popover py-1 shadow-md">
+            {offers().map((bot) => (
+              <BaseButton
+                onPress={() => pick(bot.id)}
+                accessibilityLabel={`Mention ${bot.name}`}
+                class="cursor-pointer flex-row items-center gap-2 px-3 py-1.5 hover:bg-hover"
+              >
+                <BotAvatar shape={bot.avatarShape} color={bot.avatarColor} size={20} />
+                <Text class="text-[13px] text-popover-foreground">{bot.name}</Text>
+              </BaseButton>
+            ))}
+          </View>
+        </If>
+        <View
+          class={`gap-2 rounded-(--radius-lg) border bg-background px-3 py-2.5 shadow-sm ${
+            focused() ? "border-ring" : "border-input"
+          }`}
+        >
+          <If when={composer().quoteTitle}>
+            {(title) => (
+              <View class="flex-row items-center gap-2 border-l-2 border-primary pl-2">
+                <View class="flex-1 gap-0.5">
+                  <Text class="text-xs font-semibold text-primary">{title()}</Text>
+                  <Text class="line-clamp-2 text-xs text-muted-foreground">{composer().quotePreview ?? ""}</Text>
+                </View>
+                <IconButton icon="x" size="sm" label="Cancel reply" onPress={() => Chats.replyTo(props.bot, null)} />
+              </View>
+            )}
+          </If>
+          <If when={composer().files.length > 0}>
+            <View class="flex-row flex-wrap gap-2">
+              {composer().files.map((file) => (
+                <View class="flex-row items-center gap-0.5">
+                  <Chip
+                    name={file.name}
+                    detail={file.detail}
+                    failed={file.failed}
+                    onPress={() => file.failed && Chats.retryUpload(props.bot, file.id)}
+                  />
+                  <IconButton
+                    icon="x"
+                    size="sm"
+                    label={`Remove ${file.name}`}
+                    onPress={() => Chats.removeFile(props.bot, file.id)}
+                  />
+                </View>
+              ))}
+            </View>
+          </If>
+          <Input
+            ref={(input: InputRef) => {
+              field = input;
+              registerComposer(input);
+            }}
+            testID="composer"
+            multiline
+            submitBehavior="submit"
+            value={draft()}
+            onChange={({ value }) => {
+              draft.set(value);
+              Chats.edited(props.bot);
+              offer();
+            }}
+            onSubmit={send}
+            onSelectionChange={(range) => {
+              selection.set(range);
+              offer();
+            }}
+            onCompositionChange={({ composing: now }) => composing.set(now)}
+            onContentSizeChange={({ size }) => height.set(Math.min(Math.max(size.height, 20), 200))}
+            onFocus={() => focused.set(true)}
+            onBlur={() => focused.set(false)}
+            placeholder="Message"
+            accessibilityLabel="Message"
+            class="text-sm leading-5 text-foreground"
+            style={{ height: height() }}
+          />
+          <If when={focused()}>
+            <ComposerKeys newline={() => field?.insertText("\n")} />
+          </If>
+          <View class="flex-row items-center gap-1">
+            <IconButton
+              icon="paperclip"
+              label="Attach files"
+              onPress={() => Chats.attach(props.bot, "files").catch(alertProblem("Couldn't attach the files"))}
+            />
+            <View class="flex-1" />
+            <If
+              when={showStop()}
+              else={
+                <BaseButton
+                  onPress={send}
+                  disabled={!canSend()}
+                  accessibilityLabel="Send message"
+                  testID="send"
+                  class={`size-7 items-center justify-center rounded-full bg-primary disabled:opacity-35 ${
+                    canSend() ? "cursor-pointer hover:bg-primary-hover" : ""
+                  }`}
+                >
+                  <Icon name="arrow-up" tone="on-primary" size="md" />
+                </BaseButton>
+              }
+            >
+              <BaseButton
+                onPress={() => Chats.stop(props.bot).catch(alertProblem("Couldn't stop the work"))}
+                accessibilityLabel="Stop"
+                class="size-7 cursor-pointer items-center justify-center rounded-full bg-foreground hover:opacity-85"
+              >
+                <Icon name="square" tone="background" size="xs" />
+              </BaseButton>
+            </If>
+          </View>
+        </View>
+      </View>
+    </View>
+  );
+}
+
+/** The composer's own keys while it has the focus: Shift+Enter starts a new
+ * line (Enter sends) and Escape goes back to the sidebar. */
+function ComposerKeys(props: { newline: () => void }) {
+  keymap.bind("shift+enter", () => props.newline(), { when: "always", overFocused: true });
+  keymap.bind("escape", focusSidebar, { when: "always" });
+  return null;
+}

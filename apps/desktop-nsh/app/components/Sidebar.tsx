@@ -1,0 +1,237 @@
+// The sidebar: the brand and New Bot, the bot list in its sections (the
+// main bot, those waiting on the owner, then each category; a category
+// folds away), and New Category. Rows select a bot; the secondary button
+// opens a bot's menu. With the focus in the list, ↑ and ↓ (Ctrl+P and
+// Ctrl+N) move the selection and Enter goes to the composer.
+import { keymap, List, signal, Text, View, type ViewRef } from "nsh";
+import { Button as BaseButton } from "nsh/base";
+import { isAvailable, Menu, type MenuItem } from "nsh/desktop";
+import { type BotItem, type BotLine, BotAvatar, Categories, Session } from "else-native";
+import { botList, link } from "else-native/session";
+import { IconButton } from "../ui/Button";
+import { alertProblem } from "../ui/Dialog";
+import { Icon } from "../ui/Icon";
+import {
+  deleteBot,
+  editBot,
+  focusComposer,
+  focusSidebar,
+  moveSelection,
+  newBot,
+  newCategory,
+  registerSidebar,
+  select,
+  selected,
+} from "../store";
+
+export function Sidebar() {
+  const focused = signal(false);
+  return (
+    <View class="flex-1 bg-sidebar">
+      <View class="h-13 flex-row items-center gap-1 pr-2 pl-4">
+        <View class="flex-1 flex-row items-baseline">
+          <Text class="text-xl font-bold text-sidebar-foreground">else</Text>
+          <Text class="text-xl font-bold text-primary">.</Text>
+        </View>
+        <IconButton icon="square-pen" label="New bot" shortcut="mod+shift+n" onPress={newBot} testID="new-bot" />
+      </View>
+      <ConnectionNote />
+      <View
+        ref={(view: ViewRef) => registerSidebar(view)}
+        focusable
+        onFocusIn={() => focused.set(true)}
+        onFocusOut={() => focused.set(false)}
+        accessibilityLabel="Bots"
+        class="flex-1"
+      >
+        <If when={focused()}>
+          <ListKeys />
+        </If>
+        <List
+          each={botList().lines}
+          keyExtractor={(line) => line.key}
+          estimatedItemSize={44}
+          class="flex-1"
+          contentClass="px-2 pb-2"
+          empty={<Placeholder />}
+        >
+          {(line) => <Line line={line()} />}
+        </List>
+      </View>
+      <View class="flex-row items-center gap-1 border-t border-sidebar-border px-2 py-2">
+        <View class="flex-1" />
+        <IconButton icon="folder-plus" label="New category" shortcut="mod+shift+g" onPress={newCategory} />
+      </View>
+    </View>
+  );
+}
+
+/** The list's keys, bound while the focus is in it. */
+function ListKeys() {
+  keymap.bind({
+    down: () => moveSelection(1),
+    up: () => moveSelection(-1),
+    "ctrl+n": () => moveSelection(1),
+    "ctrl+p": () => moveSelection(-1),
+    enter: focusComposer,
+  });
+  return null;
+}
+
+function Line(props: { line: BotLine }) {
+  return (
+    <If when={props.line.header} else={<BotRow bot={props.line.bot!} />}>
+      {(header) => (
+        <BaseButton
+          onPress={() => header().collapsible && Session.toggleSection(header().section)}
+          accessibilityLabel={`${header().title}, ${header().count}`}
+          accessibilityState={{ expanded: header().collapsible ? !header().collapsed : undefined }}
+          class={`mt-3 h-7 flex-row items-center gap-1 rounded-(--radius) px-2 ${
+            header().collapsible ? "cursor-pointer hover:bg-hover" : ""
+          }`}
+        >
+          <Text class="flex-1 text-xs font-semibold text-muted-foreground">{header().title}</Text>
+          <If
+            when={header().collapsible}
+            else={
+              <View class="h-[18px] min-w-[18px] items-center justify-center rounded-full bg-secondary px-1.5">
+                <Text class="text-[11px] font-medium text-muted-foreground">{header().count}</Text>
+              </View>
+            }
+          >
+            <Icon name={header().collapsed ? "chevron-right" : "chevron-down"} tone="muted" size="xs" />
+          </If>
+        </BaseButton>
+      )}
+    </If>
+  );
+}
+
+function BotRow(props: { bot: BotItem }) {
+  const bot = () => props.bot;
+  const isSelected = () => selected() === bot().id;
+  const tone = () =>
+    bot().working
+      ? "text-primary"
+      : bot().needsYou
+        ? "text-warning"
+        : bot().problem
+          ? "text-destructive"
+          : "text-muted-foreground";
+  return (
+    <BaseButton
+      onPress={() => {
+        select(bot().id);
+        // The list takes the keyboard, as the GPUI sidebar does: ↑ and ↓ go on from here.
+        focusSidebar();
+      }}
+      onContextMenu={(e) => openBotMenu(bot(), e.pagePosition)}
+      accessibilityLabel={`${bot().name}, ${bot().subtitle}`}
+      accessibilityState={{ selected: isSelected() }}
+      testID={`bot-${bot().id}`}
+      class={`min-h-[42px] cursor-pointer flex-row items-center gap-2.5 rounded-(--radius) px-2 py-[3px] ${
+        isSelected() ? "bg-selected" : "hover:bg-hover"
+      } ${bot().muted && !isSelected() ? "opacity-60" : ""}`}
+    >
+      <View class="size-[30px] items-center justify-center">
+        <BotAvatar shape={bot().avatarShape} color={bot().avatarColor} size={26} />
+        <If when={bot().main}>
+          <View
+            accessibilityLabel="Main bot"
+            class="absolute right-0 bottom-0 size-3 items-center justify-center rounded-full bg-star"
+          >
+            <Icon name="star" tone="background" size="xs" />
+          </View>
+        </If>
+      </View>
+      <View class="flex-1 gap-px">
+        <View class="flex-row items-center gap-1">
+          <Text class="line-clamp-1 shrink text-sm font-medium text-sidebar-foreground">{bot().name}</Text>
+          <If when={bot().muted}>
+            <Icon name="bell-off" tone="muted" size="xs" label="Muted" />
+          </If>
+          <View class="flex-1" />
+          <Text class="text-xs text-faint-foreground">{bot().time}</Text>
+        </View>
+        <Text class={`line-clamp-1 text-[12.5px] leading-[17px] ${tone()}`}>{bot().subtitle}</Text>
+      </View>
+      <If when={bot().unread}>
+        <View accessibilityLabel="Unread" class="size-2 rounded-full bg-primary" />
+      </If>
+    </BaseButton>
+  );
+}
+
+/** A bot's menu: move it, mark it read or unread, mute it, rename it or
+ * delete it. Each item's label says what it does now. */
+async function openBotMenu(bot: BotItem, at?: { x: number; y: number }) {
+  if (!isAvailable) return;
+  const move = await moveItems(bot.id);
+  const items: (MenuItem | false)[] = [
+    { label: "Move to", submenu: move.items },
+    { type: "separator" },
+    {
+      label: bot.read ? "Mark as Unread" : "Mark as Read",
+      onSelect: () => Session.setRead(bot.id, !bot.read).catch(alertProblem("Couldn't mark it")),
+    },
+    {
+      label: bot.muted ? "Unmute" : "Mute",
+      onSelect: () => Session.setMuted(bot.id, !bot.muted).catch(alertProblem("Couldn't change the mute")),
+    },
+    { type: "separator" },
+    { label: "Rename…", onSelect: () => editBot(bot.id) },
+    !bot.main && { label: "Delete…", shortcut: "mod+shift+d", onSelect: () => deleteBot(bot.id) },
+  ];
+  await Menu.popup(items, at);
+  move.done();
+}
+
+/** The "Move to" submenu: Unassigned and each category, the bot's checked,
+ * from a category picker kept open until the move it starts settles. */
+async function moveItems(bot: string): Promise<{ items: MenuItem[]; done: () => void }> {
+  const form = await Categories.openPicker(bot);
+  const state = await Categories.picker(form);
+  let moving = false;
+  const items: MenuItem[] = state().options.map((option) => ({
+    label: option.label,
+    checked: option.picked,
+    onSelect: () => {
+      moving = true;
+      // The move's outcome shows in the list; a refusal says why.
+      Categories.pickCategory(form, option.id ?? null)
+        .catch(alertProblem("Couldn't move the bot"))
+        .finally(() => Categories.close(form));
+    },
+  }));
+  return { items, done: () => moving || Categories.close(form) };
+}
+
+/** What the list says while it has no bots. */
+function Placeholder() {
+  const text = () => (botList().loaded ? "No bots yet." : "Loading bots…");
+  return (
+    <View class="items-center px-4 py-10">
+      <Text class="text-center text-xs text-muted-foreground">{text()}</Text>
+    </View>
+  );
+}
+
+/** The live connection's trouble, under the brand. */
+function ConnectionNote() {
+  const text = () => {
+    const now = link();
+    if (now.live === "offline") return `Disconnected — retrying. ${now.problem ?? ""}`.trim();
+    if (now.live === "unauthorized") return "The server rejected the owner key.";
+    return null;
+  };
+  return (
+    <If when={text()}>
+      {(note) => (
+        <View class="mx-2 mb-1 rounded-(--radius) bg-secondary px-2 py-1.5">
+          <Text class="text-xs leading-4 text-destructive">{note()}</Text>
+        </View>
+      )}
+    </If>
+  );
+}
+
