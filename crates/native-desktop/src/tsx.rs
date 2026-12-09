@@ -8,7 +8,8 @@ use std::sync::{Arc, OnceLock};
 use std::time::UNIX_EPOCH;
 
 use else_client::api::Client;
-use else_client::registry::Profile;
+use else_client::origin::OwnerToken;
+use else_client::registry::{Profile, ServerId, ServerRegistry};
 use nsh_core::prelude::*;
 use tokio::sync::{oneshot, watch};
 
@@ -120,6 +121,38 @@ fn card() -> Signal<Card> {
 thread_local! {
     /// Dropping it abandons the running attempt at once.
     static ABANDON: RefCell<Option<oneshot::Sender<()>>> = const { RefCell::new(None) };
+}
+
+/// `text` without the local owner key, for an error the server, a proxy
+/// or the client may have quoted a request in, before TSX sees it.
+fn redact(text: String, token: &OwnerToken) -> String {
+    text.replace(token.expose(), "<owner key>")
+}
+
+/// Shows attempt `revision`'s phases on the card until it ends; its
+/// outcome, or none once it was abandoned or another attempt replaced it.
+async fn follow_attempt(
+    revision: u64,
+    mut steps: tokio::sync::mpsc::Receiver<Step>,
+    mut abandoned: oneshot::Receiver<()>,
+) -> Option<Result<(), String>> {
+    loop {
+        let step = tokio::select! {
+            step = steps.recv() => step,
+            _ = &mut abandoned => return None,
+        };
+        match step {
+            Some(Step::Phase(phase)) => {
+                let mut current = false;
+                card().update(|card| current = card.progress(revision, phase));
+                if !current {
+                    return None;
+                }
+            }
+            Some(Step::Done(result)) => return Some(result.map_err(|err| err.to_string())),
+            None => return Some(Err("The local connection was interrupted.".into())),
+        }
+    }
 }
 
 fn key_state(local: &LocalServer) -> KeyState {
@@ -244,32 +277,20 @@ impl Local {
         let client = match Client::new(local.origin().clone(), &token, runtime::handle().clone()) {
             Ok(client) => Arc::new(client),
             Err(why) => {
+                let why = redact(why, &token);
                 card().update(|card| {
                     card.finish(revision, KeyState::Loaded, Err(why.clone()));
                 });
                 return Err(why);
             }
         };
-        let (abandon, mut abandoned) = oneshot::channel();
+        let (abandon, abandoned) = oneshot::channel();
         ABANDON.with(|slot| *slot.borrow_mut() = Some(abandon));
-        let mut steps = local.connect(client, runtime::handle(), Limits::default());
-        let outcome = loop {
-            let step = tokio::select! {
-                step = steps.recv() => step,
-                _ = &mut abandoned => return Ok(None),
-            };
-            match step {
-                Some(Step::Phase(phase)) => {
-                    let mut current = false;
-                    card().update(|card| current = card.progress(revision, phase));
-                    if !current {
-                        return Ok(None);
-                    }
-                }
-                Some(Step::Done(result)) => break result.map_err(|err| err.to_string()),
-                None => break Err("The local connection was interrupted.".into()),
-            }
+        let steps = local.connect(client, runtime::handle(), Limits::default());
+        let Some(outcome) = follow_attempt(revision, steps, abandoned).await else {
+            return Ok(None);
         };
+        let outcome = outcome.map_err(|why| redact(why, &token));
         let key = key_state(&local);
         let mut current = false;
         card().update(|card| current = card.finish(revision, key, outcome.clone()));
@@ -460,6 +481,9 @@ fn update_pane(snapshot: &Snapshot, target: &Target, name: Option<&str>) -> Upda
 }
 
 struct Updater {
+    /// The saved server a remote updater asks, as it was when it started:
+    /// a key edit or a removal ends it.
+    server: Option<(ServerId, Profile)>,
     commands: Commands,
     states: watch::Receiver<Snapshot>,
     /// The task copying its snapshots into [`Snapshots`]; it ends with the
@@ -477,6 +501,7 @@ thread_local! {
 
 fn start_updater(target: &Target) -> Result<Updater, String> {
     let handle = runtime::handle();
+    let mut server = None;
     let (commands, states) = match target {
         Target::App => updates::start_component(launch(), Component::App, handle),
         Target::LocalServer => updates::start_component(launch(), Component::Server, handle),
@@ -484,21 +509,72 @@ fn start_updater(target: &Target) -> Result<Updater, String> {
             let store = launch().store.clone()?;
             let registry = store.load()?;
             let wanted = else_client::registry::Origin::parse(origin)?;
-            let Profile { origin, token } = registry
+            let saved = registry
                 .servers
                 .iter()
                 .find(|saved| saved.profile.origin == wanted)
-                .map(|saved| saved.profile.clone())
                 .ok_or_else(|| format!("{origin} is not a saved server."))?;
-            let client = Client::new(origin, &token, handle.clone())?;
+            let client = Client::new(
+                saved.profile.origin.clone(),
+                &saved.profile.token,
+                handle.clone(),
+            )?;
+            server = Some((saved.id, saved.profile.clone()));
             updates::start_remote(Arc::new(client), handle)
         }
     };
     Ok(Updater {
+        server,
         commands,
         states,
         bridge: None,
     })
+}
+
+/// Whether an updater still asks the server it started for: the app's
+/// and the local installation's always do; a remote one while its server
+/// is saved under the same id with the same address and key.
+fn still_saved(server: &Option<(ServerId, Profile)>, registry: &ServerRegistry) -> bool {
+    match server {
+        None => true,
+        Some((id, profile)) => registry
+            .find(*id)
+            .is_some_and(|saved| saved.profile == *profile),
+    }
+}
+
+/// Ends the remote updaters whose server was removed or whose address or
+/// key changed, and forgets their snapshots; the next watch starts anew
+/// with the saved key, as the GPUI app drops views whose profile changed.
+fn sync_updaters() -> Result<(), String> {
+    let registry = launch().store.clone()?.load()?;
+    let ended: Vec<(Target, Updater)> = UPDATERS.with(|updaters| {
+        let mut updaters = updaters.borrow_mut();
+        let stale: Vec<Target> = updaters
+            .iter()
+            .filter(|(_, updater)| !still_saved(&updater.server, &registry))
+            .map(|(target, _)| target.clone())
+            .collect();
+        stale
+            .into_iter()
+            .filter_map(|target| updaters.remove(&target).map(|updater| (target, updater)))
+            .collect()
+    });
+    if ended.is_empty() {
+        return Ok(());
+    }
+    global::<Snapshots>().update(|all| {
+        for (target, _) in &ended {
+            all.0.remove(target);
+        }
+    });
+    // Dropping its commands and its last snapshot receiver ends the actor.
+    for (_, mut updater) in ended {
+        if let Some(bridge) = updater.bridge.take() {
+            bridge.cancel();
+        }
+    }
+    Ok(())
 }
 
 fn commands(target: &str) -> Result<Commands, String> {
@@ -528,6 +604,9 @@ impl Updates {
         _cx: &mut ModuleCx,
     ) -> Result<Memo<UpdatePane>, String> {
         let target = Target::parse(&target);
+        if let Err(why) = sync_updaters() {
+            log::warn!("{why}");
+        }
         let mut states = UPDATERS.with(|updaters| -> Result<_, String> {
             let mut updaters = updaters.borrow_mut();
             if !updaters.contains_key(&target) {
@@ -578,6 +657,12 @@ impl Updates {
     /// Restarts into the installed app; throws why it cannot.
     pub fn restart(target: String) -> Result<(), String> {
         commands(&target)?.restart()
+    }
+
+    /// Ends the updaters of saved servers that were removed or whose
+    /// address or key changed. Call it when the saved servers change.
+    pub fn sync(_cx: &mut ModuleCx) -> Result<(), String> {
+        sync_updaters()
     }
 }
 
@@ -671,6 +756,110 @@ impl WindowFrame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_local_failure_reaches_tsx_without_the_owner_key() {
+        let token = OwnerToken::parse(&"t".repeat(43)).unwrap();
+        let unexpected = crate::launch::LocalError::Unexpected(format!(
+            "proxy refused Authorization: Bearer {}",
+            "t".repeat(43)
+        ));
+        assert_eq!(
+            redact(unexpected.to_string(), &token),
+            "proxy refused Authorization: Bearer <owner key>"
+        );
+        // Rejected: text without the key stays as it was.
+        assert_eq!(
+            redact("Nothing answers.".into(), &token),
+            "Nothing answers."
+        );
+    }
+
+    #[test]
+    fn a_remote_updater_ends_once_its_server_is_removed_or_its_key_changes() {
+        let mut registry = ServerRegistry::default();
+        let profile = |key: char| {
+            Profile::parse("https://studio.example.com", &key.to_string().repeat(43)).unwrap()
+        };
+        let id = registry.upsert(profile('A'), None, None).unwrap();
+        let started = Some((id, profile('A')));
+        assert!(still_saved(&started, &registry));
+        registry.upsert(profile('B'), None, Some(id)).unwrap();
+        assert!(!still_saved(&started, &registry));
+        assert!(still_saved(&Some((id, profile('B'))), &registry));
+        registry.remove(id).unwrap();
+        assert!(!still_saved(&Some((id, profile('B'))), &registry));
+        // Rejected: the app's and the local server's updaters never end.
+        assert!(still_saved(&None, &registry));
+    }
+
+    fn begin() -> Option<u64> {
+        let mut revision = None;
+        card().update(|card| revision = card.begin(KeyState::Loaded));
+        revision
+    }
+
+    /// Runs `follow` on this thread with an engine's signals; the timeout
+    /// is a hang guard.
+    fn on_engine<T>(follow: impl std::future::Future<Output = T>) -> T {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+            .block_on(async {
+                tokio::time::timeout(std::time::Duration::from_secs(20), follow).await
+            })
+            .expect("the attempt settles")
+    }
+
+    #[test]
+    fn abandoning_a_local_attempt_ends_it_while_it_waits() {
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let revision = begin().unwrap();
+        // The server is still starting: no step is coming yet.
+        let (_steps_tx, steps) = tokio::sync::mpsc::channel(4);
+        let (abandon, abandoned) = oneshot::channel();
+        // The owner went to the remote form.
+        drop(abandon);
+        assert_eq!(on_engine(follow_attempt(revision, steps, abandoned)), None);
+    }
+
+    #[test]
+    fn a_local_attempt_shows_its_phases_until_its_outcome() {
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let revision = begin().unwrap();
+        let (steps_tx, steps) = tokio::sync::mpsc::channel(4);
+        let (_abandon, abandoned) = oneshot::channel();
+        steps_tx.try_send(Step::Phase(Phase::Waiting)).unwrap();
+        steps_tx
+            .try_send(Step::Done(Err(crate::launch::LocalError::Rejected)))
+            .unwrap();
+        let outcome = on_engine(follow_attempt(revision, steps, abandoned));
+        assert!(outcome.is_some_and(|outcome| outcome.is_err_and(|why| why.contains("rejected"))));
+        assert_eq!(
+            card().get_untracked().attempt,
+            Attempt::Running {
+                revision,
+                phase: Phase::Waiting
+            }
+        );
+        // Rejected: a replaced attempt's steps stop at its first phase.
+        card().update(Card::abandon);
+        let next = begin();
+        let (steps_tx, steps) = tokio::sync::mpsc::channel(4);
+        let (_abandon, abandoned) = oneshot::channel();
+        steps_tx.try_send(Step::Phase(Phase::Starting)).unwrap();
+        assert_eq!(on_engine(follow_attempt(revision, steps, abandoned)), None);
+        assert_eq!(
+            card().get_untracked().attempt,
+            Attempt::Running {
+                revision: next.unwrap(),
+                phase: Phase::Connecting
+            }
+        );
+    }
 
     #[test]
     fn missing_local_states_name_the_next_step() {

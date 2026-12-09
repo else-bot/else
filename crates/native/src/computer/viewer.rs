@@ -255,7 +255,7 @@ impl Viewer {
                 {
                     *mode = Mode::Watching;
                 }
-                self.notice = Some(message);
+                self.notice = Some(crate::session::redact_keys(message));
             }
             Event::Error(error) => self.fail(error),
         }
@@ -271,10 +271,12 @@ impl Viewer {
         self.control_on_live && matches!(self.phase, Phase::Asleep)
     }
 
+    /// The screen failed; `error` shows without any owner key, as the
+    /// server, a proxy or the stream may quote a request in it.
     pub fn fail(&mut self, error: String) {
         self.notice = None;
         self.clear_input();
-        self.phase = Phase::Failed(error);
+        self.phase = Phase::Failed(crate::session::redact_keys(error));
     }
 
     /// An upgrade runs: the screen waits for it.
@@ -290,7 +292,7 @@ impl Viewer {
 
     /// The server refused the upgrade; the screen is read again next.
     pub fn refuse_upgrade(&mut self, error: String) {
-        self.upgrade_refused = Some(error);
+        self.upgrade_refused = Some(crate::session::redact_keys(error));
         if let Some(computer) = &mut self.computer {
             computer.upgrade = None;
         }
@@ -1126,6 +1128,20 @@ mod tests {
             Some("Connection interrupted. Click to reconnect.")
         );
         drop(sent);
+    }
+
+    #[test]
+    fn a_stream_error_shows_without_the_owner_key() {
+        let key = "s".repeat(43);
+        crate::session::remember_key(
+            &crate::server::Profile::parse("https://stream.example", &key).unwrap(),
+        );
+        let (mut viewer, _sent) = live();
+        viewer.open();
+        viewer.event(Event::Error(format!("401 for Bearer {key}")));
+        let state = viewer.state();
+        assert_eq!(state.title, "401 for Bearer <owner key>");
+        assert_eq!(state.error.as_deref(), Some("401 for Bearer <owner key>"));
     }
 
     #[test]
