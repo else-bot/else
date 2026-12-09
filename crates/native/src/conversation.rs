@@ -201,7 +201,13 @@ pub struct Outcome {
     /// The line reports a failure.
     pub failed: bool,
     pub retry: Option<Retry>,
+    /// It failed because the bot's model cannot run now (a CLI signed out
+    /// on the server): another model may.
+    pub switch_model: bool,
 }
+
+/// The API's code for a turn whose bot's provider cannot run now.
+const PROVIDER_UNAVAILABLE: &str = "provider_unavailable";
 
 /// Running a failed turn again: the attempt that failed is the request's
 /// stable ID, so a repeat queues one new attempt.
@@ -562,6 +568,11 @@ fn outcome(turn: &Turn) -> Option<Outcome> {
         label: crate::session::redact_keys(label),
         failed,
         retry,
+        switch_model: turn.status == TurnStatus::Failed
+            && turn
+                .error
+                .as_ref()
+                .is_some_and(|error| error.code == PROVIDER_UNAVAILABLE),
     })
 }
 
