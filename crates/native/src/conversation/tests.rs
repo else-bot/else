@@ -335,3 +335,59 @@ fn a_failed_turn_marks_the_owner_message() {
         })
     );
 }
+
+#[test]
+fn transcript_errors_never_show_a_remembered_owner_key() {
+    let key = "k".repeat(43);
+    crate::session::remember_key(
+        &crate::server::Profile::parse("https://else.example.com", &key).unwrap(),
+    );
+    let mut conversation = conversation();
+    apply(
+        &mut conversation,
+        5,
+        json!({ "event": "item.upsert", "data": { "item": {
+            "id": "00000000-0000-0000-0000-000000000009", "seq": 2, "turn_id": TURN,
+            "request_id": REQUEST, "kind": "user", "text": "hi", "provider_id": null,
+        }}}),
+    );
+    apply(
+        &mut conversation,
+        6,
+        json!({ "event": "item.upsert", "data": { "item": {
+            "id": "00000000-0000-0000-0000-000000000011", "seq": 3, "turn_id": TURN,
+            "request_id": null, "kind": "status", "text": "", "provider_id": null,
+            "bot_reply": {
+                "sender_bot_id": "00000000-0000-0000-0000-00000000000d",
+                "sender_name": "Scout", "prompt": "Find coworking spaces.",
+                "status": "failed", "title": null,
+                "reason": format!("401 for Bearer {key}"),
+                "asks": [],
+            },
+        }}}),
+    );
+    apply(
+        &mut conversation,
+        7,
+        json!({ "event": "turn.updated", "data": { "turn": {
+            "id": TURN, "request_id": REQUEST, "turn_no": 1, "provider_id": "codex",
+            "status": "failed", "attempt": 2, "retryable": false,
+            "error": { "code": "provider_failed", "message": format!("Bearer {key} refused.") },
+            "effect_uncertain": false,
+        }}}),
+    );
+    let rows = rows(&conversation);
+    assert!(
+        matches!(
+            &rows[..],
+            [Row::Bot { .. }, Row::Owner { outcome: Some(outcome), .. }, Row::Exchange(exchange)]
+                if outcome.label == "Failed. Bearer <owner key> refused."
+                    && matches!(
+                        &exchange.kind,
+                        ExchangeKind::Answered { reason: Some(reason), .. }
+                            if reason == "401 for Bearer <owner key>"
+                    )
+        ),
+        "{rows:?}"
+    );
+}

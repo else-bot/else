@@ -302,7 +302,8 @@ pub fn rows(conversation: &Conversation) -> Vec<Row> {
                         kind: ExchangeKind::Answered {
                             status: reply.status.clone(),
                             answer: item.text.clone(),
-                            reason: reply.reason.clone(),
+                            // A server may quote a request in it.
+                            reason: reply.reason.clone().map(crate::session::redact_keys),
                         },
                     })));
                 } else if !item.text.trim().is_empty() {
@@ -527,7 +528,8 @@ fn outcome(turn: &Turn) -> Option<Outcome> {
             attempt,
         });
     (!label.is_empty() || retry.is_some()).then_some(Outcome {
-        label,
+        // A failed turn's error may quote a request.
+        label: crate::session::redact_keys(label),
         failed,
         retry,
     })

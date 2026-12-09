@@ -644,7 +644,7 @@ thread_local! {
     static KEYS: RefCell<Vec<String>> = RefCell::default();
 }
 
-fn remember_key(profile: &Profile) {
+pub(crate) fn remember_key(profile: &Profile) {
     let key = profile.token.expose().to_owned();
     KEYS.with(|keys| {
         let mut keys = keys.borrow_mut();
