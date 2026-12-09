@@ -48,6 +48,8 @@ const NO_EDITOR: CategoryEditor = {
   canMoveDown: false,
   idle: true,
   problem: null,
+  locked: false,
+  stage: "draft",
   done: false,
 };
 

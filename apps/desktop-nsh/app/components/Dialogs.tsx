@@ -2,13 +2,14 @@
 // category's editor and the picker that moves a bot (`Categories`). One
 // shows at a time (`dialog()` in the store); each opens its form in Rust
 // with the dialog and closes it with the dialog.
-import { type Accessor, effect, type JSX, Scroll, signal, Text, untracked, View } from "nsh";
+import { type Accessor, effect, type JSX, Scroll, type Signal, signal, Text, untracked, View } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import {
   type AvatarChoice,
   BotAvatar,
   type BotFormState,
   BotForms,
+  type BotPicker,
   type CategoryEditor,
   type MoveDialog,
   Categories,
@@ -23,6 +24,8 @@ import { closeDialog, dialog, type DialogRoute, select } from "../store";
 import { Button } from "../ui/Button";
 import { alertProblem, confirm, Dialog } from "../ui/Dialog";
 import { Field } from "../ui/Field";
+import { Icon } from "../ui/Icon";
+import { Segments } from "../ui/Segments";
 import { Select } from "../ui/Select";
 import { Note, Problem, SectionLabel } from "../ui/Text";
 
@@ -402,6 +405,8 @@ const NO_EDITOR: CategoryEditor = {
   canMoveDown: false,
   idle: true,
   problem: null,
+  locked: false,
+  stage: "draft",
   done: false,
 };
 
@@ -429,6 +434,7 @@ function CategoryDialog(props: { category: string | null }) {
   });
   const save = () => form.act((id) => Categories.saveCategory(id).catch(alertProblem("Couldn't save")));
   const move = (by: number) => form.act((id) => Categories.moveCategory(id, by).catch(alertProblem("Couldn't move")));
+  if (props.category === null) return <NewCategoryDialog form={form} name={name} save={save} close={() => closeIf(route)} />;
   const remove = () =>
     form.act(async (id) => {
       const prompt = await Categories.deletePrompt(id);
@@ -473,6 +479,186 @@ function CategoryDialog(props: { category: string | null }) {
           <Button label="Delete Category…" size="sm" variant="quiet-destructive" disabled={!state().idle} onPress={remove} />
         </View>
       </If>
+    </Dialog>
+  );
+}
+
+const NO_BOTS: BotPicker = {
+  bots: [],
+  picked: [],
+  count: "No bots selected",
+  allLabel: "All bots",
+  unassignedLabel: "Unassigned",
+  filter: "all",
+  search: "",
+  selectShown: null,
+  empty: null,
+  moves: null,
+};
+
+/** GPUI's New category: the name and a sidebar preview, then the bots to
+ * add, searched and filtered, with how many are picked in the footer. */
+function NewCategoryDialog(props: {
+  form: Form<CategoryEditor>;
+  name: Signal<string>;
+  save: () => void;
+  close: () => void;
+}) {
+  const state = props.form.state;
+  const reader = signal<Accessor<BotPicker> | null>(null);
+  props.form.act((id) => Categories.botPicker(id).then(reader.set));
+  const picker = () => reader()?.() ?? NO_BOTS;
+  const search = signal("");
+  const act = (run: (id: number) => Promise<unknown>) => props.form.act((id) => run(id).catch(alertProblem("Couldn't change it")));
+  const action = () =>
+    state().stage === "adding" ? "Retry adding bots" : state().stage === "inDoubt" ? "Retry create" : "Create category";
+  return (
+    <Dialog
+      open
+      large
+      title="New category"
+      description="Give your bots a place to belong."
+      onOpenChange={(open) => !open && props.close()}
+      footer={
+        <>
+          <View class="flex-1 flex-row items-center gap-2">
+            <Icon name="users" tone="primary" />
+            <Text class="text-xs text-muted-foreground">{picker().count}</Text>
+          </View>
+          <Button label="Cancel" variant="ghost" onPress={props.close} />
+          <Button
+            label={state().idle ? action() : "Creating…"}
+            variant="primary"
+            disabled={!state().canSave}
+            onPress={props.save}
+          />
+        </>
+      }
+    >
+      <View class="flex-row gap-6">
+        <View class="w-[218px] gap-2 border-r border-border pr-6">
+          <Field
+            label="Category name"
+            placeholder="e.g. Everyday"
+            value={props.name()}
+            autoFocus
+            readonly={state().locked}
+            onChange={(value) => {
+              props.name.set(value);
+              props.form.act((id) => Categories.setEditorName(id, value));
+            }}
+            onSubmit={() => untracked(state).canSave && props.save()}
+          />
+          <Text class="mt-5 text-[10px] text-muted-foreground">SIDEBAR PREVIEW</Text>
+          <View class="gap-2 rounded-(--radius) bg-sidebar p-3">
+            <View class="flex-row items-center gap-2">
+              <Icon name="chevron-down" tone="muted" size="xs" />
+              <Icon name="folder" tone="foreground" />
+              <Text class="line-clamp-1 flex-1 text-xs font-medium text-foreground">
+                {props.name().trim() || "New category"}
+              </Text>
+              <Text class="text-xs text-muted-foreground">{String(picker().picked.length)}</Text>
+            </View>
+            <Scroll class="max-h-[210px]" contentClass="gap-2 pl-3">
+              <If
+                when={picker().picked.length > 0}
+                else={<Text class="text-xs text-muted-foreground">Your bots will appear here.</Text>}
+              >
+                <Each of={picker().picked} key={(bot) => bot.id}>
+                  {(bot) => (
+                    <View class="flex-row items-center gap-2">
+                      <BotAvatar shape={bot().shape} color={bot().color} size={24} />
+                      <Text class="line-clamp-1 flex-1 text-xs text-foreground">
+                        {bot().name}
+                      </Text>
+                    </View>
+                  )}
+                </Each>
+              </If>
+            </Scroll>
+          </View>
+          <Text class="text-xs text-muted-foreground">A little more order in your sidebar.</Text>
+        </View>
+        <View class="flex-1 gap-2.5">
+          <View class="flex-row items-center justify-between gap-2">
+            <View class="flex-row gap-2">
+              <Text class="text-xs font-medium text-foreground">Add bots</Text>
+              <Text class="text-xs text-muted-foreground">Optional</Text>
+            </View>
+            <Button
+              label={picker().selectShown ?? "Select shown"}
+              size="sm"
+              variant="ghost"
+              disabled={picker().selectShown === null || state().locked}
+              onPress={() => act((id) => Categories.selectShown(id))}
+            />
+          </View>
+          <Field
+            label="Search bots"
+            placeholder="Search bots…"
+            value={search()}
+            onChange={(value) => {
+              search.set(value);
+              act((id) => Categories.searchBots(id, value));
+            }}
+          />
+          <Segments
+            label="Which bots"
+            items={[
+              { value: "all", label: picker().allLabel },
+              { value: "unassigned", label: picker().unassignedLabel },
+            ]}
+            value={picker().filter}
+            onChange={(value) => act((id) => Categories.filterBots(id, value))}
+          />
+          <Scroll class="h-[300px]" contentClass="gap-1">
+            <If when={picker().empty}>
+              {(text) => <Text class="py-6 text-center text-xs text-muted-foreground">{text()}</Text>}
+            </If>
+            <Each of={picker().bots} key={(bot) => bot.id}>
+              {(bot) => (
+                <BaseButton
+                  accessibilityLabel={bot().label}
+                  accessibilityState={{ selected: bot().picked, disabled: !bot().enabled }}
+                  disabled={!bot().enabled}
+                  onPress={() => act((id) => Categories.toggleBot(id, bot().id))}
+                  class={`flex-row items-center gap-2.5 rounded-(--radius) p-2 ${bot().picked ? "bg-selected" : ""} ${
+                    bot().enabled ? `cursor-pointer ${bot().picked ? "" : "hover:bg-hover"}` : "opacity-60"
+                  }`}
+                >
+                  <BotAvatar shape={bot().shape} color={bot().color} size={30} />
+                  <View class="flex-1 gap-1">
+                    <Text class="line-clamp-1 text-xs font-medium text-foreground">
+                      {bot().name}
+                    </Text>
+                    <Text class="line-clamp-1 text-[10px] text-muted-foreground">
+                      {bot().subtitle}
+                    </Text>
+                  </View>
+                  <View
+                    class={`size-4 items-center justify-center rounded-[4px] border ${
+                      bot().picked ? "border-primary bg-primary" : "border-input bg-background"
+                    }`}
+                  >
+                    <If when={bot().picked}>
+                      <Icon name="check" tone="on-primary" size="xs" />
+                    </If>
+                  </View>
+                </BaseButton>
+              )}
+            </Each>
+          </Scroll>
+          <If when={picker().moves}>
+            {(text) => (
+              <View class="flex-row items-start gap-2">
+                <Icon name="arrow-right" tone="muted" />
+                <Text class="flex-1 text-xs text-muted-foreground">{text()}</Text>
+              </View>
+            )}
+          </If>
+          <If when={state().problem}>{(problem) => <Problem text={problem()} />}</If>
+        </View>
+      </View>
     </Dialog>
   );
 }
