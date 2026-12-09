@@ -11,6 +11,8 @@ pub mod model;
 pub mod oauth;
 pub mod origin;
 #[cfg(unix)]
+pub mod preferences;
+#[cfg(unix)]
 pub mod registry;
 pub mod reply;
 pub mod request;

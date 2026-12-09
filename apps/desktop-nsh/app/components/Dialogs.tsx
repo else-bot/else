@@ -238,6 +238,15 @@ function ProfilePicker(props: { form: Form<BotFormState> }) {
           detail={option.detail}
           picked={option.picked}
           enabled={option.enabled}
+          fresh={option.fresh}
+          onRecheck={
+            list === "provider"
+              ? async () => {
+                  const id = props.form.handle();
+                  if (id !== null) await BotForms.recheck(id, option.id).catch(alertProblem("Couldn't check it"));
+                }
+              : undefined
+          }
           onPress={() => props.form.act((id) => BotForms.pickProfile(id, list, option.id))}
         />
       )),
