@@ -5,12 +5,17 @@
 //!
 //! - [`launch`]: the installation on this machine, its local server, and
 //!   starting that server through its own `bin/elsebot start`.
+//! - [`local`]: the welcome screen's attempt to connect to or start it.
 //! - [`updates`]: the app's, the local server's and a remote server's
 //!   updates, each owned by a bounded actor.
+//! - `tsx`: what TSX sees of them (`Local`, `Updates`).
 
 use nsh_core::prelude::*;
 
 pub mod launch;
+pub mod local;
+mod runtime;
+mod tsx;
 pub mod updates;
 
 /// The desktop app itself.
@@ -21,12 +26,15 @@ pub struct Desktop;
 impl Desktop {
     /// The app's version, as the About window shows it.
     pub fn version(_cx: &mut ModuleCx) -> String {
-        env!("CARGO_PKG_VERSION").to_owned()
+        env!("ELSE_VERSION").to_owned()
     }
 }
 
 /// What TSX imports from `else-native-desktop`.
 #[native_module("else-native-desktop")]
 fn native(registry: &mut Registry) {
-    registry.module::<Desktop>();
+    registry
+        .module::<Desktop>()
+        .module::<tsx::Local>()
+        .module::<tsx::Updates>();
 }
