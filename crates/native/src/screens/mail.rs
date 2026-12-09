@@ -84,6 +84,11 @@ pub struct EmailView {
     pub parts: Vec<f64>,
     /// Each file's name, as the download note says it ("Unnamed").
     pub names: Vec<String>,
+    /// Its HTML part as an offline page (`pages::email`), when it has one
+    /// small enough to show.
+    pub page: Option<crate::pages::Page>,
+    /// Why there is no HTML to show although the email has some.
+    pub html_note: Option<String>,
 }
 
 impl EmailView {
@@ -127,6 +132,14 @@ impl EmailView {
                 .iter()
                 .map(|file| file.part as f64)
                 .collect(),
+            page: email
+                .html
+                .as_deref()
+                .map(|html| crate::pages::email(html, &email.inline)),
+            html_note: email
+                .html_omitted
+                .is_some()
+                .then(|| "The HTML version is too large to show, so this is its text.".to_owned()),
             names: email
                 .attachments
                 .iter()
@@ -289,6 +302,33 @@ mod tests {
         assert_eq!(
             view.truncated_note.as_deref(),
             Some("The text is cut short here; the full email is in the inbox.")
+        );
+        assert_eq!(view.page, None);
+        assert_eq!(view.html_note, None);
+    }
+
+    #[test]
+    fn an_email_with_html_shows_it_as_a_page_or_says_why_not() {
+        let email: EmailMessage = serde_json::from_value(serde_json::json!({
+            "html": "<p>Hi</p><img src=\"https://t.example/p.gif\">",
+        }))
+        .unwrap();
+        let page = EmailView::of(&email).page.unwrap();
+        assert!(
+            page.html
+                .ends_with("<body><p>Hi</p><img src=\"https://t.example/p.gif\"></body></html>")
+        );
+        assert_eq!(
+            page.blocked_note.as_deref(),
+            Some("Remote images blocked (1). Nothing was loaded from the sender's servers.")
+        );
+        let omitted: EmailMessage =
+            serde_json::from_value(serde_json::json!({ "html_omitted": "too_large" })).unwrap();
+        let view = EmailView::of(&omitted);
+        assert_eq!(view.page, None);
+        assert_eq!(
+            view.html_note.as_deref(),
+            Some("The HTML version is too large to show, so this is its text.")
         );
     }
 }

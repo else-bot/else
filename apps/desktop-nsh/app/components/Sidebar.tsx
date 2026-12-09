@@ -11,6 +11,7 @@ import { botList, link } from "else-native/session";
 import { IconButton } from "../ui/Button";
 import { alertProblem } from "../ui/Dialog";
 import { Icon } from "../ui/Icon";
+import { pointerOff, pointerOn } from "./warm";
 import {
   deleteBot,
   editBot,
@@ -126,6 +127,8 @@ function BotRow(props: { bot: BotItem }) {
         focusSidebar();
       }}
       onContextMenu={(e) => openBotMenu(bot(), e.pagePosition)}
+      onMouseEnter={() => pointerOn(bot().id)}
+      onMouseLeave={pointerOff}
       accessibilityLabel={`${bot().name}, ${bot().subtitle}`}
       accessibilityState={{ selected: isSelected() }}
       testID={`bot-${bot().id}`}

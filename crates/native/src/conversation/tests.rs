@@ -335,6 +335,7 @@ fn a_failed_turn_marks_the_owner_message() {
                     turn: TURN.parse().unwrap(),
                     attempt: 2,
                 }),
+                switch_model: false,
             }),
         })
     );
@@ -394,4 +395,104 @@ fn transcript_errors_never_show_a_remembered_owner_key() {
         ),
         "{rows:?}"
     );
+}
+
+#[test]
+fn messages_not_loaded_between_two_loaded_ones_show_as_a_gap() {
+    let item = |n: i64, id: &str| {
+        json!({ "id": id, "seq": n, "turn_id": TURN, "request_id": null,
+                "kind": "assistant", "text": format!("m{n}"), "provider_id": "codex" })
+    };
+    let turn = json!({ "id": TURN, "request_id": REQUEST, "turn_no": 1, "provider_id": "codex",
+        "status": "completed", "error": null, "effect_uncertain": false });
+    let snapshot: Snapshot = serde_json::from_value(json!({
+        "selected_provider_id": null, "event_cursor": "srv:bot:30",
+        "items": [item(1, "00000000-0000-0000-0000-0000000000a1"),
+                  item(20, "00000000-0000-0000-0000-0000000000a2")],
+        "turns": [turn],
+        "activity": { "phase": "idle", "active_turn_id": null, "queued_count": 0 },
+        "older_before_seq": null,
+    }))
+    .unwrap();
+    let mut conversation = Conversation::from_snapshot(snapshot).unwrap();
+    let window: else_wire::conversation::Window = serde_json::from_value(json!({
+        "items": [item(15, "00000000-0000-0000-0000-0000000000a3")],
+        "turns": [], "older_gap": 3, "newer_gap": 4,
+    }))
+    .unwrap();
+    assert!(conversation.merge_window(window, Some(1), Some(20)));
+    let keys: Vec<String> = rows(&conversation).iter().map(Row::key).collect();
+    assert_eq!(
+        keys,
+        [
+            "00000000-0000-0000-0000-0000000000a1",
+            "gap-15",
+            "00000000-0000-0000-0000-0000000000a3",
+            "gap-20",
+            "00000000-0000-0000-0000-0000000000a2",
+        ]
+    );
+    assert!(rows(&conversation).contains(&Row::Gap {
+        above: 20,
+        size: GapSize::Counted(4)
+    }));
+}
+
+#[test]
+fn a_bot_message_shows_its_files_apart_from_its_text() {
+    let mut conversation = conversation();
+    apply(
+        &mut conversation,
+        5,
+        json!({ "event": "item.upsert", "data": { "item": {
+            "id": "00000000-0000-0000-0000-000000000009", "seq": 2, "turn_id": TURN,
+            "request_id": REQUEST, "kind": "assistant",
+            "text": "Sales by month:\n[File: sales.html]", "provider_id": "codex",
+            "parts": [
+                { "type": "text", "text": "Sales by month:\n" },
+                { "type": "file", "file": {
+                    "id": "00000000-0000-0000-0000-00000000000f", "name": "sales.html",
+                    "media_type": "application/vnd.else.visual+html", "size": 1200,
+                }},
+            ],
+        }}}),
+    );
+    let rows = rows(&conversation);
+    let Some(Row::Bot { text, files, .. }) = rows.last() else {
+        panic!("expected the bot's message, got {rows:?}");
+    };
+    assert_eq!(text, "Sales by month:");
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].name, "sales.html");
+}
+
+#[test]
+fn a_turn_whose_model_cannot_run_offers_another_model() {
+    let mut conversation = conversation();
+    apply(
+        &mut conversation,
+        5,
+        json!({ "event": "item.upsert", "data": { "item": {
+            "id": "00000000-0000-0000-0000-000000000009", "seq": 2, "turn_id": TURN,
+            "request_id": REQUEST, "kind": "user", "text": "hi", "provider_id": null,
+        }}}),
+    );
+    apply(
+        &mut conversation,
+        6,
+        json!({ "event": "turn.updated", "data": { "turn": {
+            "id": TURN, "request_id": REQUEST, "turn_no": 1, "provider_id": "codex",
+            "status": "failed", "attempt": 1, "retryable": true,
+            "error": { "code": "provider_unavailable", "message": "Codex is signed out." },
+            "effect_uncertain": false,
+        }}}),
+    );
+    let Some(Row::Owner {
+        outcome: Some(outcome),
+        ..
+    }) = rows(&conversation).pop()
+    else {
+        panic!("expected the owner's message with its outcome");
+    };
+    assert!(outcome.switch_model);
 }
