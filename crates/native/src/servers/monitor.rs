@@ -269,6 +269,125 @@ mod tests {
         assert_eq!(state.server.and_then(|s| s.name).as_deref(), Some("Studio"));
     }
 
+    use else_client::origin::{Origin, OwnerToken};
+    use futures_util::{SinkExt as _, StreamExt as _};
+    use tokio::io::AsyncWriteExt as _;
+    use tokio_tungstenite::tungstenite::Message;
+
+    /// A hang guard: each step settles long before it.
+    async fn within<T>(step: impl std::future::Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(20), step)
+            .await
+            .expect("the monitor settles")
+    }
+
+    /// A server that refuses every check (503) and keeps each live
+    /// connection open: it hands over a sender for the connection's
+    /// messages as it opens, and says when it closed.
+    async fn serve() -> (
+        Arc<Client>,
+        mpsc::UnboundedReceiver<mpsc::UnboundedSender<String>>,
+        mpsc::UnboundedReceiver<()>,
+    ) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = Origin::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let (opened_tx, opened) = mpsc::unbounded_channel();
+        let (closed_tx, closed) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut tcp, _)) = listener.accept().await else {
+                    return;
+                };
+                let (opened_tx, closed_tx) = (opened_tx.clone(), closed_tx.clone());
+                tokio::spawn(async move {
+                    let mut head = vec![0u8; 4096];
+                    let head = loop {
+                        let n = tcp.peek(&mut head).await.unwrap_or(0);
+                        let text = String::from_utf8_lossy(&head[..n]).to_ascii_lowercase();
+                        if n == 0 || text.contains("\r\n\r\n") {
+                            break text;
+                        }
+                        tokio::task::yield_now().await;
+                    };
+                    if !head.contains("upgrade: websocket") {
+                        let _ = tcp
+                            .write_all(
+                                b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\n\
+                                  connection: close\r\n\r\n",
+                            )
+                            .await;
+                        return;
+                    }
+                    let Ok(mut ws) = tokio_tungstenite::accept_async(tcp).await else {
+                        return;
+                    };
+                    let (push, mut pushed) = mpsc::unbounded_channel::<String>();
+                    if opened_tx.send(push).is_err() {
+                        return;
+                    }
+                    loop {
+                        tokio::select! {
+                            text = pushed.recv() => match text {
+                                Some(text) => if ws.send(Message::Text(text.into())).await.is_err() {
+                                    break;
+                                },
+                                None => break,
+                            },
+                            incoming = ws.next() => if !matches!(incoming, Some(Ok(_))) {
+                                break;
+                            },
+                        }
+                    }
+                    let _ = closed_tx.send(());
+                });
+            }
+        });
+        let token = OwnerToken::parse(&"T".repeat(43)).unwrap();
+        let client = Client::new(origin, &token, tokio::runtime::Handle::current()).unwrap();
+        (Arc::new(client), opened, closed)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_background_monitor_follows_bots_until_it_comes_to_the_foreground_or_its_handle_drops()
+     {
+        let (client, mut opened, mut closed) = serve().await;
+        let (handle, mut snapshots) = start(client, false);
+        // In the background: a live connection whose bot lists it keeps.
+        let push = within(opened.recv()).await.unwrap();
+        let bots = json!({"channel": "bots", "data": serde_json::to_value(list(true)).unwrap()});
+        push.send(bots.to_string()).unwrap();
+        within(snapshots.wait_for(|state| unread(state) == Some(2)))
+            .await
+            .unwrap();
+        // In the foreground the session follows it: the connection ends.
+        handle.set_foreground(true);
+        within(closed.recv()).await.unwrap();
+        // Back in the background: a new one.
+        handle.set_foreground(false);
+        let _push = within(opened.recv()).await.unwrap();
+        // Dropping the handle ends the monitor, its connection and its
+        // snapshots.
+        drop(handle);
+        within(closed.recv()).await.unwrap();
+        within(async { while snapshots.changed().await.is_ok() {} }).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_monitor_of_the_server_in_use_opens_no_live_connection() {
+        let (client, mut opened, _closed) = serve().await;
+        let (handle, mut snapshots) = start(client, true);
+        // Its first check (refused) comes; no live connection does.
+        within(snapshots.wait_for(|state| matches!(state.health, Health::Offline(_))))
+            .await
+            .unwrap();
+        let none = tokio::time::timeout(Duration::from_millis(300), opened.recv()).await;
+        assert!(
+            none.is_err(),
+            "the server in use has the session's connection"
+        );
+        drop(handle);
+    }
+
     #[test]
     fn a_bots_update_clears_what_another_client_read() {
         let mut state = Observation::default();
