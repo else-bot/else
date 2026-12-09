@@ -14,12 +14,18 @@ import { alertProblem } from "../ui/Dialog";
 import { Icon } from "../ui/Icon";
 import { Files } from "./Files";
 import { MailDialog } from "./MailDialog";
+import { flashed } from "./reveal";
 
 /** A message that shows its actions while the pointer is over it (a
  * native hover style: nothing to keep per cell as cells are reused). */
 function Hoverable(props: { bot: string; line: ChatLine; children: JSX.Element }) {
+  // A message Find or a quote jumped to flashes for a moment.
+  const lit = computed(() => flashed() === props.line.id);
   return (
-    <View onContextMenu={(e) => openMessageMenu(props.bot, props.line, e.pagePosition)} class="group relative">
+    <View
+      onContextMenu={(e) => openMessageMenu(props.bot, props.line, e.pagePosition)}
+      class={`group relative rounded-(--radius-lg) ${lit() ? "bg-selected" : ""}`}
+    >
       {props.children}
       <MessageActions bot={props.bot} line={props.line} />
     </View>
@@ -80,6 +86,10 @@ export function Line(props: { bot: string; line: ChatLine }) {
             return <Mail mails={props.line.mails} />;
           case "ask":
             return <AskCard bot={props.bot} ask={props.line.ask!} />;
+          case "gap":
+            return <Gap bot={props.bot} line={props.line} />;
+          case "quiet":
+            return <QuietRuns bot={props.bot} line={props.line} />;
           case "divider":
             return <Divider text={props.line.text} />;
           case "end":
@@ -210,6 +220,39 @@ function BotMessage(props: { bot: string; line: ChatLine }) {
         )}
       </If>
     </View>
+  );
+}
+
+/** Messages not loaded between two loaded ones; a press loads them. */
+function Gap(props: { bot: string; line: ChatLine }) {
+  return (
+    <View class="items-center py-1">
+      <Button
+        label={props.line.text}
+        size="sm"
+        variant="ghost"
+        onPress={() => Chats.loadGap(props.bot, props.line.id).catch(alertProblem("Couldn't load earlier messages"))}
+      />
+    </View>
+  );
+}
+
+/** Routine runs with no news, folded to one line; a press shows their messages. */
+function QuietRuns(props: { bot: string; line: ChatLine }) {
+  const line = () => props.line;
+  return (
+    <BaseButton
+      onPress={() => Chats.toggleQuiet(props.bot, line().key).catch(alertProblem("Couldn't show these runs"))}
+      accessibilityLabel={`${line().text} ${line().detail}, ${line().meta}. ${line().open ? "Hide" : "Show"} the run's replies`}
+      class="cursor-pointer flex-row items-center gap-2 rounded-(--radius) px-2 py-1.5 hover:bg-hover"
+    >
+      <Icon name="hourglass" tone="muted" size="xs" />
+      <Text class="text-xs text-muted-foreground">{line().text}</Text>
+      <Text class="line-clamp-1 shrink text-xs font-medium text-foreground">{line().detail}</Text>
+      <View class="flex-1" />
+      <Text class="text-xs text-muted-foreground">{line().meta}</Text>
+      <Icon name={line().open ? "chevron-down" : "chevron-right"} tone="muted" size="xs" />
+    </BaseButton>
   );
 }
 

@@ -1,11 +1,13 @@
 // Find in the conversation (Primary+F): a field under the header, then the
-// messages that match, newest first; a match shows among its neighbours.
+// messages that match, newest first; pressing one goes to it in the
+// transcript, which loads the messages around it first.
 // The search is Rust's (`Search`); Escape closes the bar.
 import { type Accessor, computed, keymap, Scroll, signal, Text, View } from "nsh";
 import { Button as BaseButton, Input } from "nsh/base";
-import { type MatchView, Search, type SearchMatch, type SearchView } from "else-native";
+import { Chats, Search, type SearchMatch, type SearchView } from "else-native";
 import { message, useScope } from "else-native/scope";
 import { closeFind } from "../store";
+import { revealMessage } from "./reveal";
 import { IconButton } from "../ui/Button";
 import { Icon } from "../ui/Icon";
 import { Note, Problem, SectionLabel } from "../ui/Text";
@@ -27,18 +29,24 @@ function useSearch(bot: string): { view: Accessor<SearchView> } {
   };
 }
 
-type Context = { kind: "loading" } | { kind: "failed"; problem: string } | { kind: "shown"; view: MatchView };
+/** The match the transcript is going to: loading the messages around it, or why that failed. */
+type Going = { kind: "loading"; item: string } | { kind: "failed"; item: string; problem: string } | { kind: "shown"; item: string };
 
 export function FindBar(props: { bot: string }) {
   const { view } = useSearch(props.bot);
   const query = signal("");
-  const context = signal<Context | null>(null);
+  const going = signal<Going | null>(null);
   keymap.bind("escape", closeFind, { when: "always" });
+  // The transcript loads the messages around a match it has not loaded,
+  // then scrolls to it and flashes it.
   const show = (found: SearchMatch) => {
-    context.set({ kind: "loading" });
-    Search.context(props.bot, found.item, found.seq).then(
-      (shown) => context.set({ kind: "shown", view: shown }),
-      (error) => context.set({ kind: "failed", problem: message(error) }),
+    going.set({ kind: "loading", item: found.item });
+    Chats.reveal(props.bot, found.item, found.seq).then(
+      () => {
+        going.set({ kind: "shown", item: found.item });
+        revealMessage(props.bot, found.item);
+      },
+      (error) => going.set({ kind: "failed", item: found.item, problem: message(error) }),
     );
   };
   return (
@@ -49,7 +57,7 @@ export function FindBar(props: { bot: string }) {
           value={query()}
           onChange={({ value }) => query.set(value)}
           onSubmit={() => {
-            context.set(null);
+            going.set(null);
             Search.find(props.bot, query());
           }}
           submitBehavior="submit"
@@ -63,8 +71,6 @@ export function FindBar(props: { bot: string }) {
       </View>
       <Scroll class="max-h-[280px]" contentClass="px-5 pb-3 gap-1">
         {() => {
-          const shown = context();
-          if (shown) return <MatchContext context={shown} onBack={() => context.set(null)} />;
           const now = view();
           if (now.note) return <Note text={now.note} />;
           return (
@@ -74,10 +80,17 @@ export function FindBar(props: { bot: string }) {
                 <BaseButton
                   onPress={() => show(found)}
                   accessibilityLabel={`${found.title}: ${found.snippet}`}
-                  class="cursor-pointer gap-0.5 rounded-(--radius) px-2 py-1.5 hover:bg-hover"
+                  class={`cursor-pointer gap-0.5 rounded-(--radius) px-2 py-1.5 hover:bg-hover ${
+                    going()?.item === found.item ? "bg-selected" : ""
+                  }`}
                 >
-                  <Text class="text-[11px] font-semibold text-muted-foreground">{found.title}</Text>
+                  <Text class="text-[11px] font-semibold text-muted-foreground">
+                    {going()?.item === found.item && going()?.kind === "loading" ? `${found.title} · Loading…` : found.title}
+                  </Text>
                   <Text class="line-clamp-2 text-[13px] leading-[18px] text-foreground">{found.snippet}</Text>
+                  <If when={(() => { const g = going(); return g?.kind === "failed" && g.item === found.item ? g.problem : null; })()}>
+                    {(problem) => <Problem text={problem()} />}
+                  </If>
                 </BaseButton>
               ))}
               <If when={now.footer}>{(footer) => <Note text={footer()} />}</If>
@@ -85,40 +98,6 @@ export function FindBar(props: { bot: string }) {
           );
         }}
       </Scroll>
-    </View>
-  );
-}
-
-/** A match among its neighbours, the match ringed. */
-function MatchContext(props: { context: Context; onBack: () => void }) {
-  return (
-    <View class="gap-2">
-      <BaseButton onPress={props.onBack} class="cursor-pointer flex-row items-center gap-1 self-start">
-        <Icon name="chevron-left" tone="primary" size="xs" />
-        <Text class="text-xs font-medium text-primary">All matches</Text>
-      </BaseButton>
-      {(() => {
-        const now = props.context;
-        if (now.kind === "loading") return <Note text="Loading…" />;
-        if (now.kind === "failed") return <Problem text={now.problem} />;
-        return (
-          <View class="gap-1.5">
-            {now.view.messages.map((shown) => (
-              <View class={`w-full ${shown.owner ? "items-end" : "items-start"}`}>
-                <View
-                  class={`max-w-[85%] rounded-(--radius-lg) border px-3 py-1.5 ${
-                    shown.owner ? "bg-bubble-owner" : "bg-background"
-                  } ${shown.matched ? "border-warning" : "border-border"}`}
-                >
-                  <Text class="select-text text-[13px] leading-[18px] text-foreground">
-                    {shown.text}
-                  </Text>
-                </View>
-              </View>
-            ))}
-          </View>
-        );
-      })()}
     </View>
   );
 }

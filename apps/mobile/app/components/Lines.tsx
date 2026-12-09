@@ -48,6 +48,11 @@ export function Line(props: { bot: string; line: ChatLine }) {
             return <Mail bot={props.bot} mails={props.line.mails} />;
           case "ask":
             return <AskCard bot={props.bot} ask={props.line.ask!} />;
+          case "quiet":
+            return <QuietRuns bot={props.bot} line={props.line} />;
+          case "gap":
+            // Only a desktop's Find loads windows with gaps between them.
+            return <View />;
           default:
             return <Typing />;
         }
@@ -145,6 +150,22 @@ function BotBubble(props: { line: ChatLine }) {
         )}
       </If>
     </View>
+  );
+}
+
+/** Routine runs with no news, folded to one line; a tap shows their messages. */
+function QuietRuns(props: { bot: string; line: ChatLine }) {
+  const line = () => props.line;
+  return (
+    <Button
+      onPress={() => Chats.toggleQuiet(props.bot, line().key).catch(() => {})}
+      accessibilityLabel={`${line().text} ${line().detail}, ${line().meta}. ${line().open ? "Hide" : "Show"} the run's replies`}
+      class="items-center px-6 py-2"
+    >
+      <Text class="text-center text-xs leading-4 text-muted-foreground">
+        {`${line().detail} · ${line().meta}`}
+      </Text>
+    </Button>
   );
 }
 

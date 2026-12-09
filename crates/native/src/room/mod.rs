@@ -27,6 +27,7 @@ mod reading;
 mod tsx;
 mod turns;
 mod view;
+mod window;
 pub use tsx::{Cards, Chats};
 pub(crate) use view::FileItem;
 
@@ -75,6 +76,10 @@ pub(crate) struct Room {
     cards: Keyed<AskKey, cards::CardState>,
     /// What the owner has seen of it.
     reading: Signal<reading::Reading>,
+    /// The no-news routine runs the owner opened.
+    unfolded: Signal<crate::conversation::fold::Unfolded>,
+    /// Loading a stretch of messages not loaded yet.
+    gap: Signal<window::GapLoad>,
 }
 
 thread_local! {
@@ -175,6 +180,8 @@ fn open_with(bot: Uuid, policy: Policy) -> Result<Lease, String> {
             retries: Keyed::default(),
             cards: Keyed::default(),
             reading,
+            unfolded: signal(Default::default()),
+            gap: signal(Default::default()),
         }))
         .inspect(|room| reading::keep_read_when_seen(room))
     })
