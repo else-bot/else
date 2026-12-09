@@ -17,6 +17,7 @@ else-wire = { path = "../wire" }
 nsh-core = "0.8.1"
 nsh-extra = { version = "0.8.1", features = ["share"] }
 nsh-oauth2 = "0.2.0"
+url = "2.5.8"
 futures-util = "0.3.34"
 qrcode = { version = "0.14.1", default-features = false, features = ["svg"] }
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
