@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Usage from repository root: shoot.sh BOX OUTDIR [--no-build]
-# Only the sandbox is mutated. Layout coordinates below are logical px at 1440x900.
+# Only the sandbox is mutated. Layout coordinates below are logical px at 1440x900,
+# calibrated on the GPUI app: recalibrate them against the NSH app (README).
 set -euo pipefail
 BOX=${1:?box required}
 H=$(dirname "$(readlink -f "$0")")
@@ -10,22 +11,32 @@ OUT=${2:-$STATE/shots/r0}
 mkdir -p "$OUT"
 printf "Capture incomplete\n" > "$OUT/.incomplete"
 if [[ ${3:-} != --no-build ]]; then
-  # Build outputs stay in the harness too. Existing caller-owned builds use --no-build.
-  (cd "$ROOT" && CARGO_BUILD_JOBS=8 cargo build --locked -q --workspace --bin else-desktop \
-    --target-dir "$STATE/build" --config build.incremental=false)
-  export HARNESS_DESKTOP_BINARY="$STATE/build/debug/else-desktop"
+  # Package outputs stay in the harness too. Existing caller-owned packages use --no-build.
+  # The box mounts the package up.py started from; a new one replaces it only in the box's copy below.
+  HARNESS_DESKTOP_BINARY=$(CARGO_BUILD_JOBS=8 CARGO_TARGET_DIR="$STATE/build" \
+    "$ROOT/scripts/package-desktop.sh" "$STATE/package-shoot")
+  export HARNESS_DESKTOP_BINARY
 fi
 BHOME=$(omabox -b "$BOX" path --home)
 if [[ -n ${HARNESS_DESKTOP_BINARY:-} ]]; then
-  command cp -f "$HARNESS_DESKTOP_BINARY" "$BHOME/else-desktop-harness.new"
-  command mv -f "$BHOME/else-desktop-harness.new" "$BHOME/else-desktop-harness"
-  HARNESS_DESKTOP_BINARY=/home/sbx/else-desktop-harness
+  # The NSH runner reads nsh/ beside it: copy its whole directory (else.bot/).
+  PACKAGE=$(dirname "$(readlink -f "$HARNESS_DESKTOP_BINARY")")
+  command rm -rf "$BHOME/else.bot-harness.new" "$BHOME/else.bot-harness.old"
+  command cp -a "$PACKAGE" "$BHOME/else.bot-harness.new"
+  if [[ -e $BHOME/else.bot-harness ]]; then command mv -f "$BHOME/else.bot-harness" "$BHOME/else.bot-harness.old"; fi
+  command mv -f "$BHOME/else.bot-harness.new" "$BHOME/else.bot-harness"
+  command rm -rf "$BHOME/else.bot-harness.old"
+  HARNESS_DESKTOP_BINARY=/home/sbx/else.bot-harness/$(basename "$HARNESS_DESKTOP_BINARY")
 fi
+# dev.py run's desktop PID inside the box; relaunch.py stops only that process (or its own relaunch).
+DESKTOP_PID=$(python3 -c 'import json,sys
+try: print(json.load(open(sys.argv[1])).get("desktop_pid") or "")
+except (OSError,ValueError): print("")' "$STATE/session.json")
 command cp -f "$H/relaunch.py" "$BHOME/relaunch.py"
 omabox -b "$BOX" dnd on
 omabox -b "$BOX" dnd --clear
 omabox -b "$BOX" pointer hide
-W=class:else-bot
+W=class:bot.else.desktop
 settle() {
   # Only the running bot's sidebar animation is masked. All captured content must settle.
   omabox -b "$BOX" wait --timeout 5s still --window "$W" --ignore '0,0 238x850' >/dev/null
@@ -49,7 +60,7 @@ shot() {
 launch() {
   local token
   token=$(python3 -c 'import uuid; print(uuid.uuid4())')
-  omabox -b "$BOX" run -d -- python3 /home/sbx/relaunch.py "$token" "${HARNESS_DESKTOP_BINARY:-}" >/dev/null
+  omabox -b "$BOX" run -d -- python3 /home/sbx/relaunch.py "$token" "${HARNESS_DESKTOP_BINARY:-}" "$DESKTOP_PID" >/dev/null
   # Hyprland may reuse an address immediately, so readiness is tied to the new PID.
   omabox -b "$BOX" wait --timeout 30s until -- python3 /home/sbx/relaunch.py --check "$token" >/dev/null
   omabox -b "$BOX" wait --timeout 30s window "$W" >/dev/null
@@ -58,8 +69,8 @@ launch() {
 }
 theme() { omabox -b "$BOX" run -- omarchy-theme-set "$1" >"$OUT/theme-$1.log" 2>&1; }
 select_bot() {
-  # The pinned main row has no accessibility node. This anchor also restores
-  # GPUI app focus after a modal closes. Remaining navigation uses sidebar keys.
+  # Anchor calibrated on the GPUI app; it restores app focus after a modal
+  # closes. Remaining navigation uses sidebar keys.
   click 130 75
   keys Escape
   case $1 in
@@ -76,16 +87,15 @@ select_bot() {
 main_bottom() { scroll 850 620 4500; }
 click_named() {
   local point
-  # GPUI reports physical screenshot pixels; omabox --find currently treats
-  # them as logical pixels at scale 2. Convert the tree bounds explicitly.
-  point=$(omabox -b "$BOX" tree --window "$W" --all --find "$1" | python3 "$H/tree_point.py" "$1" "${TREE_SCALE:-2}") || return 1
+  # GTK reports logical bounds (TREE_SCALE 1); GPUI reported physical ones (2).
+  point=$(omabox -b "$BOX" tree --window "$W" --all --find "$1" | python3 "$H/tree_point.py" "$1" "${TREE_SCALE:-1}") || return 1
   local x y
   read -r x y <<< "$point"
   click "$x" "$y"
 }
 pick_purple() {
   local point x y
-  point=$(omabox -b "$BOX" tree --window "$W" --all --find 'House shape' | python3 "$H/tree_point.py" 'House shape' "${TREE_SCALE:-2}")
+  point=$(omabox -b "$BOX" tree --window "$W" --all --find 'House shape' | python3 "$H/tree_point.py" 'House shape' "${TREE_SCALE:-1}")
   read -r x y <<< "$point"
   # Shapes and colors share one 6-column grid of 36 px cells, so purple sits
   # straight under House. From the House center: 18 px to its edge, 8 gap,
@@ -128,7 +138,7 @@ command cp -f "$png" "$OUT/dark-07-working.png"
 select_bot main
 main_bottom
 keys ctrl+shift+b
-# Details tab at x=1163,y=28; the tabs are the panel header. GPUI does not expose it to AT-SPI.
+# Details tab at x=1163,y=28 (GPUI calibration); the tabs are the panel header.
 click 1163 28
 scroll 1300 450 -4500
 shot dark-08-bot-details
@@ -144,7 +154,7 @@ keys ctrl+shift+n
 # The dialog opens with Bot name focused. Fill it without creating a bot.
 keys -t 'Calendar Assistant'
 click_named 'House shape'
-# GPUI omits color nodes; anchor the swatch to the accessible shape grid.
+# Anchor the color swatch to the accessible shape grid.
 pick_purple
 shot dark-12-create-bot
 keys Escape
@@ -189,7 +199,7 @@ keys ctrl+shift+b
 keys ctrl+shift+n
 keys -t 'Calendar Assistant'
 click_named 'House shape'
-# GPUI omits color nodes; anchor the swatch to the accessible shape grid.
+# Anchor the color swatch to the accessible shape grid.
 pick_purple
 shot light-03-create-bot
 keys Escape
