@@ -38,5 +38,6 @@ fn native(registry: &mut nsh_core::prelude::Registry) {
         .module::<screens::details::Details>()
         .module::<screens::rules::BotRules>()
         .module::<screens::routine::BotRoutines>()
-        .module::<screens::bot_model::BotModel>();
+        .module::<screens::bot_model::BotModel>()
+        .module::<screens::welcome::WelcomeStep>();
 }
