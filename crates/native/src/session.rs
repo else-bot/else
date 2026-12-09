@@ -50,6 +50,9 @@ pub struct Server {
     chats: RefCell<HashMap<Uuid, Signal<Chat>>>,
     /// The live connection's subscriptions, once it has started.
     live: RefCell<Option<LiveCommands>>,
+    /// The latest page of each bot saved on disk (the desktop), shown
+    /// while a chat loads.
+    saved: Option<else_client::saved_conversations::SavedConversations>,
 }
 
 impl Server {
@@ -138,12 +141,14 @@ fn use_server(profile: Profile, client: Arc<Client>) {
         n.set(n.get() + 1);
         n.get()
     });
+    let saved = crate::server::saved_pages(&profile.origin);
     let server = Rc::new(Server {
         id,
         profile,
         client,
         chats: RefCell::default(),
         live: RefCell::default(),
+        saved,
     });
     // Its owner is in place before anything sees the server, so what
     // observers of the link start is held by it. No parent: a switch made
@@ -154,6 +159,7 @@ fn use_server(profile: Profile, client: Arc<Client>) {
     batch(|| {
         bots().set(Bots::default());
         live_state().set(LiveState::Connecting);
+        crate::pause::pause().set(crate::pause::Pause::Hidden);
         link().set(Link::Connected(server));
     });
 }
@@ -189,6 +195,7 @@ fn clear() {
     batch(|| {
         bots().set(Bots::default());
         live_state().set(LiveState::Connecting);
+        crate::pause::pause().set(crate::pause::Pause::Hidden);
         link().set(Link::None);
     });
 }
@@ -302,7 +309,7 @@ pub fn try_update<T: Clone + 'static>(signal: Signal<T>, f: impl FnOnce(&mut T))
 }
 
 /// The bot list, as the server last sent it.
-#[derive(Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Bots {
     pub loaded: bool,
     pub list: Vec<Bot>,
@@ -312,7 +319,7 @@ pub struct Bots {
 }
 
 impl Bots {
-    fn of(list: BotList) -> Self {
+    pub(crate) fn of(list: BotList) -> Self {
         Self {
             loaded: true,
             list: list.bots,
@@ -428,8 +435,7 @@ fn handle(server: &Rc<Server>, event: LiveEvent) {
         }
         LiveEvent::Unauthorized => live_state().set(LiveState::Unauthorized),
         LiveEvent::Bots(list) => bots().set(Bots::of(list)),
-        // The phone shows no maintenance banner yet.
-        LiveEvent::ServerPause(_) => {}
+        LiveEvent::ServerPause(pause) => crate::pause::reported(pause.as_ref()),
         LiveEvent::Bot { bot, message } => {
             let Some(chat) = server.chat(bot) else {
                 return;
@@ -492,6 +498,16 @@ pub fn question_pending(bot: Uuid, id: Uuid) -> Option<bool> {
     chat.try_get()?
         .conversation()
         .map(|c| c.question(id).is_some_and(|q| q.is_pending()))
+}
+
+/// Shows `list`, a background check's copy of the server in use's bots,
+/// until the server sends its own: a switch shows the bots at once.
+pub(crate) fn seed_bots(list: Bots) {
+    bots().update(|bots| {
+        if !bots.loaded {
+            *bots = list;
+        }
+    });
 }
 
 /// Loads the bot list again.
@@ -577,23 +593,24 @@ fn recover(server: &Rc<Server>, bot: Uuid, chat: Signal<Chat>) {
 /// While the chat is open a failed load retries with backoff; a first load
 /// shows its error meanwhile, a recovery keeps the stale page shown.
 fn load(server: Rc<Server>, bot: Uuid, chat: Signal<Chat>) {
+    show_saved(&server, bot, chat);
     spawn(async move {
         let mut delay = Duration::from_secs(1);
         let open = || server.chat(bot) == Some(chat);
         while open() {
-            let result = server
-                .client
-                .clone()
-                .latest(bot)
-                .await
-                .map(|latest| latest.snapshot);
+            let result = server.client.clone().latest(bot).await;
             // The chat may have closed during the request; its signal is
             // then gone.
             if !open() {
                 return;
             }
             match result {
-                Ok(snapshot) => {
+                Ok(else_client::api::Latest { snapshot, raw }) => {
+                    if let Some(saved) = &server.saved {
+                        // A page that cannot be saved is only not shown
+                        // before the next load.
+                        let _ = saved.save(bot, &raw, saved.ticket());
+                    }
                     match Conversation::from_snapshot(snapshot) {
                         Ok(conversation) => {
                             server.follow(bot, Some(conversation.cursor()));
@@ -615,6 +632,23 @@ fn load(server: Rc<Server>, bot: Uuid, chat: Signal<Chat>) {
             delay = (delay * 2).min(Duration::from_secs(15));
         }
     });
+}
+
+/// Shows the page saved on disk for a chat loading for the first time, as
+/// a stale page being recovered: live events wait for the server's page.
+fn show_saved(server: &Server, bot: Uuid, chat: Signal<Chat>) {
+    if !chat.with_untracked(|c| matches!(c, Chat::Loading)) {
+        return;
+    }
+    let Some(conversation) = server
+        .saved
+        .as_ref()
+        .and_then(|saved| saved.load(bot))
+        .and_then(|snapshot| Conversation::from_saved(snapshot).ok())
+    else {
+        return;
+    };
+    chat.set(Chat::Recovering(Box::new(conversation)));
 }
 
 /// Loads the page before the oldest loaded message.

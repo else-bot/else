@@ -7,22 +7,32 @@ import check from "../../assets/icons/check.svg";
 import chevronDown from "../../assets/icons/chevron-down.svg";
 import chevronLeft from "../../assets/icons/chevron-left.svg";
 import chevronRight from "../../assets/icons/chevron-right.svg";
+import clock from "../../assets/icons/clock.svg";
 import copy from "../../assets/icons/copy.svg";
+import download from "../../assets/icons/download.svg";
 import fileText from "../../assets/icons/file-text.svg";
 import folderPlus from "../../assets/icons/folder-plus.svg";
 import hourglass from "../../assets/icons/hourglass.svg";
+import laptop from "../../assets/icons/laptop.svg";
+import loaderCircle from "../../assets/icons/loader-circle.svg";
 import mail from "../../assets/icons/mail.svg";
 import panelRight from "../../assets/icons/panel-right.svg";
 import paperclip from "../../assets/icons/paperclip.svg";
 import pencil from "../../assets/icons/pencil.svg";
+import plus from "../../assets/icons/plus.svg";
+import refreshCw from "../../assets/icons/refresh-cw.svg";
 import reply from "../../assets/icons/reply.svg";
+import rotateCw from "../../assets/icons/rotate-cw.svg";
 import search from "../../assets/icons/search.svg";
 import server from "../../assets/icons/server.svg";
-import square from "../../assets/icons/square.svg";
+import shieldCheck from "../../assets/icons/shield-check.svg";
 import squarePen from "../../assets/icons/square-pen.svg";
+import square from "../../assets/icons/square.svg";
 import star from "../../assets/icons/star.svg";
+import terminal from "../../assets/icons/terminal.svg";
 import thumbsDown from "../../assets/icons/thumbs-down.svg";
 import thumbsUp from "../../assets/icons/thumbs-up.svg";
+import triangleAlert from "../../assets/icons/triangle-alert.svg";
 import x from "../../assets/icons/x.svg";
 
 const ICONS = {
@@ -32,22 +42,32 @@ const ICONS = {
   "chevron-down": chevronDown,
   "chevron-left": chevronLeft,
   "chevron-right": chevronRight,
+  clock,
   copy,
+  download,
   "file-text": fileText,
   "folder-plus": folderPlus,
   hourglass,
+  laptop,
+  "loader-circle": loaderCircle,
   mail,
   "panel-right": panelRight,
   paperclip,
   pencil,
+  plus,
+  "refresh-cw": refreshCw,
   reply,
+  "rotate-cw": rotateCw,
   search,
   server,
+  "shield-check": shieldCheck,
   square,
   "square-pen": squarePen,
   star,
+  terminal,
   "thumbs-down": thumbsDown,
   "thumbs-up": thumbsUp,
+  "triangle-alert": triangleAlert,
   x,
 } as const;
 
@@ -59,6 +79,7 @@ export type IconTone =
   | "muted"
   | "faint"
   | "primary"
+  | "success"
   | "on-primary"
   | "warning"
   | "destructive"
@@ -70,6 +91,7 @@ const TONES: Record<IconTone, () => string> = {
   muted: () => token("muted-foreground"),
   faint: () => token("faint-foreground"),
   primary: () => token("primary"),
+  success: () => token("success"),
   "on-primary": () => token("primary-foreground"),
   warning: () => token("warning"),
   destructive: () => token("destructive"),

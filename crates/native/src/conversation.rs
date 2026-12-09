@@ -3,7 +3,7 @@
 //! conversation itself, its pages and the live events applied on top, is
 //! the shared `else_client::model::Conversation` the desktop uses too.
 
-use else_client::model::Conversation;
+use else_client::model::{Conversation, GapSize};
 use else_wire::email::TurnMail;
 use else_wire::items::{Attachment, BotReplyStatus, Item, ItemKind, MessagePart, ReactionKind};
 use else_wire::notices::{OwnerNotice, OwnerNoticeStatus};
@@ -15,10 +15,10 @@ use else_wire::socials::{SetupStatus, SocialSetup};
 use else_wire::turns::{Turn, TurnStatus};
 use uuid::Uuid;
 
-/// An owner message's text and its files. A message with files keeps its
-/// text parts; the markers its plain text spells the files with are left
-/// out, since the files show on their own.
-fn owner_parts(item: &Item) -> (String, Vec<Attachment>) {
+/// A message's text and its files. A message with files keeps its text
+/// parts; the markers its plain text spells the files with are left out,
+/// since the files show on their own.
+fn message_parts(item: &Item) -> (String, Vec<Attachment>) {
     if item.parts.is_empty() {
         return (item.text.clone(), Vec::new());
     }
@@ -46,7 +46,10 @@ pub enum Row {
     },
     Bot {
         id: Uuid,
+        /// Its text without the files' markers.
         text: String,
+        /// Pictures, visuals and other files it attached.
+        files: Vec<Attachment>,
         streaming: bool,
         /// The owner's latest reaction to it.
         reaction: Option<ReactionKind>,
@@ -58,6 +61,17 @@ pub enum Row {
     Exchange(Box<Exchange>),
     /// Email that woke the bot, before what it did with it.
     Mail { turn: Uuid, mails: Vec<TurnMail> },
+    /// Messages not loaded, just below the loaded item `above`; a press
+    /// loads them.
+    Gap { above: i64, size: GapSize },
+    /// Routine runs that completed with no news, folded to one line
+    /// (`fold::quiet`): one run, or consecutive runs of one routine.
+    Quiet {
+        /// The runs' turns, oldest first.
+        runs: Vec<Uuid>,
+        /// Their messages show below it.
+        open: bool,
+    },
 }
 
 /// One side of a task between bots, as a card.
@@ -187,7 +201,13 @@ pub struct Outcome {
     /// The line reports a failure.
     pub failed: bool,
     pub retry: Option<Retry>,
+    /// It failed because the bot's model cannot run now (a CLI signed out
+    /// on the server): another model may.
+    pub switch_model: bool,
 }
+
+/// The API's code for a turn whose bot's provider cannot run now.
+const PROVIDER_UNAVAILABLE: &str = "provider_unavailable";
 
 /// Running a failed turn again: the attempt that failed is the request's
 /// stable ID, so a repeat queues one new attempt.
@@ -203,6 +223,11 @@ impl Row {
             Self::Owner { id, .. } | Self::Bot { id, .. } | Self::Note { id, .. } => id.to_string(),
             Self::Exchange(exchange) => exchange.id.to_string(),
             Self::Mail { turn, .. } => format!("mail-{turn}"),
+            Self::Gap { above, .. } => format!("gap-{above}"),
+            Self::Quiet { runs, .. } => match runs.as_slice() {
+                [run] => format!("quiet-{run}"),
+                runs => format!("quiet-runs-{}", runs.first().copied().unwrap_or_default()),
+            },
         }
     }
 }
@@ -231,6 +256,12 @@ pub fn rows(conversation: &Conversation) -> Vec<Row> {
         }
         let first_of_turn = previous != Some(item.turn_id);
         previous = Some(item.turn_id);
+        if let Some(size) = conversation.gap_below(item.seq) {
+            rows.push(Row::Gap {
+                above: item.seq,
+                size,
+            });
+        }
         let turn = conversation.turn(item.turn_id);
         // A turn new mail woke opens with that mail.
         if first_of_turn
@@ -259,7 +290,7 @@ pub fn rows(conversation: &Conversation) -> Vec<Row> {
                     })));
                     continue;
                 }
-                let (text, files) = owner_parts(item);
+                let (text, files) = message_parts(item);
                 rows.push(Row::Owner {
                     id: item.id,
                     text,
@@ -277,9 +308,11 @@ pub fn rows(conversation: &Conversation) -> Vec<Row> {
                         .activity
                         .as_ref()
                         .is_some_and(|a| a.active_turn_id == Some(item.turn_id));
+                let (text, files) = message_parts(item);
                 rows.push(Row::Bot {
                     id: item.id,
-                    text: item.text.clone(),
+                    text,
+                    files,
                     streaming,
                     reaction: conversation.reaction_for(item.id),
                 });
@@ -535,8 +568,15 @@ fn outcome(turn: &Turn) -> Option<Outcome> {
         label: crate::session::redact_keys(label),
         failed,
         retry,
+        switch_model: turn.status == TurnStatus::Failed
+            && turn
+                .error
+                .as_ref()
+                .is_some_and(|error| error.code == PROVIDER_UNAVAILABLE),
     })
 }
+
+pub mod fold;
 
 #[cfg(test)]
 mod tests;
