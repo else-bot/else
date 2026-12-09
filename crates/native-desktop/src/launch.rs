@@ -167,6 +167,27 @@ pub enum LocalError {
     Unexpected(String),
 }
 
+/// The launch settings as the GPUI app reads them: this process's
+/// environment, then a `.env` in the working directory. An empty value
+/// counts as unset.
+pub fn launch_settings() -> impl Fn(&str) -> Option<String> {
+    let dotenv: Vec<(String, String)> = dotenvy::dotenv_iter()
+        .map(|iter| iter.filter_map(Result::ok).collect())
+        .unwrap_or_default();
+    move |name| {
+        std::env::var(name)
+            .ok()
+            .filter(|value| !value.is_empty())
+            .or_else(|| {
+                dotenv
+                    .iter()
+                    .rev()
+                    .find(|(key, value)| key == name && !value.is_empty())
+                    .map(|(_, value)| value.clone())
+            })
+    }
+}
+
 pub fn this_machine() -> &'static str {
     if cfg!(target_os = "macos") {
         "this Mac"
