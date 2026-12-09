@@ -4,6 +4,7 @@
 //! the shared `else_client::model::Conversation` the desktop uses too.
 
 use else_client::model::{Conversation, GapSize};
+use else_wire::bots::Phase;
 use else_wire::email::TurnMail;
 use else_wire::items::{Attachment, BotReplyStatus, Item, ItemKind, MessagePart, ReactionKind};
 use else_wire::notices::{OwnerNotice, OwnerNoticeStatus};
@@ -538,6 +539,45 @@ pub fn asks(conversation: &Conversation) -> Vec<Ask> {
     from_tasks.retain(|ask| !asks.iter().any(|a| a.key() == ask.key()));
     asks.append(&mut from_tasks);
     asks
+}
+
+/// The composer's Stop button, as the desktop shows it: only while a turn
+/// is at work. A turn parked on the owner, its tasks or its jobs runs no
+/// attempt, so the owner steers it by sending; Stop Work in the menu still
+/// stops it (`active_request`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopButton {
+    Hidden,
+    Ready,
+    /// The server is cancelling the turn.
+    Stopping,
+}
+
+impl StopButton {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Hidden => "hidden",
+            Self::Ready => "ready",
+            Self::Stopping => "stopping",
+        }
+    }
+}
+
+/// The composer's Stop button for the conversation now.
+pub fn stop_button(conversation: &Conversation) -> StopButton {
+    let Some(activity) = conversation.activity.as_ref() else {
+        return StopButton::Hidden;
+    };
+    let parked = !asks(conversation).is_empty()
+        || activity
+            .active_turn_id
+            .and_then(|id| conversation.turn(id))
+            .is_some_and(|turn| turn.status == TurnStatus::Waiting);
+    match activity.phase {
+        Phase::Cancelling => StopButton::Stopping,
+        Phase::Working | Phase::Queued if !parked => StopButton::Ready,
+        _ => StopButton::Hidden,
+    }
 }
 
 /// Whether the newest item is the owner's and the bot has not started

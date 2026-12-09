@@ -496,3 +496,50 @@ fn a_turn_whose_model_cannot_run_offers_another_model() {
     };
     assert!(outcome.switch_model);
 }
+
+#[test]
+fn the_composer_offers_stop_only_while_a_turn_is_at_work() {
+    let mut conversation = conversation();
+    assert_eq!(stop_button(&conversation), StopButton::Ready);
+    // Parked on the owner: the owner steers it by sending.
+    apply(
+        &mut conversation,
+        5,
+        json!({ "event": "turn.updated", "data": { "turn": {
+            "id": TURN, "request_id": REQUEST, "turn_no": 1, "provider_id": "codex",
+            "status": "waiting", "error": null, "effect_uncertain": false,
+        }}}),
+    );
+    assert_eq!(stop_button(&conversation), StopButton::Hidden);
+    assert_eq!(
+        active_request(&conversation),
+        Some(REQUEST.parse().unwrap())
+    );
+}
+
+#[test]
+fn a_cancelling_turn_shows_stopping_and_an_idle_bot_no_stop() {
+    let snapshot = |phase: &str, status: &str| -> Conversation {
+        let snapshot: Snapshot = serde_json::from_value(json!({
+            "selected_provider_id": null,
+            "event_cursor": "srv:bot:4",
+            "items": [],
+            "turns": [{
+                "id": TURN, "request_id": REQUEST, "turn_no": 1, "provider_id": "codex",
+                "status": status, "error": null, "effect_uncertain": false,
+            }],
+            "activity": { "phase": phase, "active_turn_id": TURN, "queued_count": 0 },
+            "older_before_seq": null,
+        }))
+        .unwrap();
+        Conversation::from_snapshot(snapshot).unwrap()
+    };
+    assert_eq!(
+        stop_button(&snapshot("cancelling", "cancelling")),
+        StopButton::Stopping
+    );
+    assert_eq!(
+        stop_button(&snapshot("idle", "completed")),
+        StopButton::Hidden
+    );
+}
