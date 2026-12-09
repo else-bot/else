@@ -8,6 +8,7 @@ import { useScope } from "else-native/scope";
 import { details, finding, loadOlder, toggleDetails, toggleFind } from "../store";
 import { IconButton } from "../ui/Button";
 import { Composer } from "./Composer";
+import { HandoffBar } from "./HandoffBar";
 import { FindBar } from "./FindBar";
 import { Line } from "./Lines";
 import { WaitsTray } from "./Waits";
@@ -86,6 +87,7 @@ export function Conversation(props: { bot: string }) {
         </If>
       </View>
       <WaitsTray bot={props.bot} name={name()} />
+      <HandoffBar bot={props.bot} name={name()} />
       <Composer bot={props.bot} state={chat()} />
     </View>
   );

@@ -33,6 +33,11 @@ import terminal from "../../assets/icons/terminal.svg";
 import thumbsDown from "../../assets/icons/thumbs-down.svg";
 import thumbsUp from "../../assets/icons/thumbs-up.svg";
 import triangleAlert from "../../assets/icons/triangle-alert.svg";
+import eye from "../../assets/icons/eye.svg";
+import gauge from "../../assets/icons/gauge.svg";
+import maximize2 from "../../assets/icons/maximize-2.svg";
+import minimize2 from "../../assets/icons/minimize-2.svg";
+import cloud from "../../assets/icons/cloud.svg";
 import x from "../../assets/icons/x.svg";
 
 const ICONS = {
@@ -68,6 +73,11 @@ const ICONS = {
   "thumbs-down": thumbsDown,
   "thumbs-up": thumbsUp,
   "triangle-alert": triangleAlert,
+  eye,
+  gauge,
+  "maximize-2": maximize2,
+  "minimize-2": minimize2,
+  cloud,
   x,
 } as const;
 
