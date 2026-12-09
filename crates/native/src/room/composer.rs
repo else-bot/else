@@ -46,6 +46,21 @@ pub(super) struct Quote {
     pub(super) text: String,
 }
 
+/// The quote of message `item` when `row` is it: all of its text, or the
+/// `passage` of it the owner selected (none selected quotes it all).
+fn quote_of(row: Row, item: Uuid, passage: Option<&str>) -> Option<Quote> {
+    let (author, text) = match row {
+        Row::Owner { id, text, .. } if id == item => (Author::Owner, text),
+        Row::Bot { id, text, .. } if id == item => (Author::Bot, text),
+        _ => return None,
+    };
+    let text = match passage.map(str::trim) {
+        Some(passage) if !passage.is_empty() => passage.to_owned(),
+        _ => text,
+    };
+    Some(Quote { author, text })
+}
+
 /// The composer's message and the request ID it is sent under. A send
 /// whose outcome is unknown keeps both: sending the same text and files
 /// again repeats it under that ID, so the server cannot post it twice; any
@@ -180,21 +195,16 @@ impl Room {
 
     /// Sets the message the next one replies to: message `item` of the chat.
     pub fn reply_to(&self, item: Option<Uuid>) {
-        let quote = match item {
-            None => None,
-            Some(item) => self.find_row(|row| match row {
-                Row::Owner { id, text, .. } if id == item => Some(Quote {
-                    author: Author::Owner,
-                    text,
-                }),
-                Row::Bot { id, text, .. } if id == item => Some(Quote {
-                    author: Author::Bot,
-                    text,
-                }),
-                _ => None,
-            }),
-        };
+        let quote = item.and_then(|item| self.find_row(|row| quote_of(row, item, None)));
         self.quote.set(quote);
+    }
+
+    /// Sets the next message to reply to `passage`, the part of message
+    /// `item` the owner selected (Primary+Shift+C).
+    pub fn reply_to_passage(&self, item: Uuid, passage: &str) {
+        if let Some(quote) = self.find_row(|row| quote_of(row, item, Some(passage))) {
+            self.quote.set(Some(quote));
+        }
     }
 
     /// Picks photos (`photos`) or files (`files`) for the next message and
@@ -337,5 +347,42 @@ impl Room {
     pub fn remove_file(&self, file: Uuid) {
         self.pending
             .update(|p| p.retain(|item| item.file.id != file));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reply_quotes_the_selected_passage_or_the_whole_message() {
+        let id = Uuid::from_u128(4);
+        let bot = || Row::Bot {
+            id,
+            text: "First line.\nSecond line.".into(),
+            files: vec![],
+            streaming: false,
+            reaction: None,
+        };
+        assert_eq!(
+            quote_of(bot(), id, Some("  Second line. ")),
+            Some(Quote {
+                author: Author::Bot,
+                text: "Second line.".into()
+            })
+        );
+        assert_eq!(
+            quote_of(bot(), id, Some(" ")),
+            Some(Quote {
+                author: Author::Bot,
+                text: "First line.\nSecond line.".into()
+            })
+        );
+        assert_eq!(quote_of(bot(), Uuid::from_u128(5), Some("First")), None);
+        let note = Row::Note {
+            id,
+            text: "Stopped".into(),
+        };
+        assert_eq!(quote_of(note, id, None), None);
     }
 }
