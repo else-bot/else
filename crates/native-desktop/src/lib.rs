@@ -1,5 +1,5 @@
 //! else.bot's desktop-only OS glue for the NSH desktop app
-//! (`apps/desktop-nsh`): what macOS and Linux offer that the phone has no
+//! (`apps/desktop`): what macOS and Linux offer that the phone has no
 //! use for. Client logic both apps share lives in `else-native`. TSX
 //! imports this crate as `else-native-desktop`.
 //!

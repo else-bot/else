@@ -7,7 +7,7 @@ pointer controls; menus and shortcuts for every command.
 
 ## Tokens
 
-`theme.json` carries the GPUI palettes' roles (`apps/desktop/src/appearance.rs`,
+`theme.json` carries the GPUI app's palette roles (its `appearance.rs`,
 Quiet Light and Midnight) as NSH tokens: `background` (the conversation),
 `sidebar`, `card` (cards, groups), `popover` (dialogs, menus, the mention
 list), `primary` and `primary-hover`, `secondary` (quiet buttons), `hover`

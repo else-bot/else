@@ -1,7 +1,7 @@
 # else-native
 
 The client layer of else.bot's [NSH](https://nsh.dev) apps (`apps/mobile`
-and `apps/desktop-nsh`). It is an nshm the TSX screens import as
+and `apps/desktop`). It is an nshm the TSX screens import as
 `else-native`: the state and the requests stay in Rust, with the logic and
 wording of every screen, and TSX lays them out.
 
@@ -47,8 +47,8 @@ storage, which TSX can read too. The desktop app instead calls
 `Session.useRegistry(await Session.desktopProfile())` before `resume`:
 its servers then live in the desktop's registry (`desktop.servers.json`
 beside the profile path, owner-only, written atomically), the file the
-GPUI desktop app keeps them in (`else_client::registry`), so an upgrade
-keeps every server, its key, id and name.
+GPUI desktop app kept them in (`else_client::registry`), so an upgrade
+from it keeps every server, its key, id and name.
 
 It stays out of the root workspace because NSH builds it for the apps
 that use it.
