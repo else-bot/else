@@ -153,11 +153,15 @@ function Face(props: { entry: ServerEntry }) {
       <If when={entry().unreadLabel}>
         {(count) => (
           <View
-            class={`absolute -top-1.5 -right-1.5 h-4 min-w-4 items-center justify-center rounded-full border-2 border-rail px-1 ${
-              entry().stale ? "bg-muted" : "bg-primary"
+            class={`absolute -top-2 -right-[9px] h-5 min-w-5 items-center justify-center rounded-full border-2 border-rail px-1 ${
+              entry().stale ? "bg-muted" : "bg-destructive"
             }`}
           >
-            <Text class={`text-[9px] font-bold ${entry().stale ? "text-muted-foreground" : "text-primary-foreground"}`}>
+            <Text
+              class={`text-[10px] leading-4 font-bold ${
+                entry().stale ? "text-muted-foreground" : "text-destructive-foreground"
+              }`}
+            >
               {count()}
             </Text>
           </View>
@@ -165,11 +169,14 @@ function Face(props: { entry: ServerEntry }) {
       </If>
       <If when={entry().waiting > 0}>
         <View
-          class={`absolute -bottom-1.5 -left-1.5 h-4 min-w-4 items-center justify-center rounded-full border-2 border-rail px-1 ${
+          class={`absolute -bottom-2 -left-[9px] h-5 min-w-5 flex-row items-center justify-center gap-px rounded-full border-2 border-rail px-1 ${
             entry().stale ? "bg-muted" : "bg-warning"
           }`}
         >
-          <Text class="text-[9px] font-bold text-background">{entry().waiting}</Text>
+          <Icon name="hand" size="2xs" tone={entry().stale ? "muted" : "background"} />
+          <Text class={`text-[10px] leading-4 font-bold ${entry().stale ? "text-muted-foreground" : "text-background"}`}>
+            {entry().waiting}
+          </Text>
         </View>
       </If>
       <View
