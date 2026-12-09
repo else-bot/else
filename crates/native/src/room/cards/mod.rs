@@ -210,7 +210,7 @@ impl Room {
                 notice::show(&mut item, notice, *request);
             }
             (Ask::Skill(install), CardState::Skill(state)) => {
-                skill::show(&mut item, install, state, self.bot);
+                skill::show(&mut item, install, state, &self.bot_name());
             }
             (Ask::Social(setup), CardState::Social(state)) => social::show(&mut item, setup, state),
             // Each state is made for its own ask's kind.

@@ -5,10 +5,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use else_wire::skills::{SkillFile, SkillScope};
-use uuid::Uuid;
 
 use crate::files::size_label;
-use crate::session;
 
 /// Keys typed for the skill. They never print, even in a debug log.
 #[derive(Clone, PartialEq)]
@@ -61,16 +59,6 @@ pub fn keys(names: &[String], typed: &BTreeMap<String, String>) -> Result<Option
         return Err("Fill in every key, or leave them all empty to add them later.".into());
     }
     Ok(Some(Keys(filled)))
-}
-
-/// The bot's name, as "Only …" and "Install for …" say it.
-pub fn bot_name(bot: Uuid) -> String {
-    session::bots().with_untracked(|b| {
-        b.list
-            .iter()
-            .find(|it| it.id == bot)
-            .map_or_else(|| "this bot".to_owned(), |it| it.name.clone())
-    })
 }
 
 /// "3 files · 4.2 kB".

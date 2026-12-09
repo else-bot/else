@@ -76,12 +76,11 @@ pub struct SkillFiles {
     pub footer: String,
 }
 
-pub(super) fn show(item: &mut AskItem, install: &SkillInstall, state: &SkillState, bot: Uuid) {
+pub(super) fn show(item: &mut AskItem, install: &SkillInstall, state: &SkillState, name: &str) {
     let scope = state.scope.get();
     let resend = state
         .request
         .with(|r| matches!(r.unconfirmed_op(), Some(Answer::Install { .. })));
-    let name = skill::bot_name(bot);
     item.kind = "skill".into();
     item.id = install.id.to_string();
     item.eyebrow = "WANTS TO INSTALL A SKILL".into();
@@ -100,11 +99,21 @@ pub(super) fn show(item: &mut AskItem, install: &SkillInstall, state: &SkillStat
         .into(),
         keys: install.env.clone(),
         keys_note: (!install.env.is_empty()).then(|| skill::keys_note(&install.secret)),
-        install_label: skill::install_label(scope, resend, &name),
+        install_label: skill::install_label(scope, resend, name),
     });
 }
 
 impl Room {
+    /// The bot's name, as "Only …" and "Install for …" say it.
+    pub(super) fn bot_name(&self) -> String {
+        session::bots().with_untracked(|b| {
+            b.list
+                .iter()
+                .find(|it| it.id == self.bot)
+                .map_or_else(|| "this bot".to_owned(), |it| it.name.clone())
+        })
+    }
+
     fn skill(&self, key: AskKey) -> Result<(Box<SkillInstall>, SkillState), String> {
         match self.card(key)? {
             (Ask::Skill(install), CardState::Skill(state)) => Ok((install, state)),
