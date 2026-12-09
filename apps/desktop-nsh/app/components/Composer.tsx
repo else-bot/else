@@ -1,11 +1,13 @@
 // The composer: Enter sends, Shift+Enter starts a new line, Escape goes
-// back to the sidebar. The files picked for the next message upload at
+// back to the sidebar. The files picked, pasted (a screenshot, files copied
+// in the file manager) or dropped on it for the next message upload at
 // once; a reply shows what it quotes; typing @ offers bots to mention; Stop
 // shows while the bot works and nothing is typed. The message being sent,
 // its files and the quote are Rust's (`Chats`); the text is the field's.
 import { cleanup, computed, type InputRef, keymap, signal, Text, View } from "nsh";
 import { Button as BaseButton, Input } from "nsh/base";
 import { BotAvatar, type ChatState, Chats, type MentionOffer } from "else-native";
+import { keptDraft } from "../drafts";
 import { focusSidebar, registerComposer } from "../store";
 import { IconButton } from "../ui/Button";
 import { alertProblem } from "../ui/Dialog";
@@ -14,7 +16,7 @@ import { Chip } from "./Files";
 
 export function Composer(props: { bot: string; state: ChatState }) {
   const composer = () => props.state.composer;
-  const draft = signal("");
+  const draft = keptDraft(props.bot);
   // The selection (UTF-16 units) and whether an input method composes: a
   // mention is offered only at a plain caret.
   const selection = signal({ start: 0, end: 0 });
@@ -63,6 +65,29 @@ export function Composer(props: { bot: string; state: ChatState }) {
     field?.focus();
   };
 
+  // Pasted or dropped files join the message; pasted text goes in as typed.
+  const attachFiles = (
+    files: { file: File | null; name: string; type: string }[],
+    uris: string[],
+    tooLarge: { name: string }[],
+  ) => {
+    const failed = alertProblem("Couldn't attach the files");
+    // Files copied in the file manager come as their paths, and may come
+    // with their icons as pictures too: the paths win.
+    if (uris.length > 0) {
+      Chats.attachPaths(props.bot, uris).catch(failed);
+      return;
+    }
+    for (const big of tooLarge) failed(new Error(`${big.name} is larger than 10 MB.`));
+    for (const { file, name, type } of files) {
+      if (!file) continue;
+      file
+        .arrayBuffer()
+        .then((bytes) => Chats.attachData(props.bot, name, type, new Uint8Array(bytes)))
+        .catch(failed);
+    }
+  };
+
   const notice = () => composer().problem ?? composer().attachNotice ?? null;
   cleanup(() => registerComposer(undefined));
 
@@ -85,6 +110,13 @@ export function Composer(props: { bot: string; state: ChatState }) {
           </View>
         </If>
         <View
+          onFileDrop={(e) =>
+            attachFiles(
+              e.files.filter((f) => f.status === "read"),
+              e.uris,
+              e.files.filter((f) => f.status === "tooLarge"),
+            )
+          }
           class={`gap-2 rounded-(--radius-lg) border bg-background px-3 py-2.5 shadow-sm ${
             focused() ? "border-ring" : "border-input"
           }`}
@@ -135,6 +167,14 @@ export function Composer(props: { bot: string; state: ChatState }) {
               offer();
             }}
             onSubmit={send}
+            pasteMaxSize={10 * 1024 * 1024}
+            onPaste={(e) =>
+              attachFiles(
+                e.files.map((file) => ({ file, name: file.name, type: file.type })),
+                e.uris,
+                e.tooLarge,
+              )
+            }
             onSelectionChange={(range) => {
               selection.set(range);
               offer();

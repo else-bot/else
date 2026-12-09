@@ -17,6 +17,7 @@ pub mod routine;
 pub mod rules;
 pub mod search;
 pub mod waits;
+pub mod welcome;
 
 use else_client::request::Request;
 use nsh_core::prelude::*;
