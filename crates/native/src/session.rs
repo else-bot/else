@@ -110,7 +110,7 @@ pub fn connect(profile: Profile) -> Result<(), String> {
 /// it: the old live connection and the old bot list end.
 pub fn switch(origin: &str) -> Result<(), String> {
     let profile = Profile::saved(origin)
-        .ok_or_else(|| "This server's owner key is no longer on this iPhone.".to_owned())?;
+        .ok_or_else(|| "This server's owner key is no longer saved on this device.".to_owned())?;
     let client = crate::api::connect(&profile)?;
     profile.activate()?;
     use_server(profile, client);

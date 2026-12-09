@@ -202,11 +202,33 @@ impl Session {
     }
 
     /// Opens the saved server in use at launch; whether one was saved.
+    /// Rejects when the desktop's registry cannot be read.
     pub fn resume(_cx: &mut ModuleCx) -> Result<bool, String> {
-        match Profile::load() {
+        match Profile::load()? {
             Some(profile) => session::resume(profile).map(|()| true),
             None => Ok(false),
         }
+    }
+
+    /// The desktop's profile path (`…/desktop.json`) for this process: an
+    /// installation's `config/desktop.json`, else the one its environment
+    /// names. The desktop app passes it to `useRegistry`.
+    pub fn desktop_profile(_cx: &mut ModuleCx) -> Result<String, String> {
+        crate::server::desktop_profile().map(|path| path.display().to_string())
+    }
+
+    /// Keeps the servers in the desktop's registry beside `profile` (a
+    /// `desktop.json` path, from `desktopProfile`), shared with the GPUI
+    /// desktop app, instead of the app's storage. Call it before `resume`;
+    /// refused once a server is open from elsewhere.
+    pub fn use_registry(profile: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        let path = std::path::PathBuf::from(&profile);
+        if !path.is_absolute() {
+            return Err(format!(
+                "The desktop profile {profile} must be an absolute path."
+            ));
+        }
+        crate::server::use_registry(&path)
     }
 
     /// Checks an address and owner key against the server without saving

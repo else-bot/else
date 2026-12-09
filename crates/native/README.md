@@ -37,9 +37,15 @@ wording of every screen, and TSX lays them out.
   await), `follow` for any Rust accessor that arrives as a Promise, and
   the connect form's logic (`connectForm()`).
 
-Off iOS, and on iOS builds without a Keychain group (the simulator), the
-owner key falls back to NSH storage, which TSX can read too. The desktop
-app needs its own secure store before it ships on this layer.
+Servers are saved in one of two stores. The phone keeps them in NSH
+storage with each owner key in the Keychain; off iOS, and on iOS builds
+without a Keychain group (the simulator), the key falls back to NSH
+storage, which TSX can read too. The desktop app instead calls
+`Session.useRegistry(await Session.desktopProfile())` before `resume`:
+its servers then live in the desktop's registry (`desktop.servers.json`
+beside the profile path, owner-only, written atomically), the file the
+GPUI desktop app keeps them in (`else_client::registry`), so an upgrade
+keeps every server, its key, id and name.
 
 It stays out of the root workspace because NSH builds it for the apps
 that use it.
