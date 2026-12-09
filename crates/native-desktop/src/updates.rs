@@ -7,6 +7,7 @@
 //! NSH app replaces it; change both together.
 
 mod output;
+pub mod pane;
 mod release;
 mod remote;
 
@@ -107,6 +108,8 @@ pub struct Snapshot {
     pub channel: Channel,
     pub check: Check,
     pub latest: Option<String>,
+    /// The release installed now, as the last check found it.
+    pub installed: Option<String>,
     pub work: Work,
     pub operation: Operation,
     /// The installer's output, without terminal escapes, capped to its end.
@@ -122,6 +125,7 @@ impl Snapshot {
             channel: Channel::Stable,
             check: Check::Checking,
             latest: None,
+            installed: None,
             work: Work::Checking,
             operation: Operation::Idle,
             output: String::new(),
@@ -544,6 +548,10 @@ impl Actor {
                     self.ready = Some(installed.clone());
                 }
                 let channel = result.as_ref().ok().map(|checked| checked.channel);
+                let installed = result
+                    .as_ref()
+                    .ok()
+                    .map(|checked| checked.installed.to_string());
                 let latest = result
                     .as_ref()
                     .ok()
@@ -572,6 +580,9 @@ impl Actor {
                     }
                     state.check = check;
                     state.latest = latest;
+                    if installed.is_some() {
+                        state.installed = installed;
+                    }
                     if let Some(installed) = &awaiting_restart {
                         state.operation = Operation::Ready {
                             version: installed.to_string(),
