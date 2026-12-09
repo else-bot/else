@@ -335,6 +335,7 @@ fn a_failed_turn_marks_the_owner_message() {
                     turn: TURN.parse().unwrap(),
                     attempt: 2,
                 }),
+                switch_model: false,
             }),
         })
     );
@@ -463,4 +464,35 @@ fn a_bot_message_shows_its_files_apart_from_its_text() {
     assert_eq!(text, "Sales by month:");
     assert_eq!(files.len(), 1);
     assert_eq!(files[0].name, "sales.html");
+}
+
+#[test]
+fn a_turn_whose_model_cannot_run_offers_another_model() {
+    let mut conversation = conversation();
+    apply(
+        &mut conversation,
+        5,
+        json!({ "event": "item.upsert", "data": { "item": {
+            "id": "00000000-0000-0000-0000-000000000009", "seq": 2, "turn_id": TURN,
+            "request_id": REQUEST, "kind": "user", "text": "hi", "provider_id": null,
+        }}}),
+    );
+    apply(
+        &mut conversation,
+        6,
+        json!({ "event": "turn.updated", "data": { "turn": {
+            "id": TURN, "request_id": REQUEST, "turn_no": 1, "provider_id": "codex",
+            "status": "failed", "attempt": 1, "retryable": true,
+            "error": { "code": "provider_unavailable", "message": "Codex is signed out." },
+            "effect_uncertain": false,
+        }}}),
+    );
+    let Some(Row::Owner {
+        outcome: Some(outcome),
+        ..
+    }) = rows(&conversation).pop()
+    else {
+        panic!("expected the owner's message with its outcome");
+    };
+    assert!(outcome.switch_model);
 }

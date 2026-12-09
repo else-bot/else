@@ -15,6 +15,7 @@ import { Icon } from "../ui/Icon";
 import { Files } from "./Files";
 import { MailDialog } from "./MailDialog";
 import { flashed, revealMessage } from "./reveal";
+import { switchModel } from "./switchModel";
 
 /** A message that shows its actions while the pointer is over it (a
  * native hover style: nothing to keep per cell as cells are reused). */
@@ -182,6 +183,9 @@ function Outcome(props: { bot: string; outcome: OutcomeItem }) {
   return (
     <View class="items-end gap-1">
       <Text class={`text-xs ${outcome().failed ? "text-destructive" : "text-muted-foreground"}`}>{outcome().label}</Text>
+      <If when={outcome().switchModel}>
+        <Button label="Switch model" size="sm" variant="ghost" onPress={() => switchModel(props.bot)} />
+      </If>
       <If when={outcome().retryTurn}>
         <Button
           label={outcome().retrying ? "Retrying…" : "Retry"}
