@@ -150,6 +150,8 @@ impl std::fmt::Display for AskKey {
 impl std::str::FromStr for AskKey {
     type Err = String;
 
+    /// Only the form `to_string` writes: a key in another spelling of the
+    /// same id (compact, braced, URN, upper case) is refused.
     fn from_str(key: &str) -> Result<Self, String> {
         key.split_once('-')
             .and_then(|(prefix, id)| {
@@ -157,6 +159,7 @@ impl std::str::FromStr for AskKey {
                 let id = Uuid::parse_str(id).ok()?;
                 Some(Self { kind, id })
             })
+            .filter(|parsed| parsed.to_string() == key)
             .ok_or_else(|| format!("{key} is not a card key."))
     }
 }
