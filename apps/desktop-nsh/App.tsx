@@ -15,6 +15,7 @@ import { launch } from "./app/local";
 import { ApplicationMenu } from "./app/menu";
 import { Connect } from "./app/pages/Connect";
 import { Shell } from "./app/pages/Shell";
+import { Welcome } from "./app/pages/Welcome";
 import { TitleBar } from "./app/components/TitleBar";
 
 /** How the start went: still going, done, the saved server is this
@@ -55,7 +56,7 @@ function App() {
         {() => {
           const now = start();
           if (now.kind === "starting") return null;
-          if (session()) return <Shell />;
+          if (session()) return <Welcome>{() => <Shell />}</Welcome>;
           return <Connect problem={now.kind === "failed" ? now.problem : null} autoStart={now.kind === "local"} />;
         }}
       </View>
