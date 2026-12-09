@@ -100,16 +100,78 @@ pub enum Ask {
     Social(Box<SocialSetup>),
 }
 
-impl Ask {
-    pub fn key(&self) -> String {
+/// What kind of ask a card key names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AskKind {
+    Question,
+    Draft,
+    Secret,
+    Notice,
+    Skill,
+    Social,
+}
+
+impl AskKind {
+    const ALL: [Self; 6] = [
+        Self::Question,
+        Self::Draft,
+        Self::Secret,
+        Self::Notice,
+        Self::Skill,
+        Self::Social,
+    ];
+
+    fn prefix(self) -> &'static str {
         match self {
-            Self::Question(question) => format!("q-{}", question.id),
-            Self::Draft(draft) => format!("d-{}", draft.id),
-            Self::Secret(request) => format!("s-{}", request.id),
-            Self::Notice(notice) => format!("n-{}", notice.id),
-            Self::Skill(install) => format!("k-{}", install.id),
-            Self::Social(setup) => format!("c-{}", setup.id),
+            Self::Question => "q",
+            Self::Draft => "d",
+            Self::Secret => "s",
+            Self::Notice => "n",
+            Self::Skill => "k",
+            Self::Social => "c",
         }
+    }
+}
+
+/// A card's key: its ask's kind and id. TSX holds it as a string,
+/// `"q-<id>"` for a question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct AskKey {
+    pub kind: AskKind,
+    pub id: Uuid,
+}
+
+impl std::fmt::Display for AskKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}-{}", self.kind.prefix(), self.id)
+    }
+}
+
+impl std::str::FromStr for AskKey {
+    type Err = String;
+
+    fn from_str(key: &str) -> Result<Self, String> {
+        key.split_once('-')
+            .and_then(|(prefix, id)| {
+                let kind = AskKind::ALL.into_iter().find(|k| k.prefix() == prefix)?;
+                let id = Uuid::parse_str(id).ok()?;
+                Some(Self { kind, id })
+            })
+            .ok_or_else(|| format!("{key} is not a card key."))
+    }
+}
+
+impl Ask {
+    pub fn key(&self) -> AskKey {
+        let (kind, id) = match self {
+            Self::Question(question) => (AskKind::Question, question.id),
+            Self::Draft(draft) => (AskKind::Draft, draft.id),
+            Self::Secret(request) => (AskKind::Secret, request.id),
+            Self::Notice(notice) => (AskKind::Notice, notice.id),
+            Self::Skill(install) => (AskKind::Skill, install.id),
+            Self::Social(setup) => (AskKind::Social, setup.id),
+        };
+        AskKey { kind, id }
     }
 }
 
@@ -480,6 +542,35 @@ mod tests {
 
     const TURN: &str = "00000000-0000-0000-0000-000000000001";
     const REQUEST: &str = "00000000-0000-0000-0000-000000000003";
+
+    #[test]
+    fn a_card_key_reads_back_as_written() {
+        let key: AskKey = "d-00000000-0000-0000-0000-00000000000b".parse().unwrap();
+        assert_eq!(
+            key,
+            AskKey {
+                kind: AskKind::Draft,
+                id: "00000000-0000-0000-0000-00000000000b".parse().unwrap(),
+            }
+        );
+        assert_eq!(key.to_string(), "d-00000000-0000-0000-0000-00000000000b");
+    }
+
+    #[test]
+    fn a_malformed_card_key_is_refused() {
+        for key in [
+            "",
+            "q-",
+            "q-nope",
+            "x-00000000-0000-0000-0000-00000000000b",
+            "00000000-0000-0000-0000-00000000000b",
+        ] {
+            assert_eq!(
+                key.parse::<AskKey>(),
+                Err(format!("{key} is not a card key."))
+            );
+        }
+    }
 
     fn conversation() -> Conversation {
         let snapshot: Snapshot = serde_json::from_value(json!({

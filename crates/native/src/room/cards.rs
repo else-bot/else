@@ -15,22 +15,22 @@ use uuid::Uuid;
 
 use super::{Room, room};
 use crate::api::Message;
-use crate::conversation::{self, Ask};
+use crate::conversation::{self, Ask, AskKey};
 use crate::session;
 
 /// What a card asks of the server.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum CardOp {
-    Answer(QuestionAnswer),
-    Approve(DraftEdit),
+    Answer(Uuid, QuestionAnswer),
+    Approve(Uuid, DraftEdit),
     /// The turn that drafted it has ended: a reply carrying it asks the bot
     /// to send it.
     SendAsIs(Message, Uuid),
-    Discard,
-    Edit(DraftEdit),
+    Discard(Uuid),
+    Edit(Uuid, DraftEdit),
     /// The values, or none to decline.
-    Secret(Option<SaveSecret>),
-    Dismiss,
+    Secret(Uuid, Option<SaveSecret>),
+    Dismiss(Uuid),
     /// A reply quoting the notice, built once and resent as is.
     Reply(Message, Uuid),
 }
@@ -151,27 +151,24 @@ pub struct AskItem {
 }
 
 /// The card's request, made under the room's owner the first time.
-fn request(room: &Room, key: &str) -> Signal<Request<CardOp>> {
-    if let Some(signal) = room.cards.borrow().get(key) {
+fn request(room: &Room, key: AskKey) -> Signal<Request<CardOp>> {
+    if let Some(signal) = room.cards.borrow().get(&key) {
         return *signal;
     }
     let made = room.owner.run(|| signal(Request::Idle));
-    room.cards.borrow_mut().insert(key.to_owned(), made);
+    room.cards.borrow_mut().insert(key, made);
     made
 }
 
 pub(super) fn item(ask: &Ask, room: &Room) -> AskItem {
     let key = ask.key();
-    let key_saved = key.clone();
-    let state = request(room, &key).get();
+    let state = request(room, key).get();
     let problem = session::problem(&state, session::RETRY_SAFE);
     let mut item = AskItem {
-        key,
+        key: key.to_string(),
         busy: state.busy(),
         accepted: matches!(state, Request::Accepted(_)),
-        saves: room
-            .card_saves
-            .with(|s| s.get(&key_saved).copied().unwrap_or(0)),
+        saves: room.card_saves.with(|s| s.get(&key).copied().unwrap_or(0)),
         problem,
         ..AskItem::default()
     };
@@ -181,7 +178,7 @@ pub(super) fn item(ask: &Ask, room: &Room) -> AskItem {
             item.id = question.id.to_string();
             item.eyebrow = "CONNECT AN ACCOUNT".into();
             item.title = question.title.clone();
-            super::cards_more::connection(&mut item, room.bot, question, room);
+            super::cards_more::connection(&mut item, key, room.bot, question, room);
         }
         Ask::Question(question) => {
             let approval = question.kind != QuestionKind::Choice;
@@ -259,14 +256,14 @@ pub(super) fn item(ask: &Ask, room: &Room) -> AskItem {
             item.id = install.id.to_string();
             item.eyebrow = "WANTS TO INSTALL A SKILL".into();
             item.title = install.name.clone();
-            super::cards_more::skill(&mut item, install, room.bot, room);
+            super::cards_more::skill(&mut item, key, install, room.bot, room);
         }
         Ask::Social(setup) => {
             item.kind = "social".into();
             item.id = setup.id.to_string();
             item.eyebrow = "WANTS A CONNECTION".into();
             item.title = setup.reason.clone();
-            super::cards_more::social(&mut item, setup, room);
+            super::cards_more::social(&mut item, key, setup, room);
         }
     }
     item
@@ -308,7 +305,7 @@ fn draft_card(draft: &OutgoingDraft) -> DraftCard {
 }
 
 /// The ask of `bot`'s open chat whose key is `key`.
-fn ask(room: &Room, key: &str) -> Result<Ask, String> {
+fn ask(room: &Room, key: AskKey) -> Result<Ask, String> {
     room.chat
         .with_untracked(|c| {
             c.conversation().and_then(|conversation| {
@@ -324,7 +321,7 @@ fn ask(room: &Room, key: &str) -> Result<Ask, String> {
 /// card. An op equal to the one whose outcome is unknown resends it.
 fn submit(
     room: &Room,
-    key: &str,
+    key: AskKey,
     op: CardOp,
     bot: Uuid,
     done: impl FnOnce() + 'static,
@@ -336,43 +333,36 @@ fn submit(
 /// did not.
 fn submit_and_wait(
     room: &Room,
-    key: &str,
+    key: AskKey,
     op: CardOp,
     bot: Uuid,
     done: impl FnOnce() + 'static,
 ) -> Result<impl Future<Output = Option<()>>, String> {
     let client = session::current()?.client.clone();
     let request = request(room, key);
-    let key_owned = key.to_owned();
     let chat = room.chat;
     Ok(room.owner.run(|| {
         session::submit_and_wait(
             request,
             op,
             move |op| async move {
-                let id = |prefix: char| {
-                    key_owned
-                        .strip_prefix(prefix)
-                        .and_then(|k| k.strip_prefix('-'))
-                        .and_then(|k| Uuid::parse_str(k).ok())
-                        .unwrap_or_default()
-                };
                 let result = match op {
-                    CardOp::Answer(answer) => {
-                        client.answer_question(bot, id('q'), answer).await.map(drop)
-                    }
-                    CardOp::Approve(edit) => client
-                        .approve_draft(bot, id('d'), edit, false)
+                    CardOp::Answer(question, answer) => client
+                        .answer_question(bot, question, answer)
+                        .await
+                        .map(drop),
+                    CardOp::Approve(draft, edit) => client
+                        .approve_draft(bot, draft, edit, false)
                         .await
                         .map(drop),
                     CardOp::SendAsIs(reply, request_id) | CardOp::Reply(reply, request_id) => {
                         client.send(bot, reply.request(request_id)).await.map(drop)
                     }
-                    CardOp::Discard => client.discard_draft(bot, id('d')).await.map(drop),
+                    CardOp::Discard(draft) => client.discard_draft(bot, draft).await.map(drop),
                     // The saved version shows at once, without waiting for
                     // the live update (which a proxy may block).
-                    CardOp::Edit(edit) => {
-                        client.edit_draft(bot, id('d'), edit).await.map(|saved| {
+                    CardOp::Edit(draft, edit) => {
+                        client.edit_draft(bot, draft, edit).await.map(|saved| {
                             session::try_update(chat, |c| {
                                 if let Some(conversation) = c.conversation_mut() {
                                     conversation.update_draft(saved);
@@ -380,10 +370,12 @@ fn submit_and_wait(
                             });
                         })
                     }
-                    CardOp::Secret(secret) => {
-                        client.answer_secret(bot, id('s'), secret).await.map(drop)
+                    CardOp::Secret(asked, secret) => {
+                        client.answer_secret(bot, asked, secret).await.map(drop)
                     }
-                    CardOp::Dismiss => client.dismiss_owner_notice(bot, id('n')).await.map(drop),
+                    CardOp::Dismiss(notice) => {
+                        client.dismiss_owner_notice(bot, notice).await.map(drop)
+                    }
                 };
                 match result {
                     // The owner's message settled the notice first; its
@@ -399,7 +391,7 @@ fn submit_and_wait(
 
 /// Answers a question with the choices picked (one, unless it takes
 /// several).
-pub fn answer_question(bot: Uuid, key: &str, choices: Vec<String>) -> Result<(), String> {
+pub fn answer_question(bot: Uuid, key: AskKey, choices: Vec<String>) -> Result<(), String> {
     let room = room(bot)?;
     let Ask::Question(question) = ask(&room, key)? else {
         return Err("This card is not a question.".into());
@@ -409,13 +401,13 @@ pub fn answer_question(bot: Uuid, key: &str, choices: Vec<String>) -> Result<(),
     } else {
         QuestionAnswer::Single(choices.into_iter().next().ok_or("Pick a choice first.")?)
     };
-    submit(&room, key, CardOp::Answer(answer), bot, || {})
+    submit(&room, key, CardOp::Answer(question.id, answer), bot, || {})
 }
 
 /// Sends a draft as it is: approves it, or once its turn has ended asks the
 /// bot in the chat to send it. Confirm with the owner first: `version` is
 /// the one the confirmation showed, and a draft changed since is refused.
-pub fn send_draft(bot: Uuid, key: &str, version: i64) -> Result<(), String> {
+pub fn send_draft(bot: Uuid, key: AskKey, version: i64) -> Result<(), String> {
     let room = room(bot)?;
     let Ask::Draft(draft) = ask(&room, key)? else {
         return Err("This card is not a draft.".into());
@@ -426,7 +418,7 @@ pub fn send_draft(bot: Uuid, key: &str, version: i64) -> Result<(), String> {
         );
     }
     let op = if draft.can_approve {
-        CardOp::Approve(draft.edit())
+        CardOp::Approve(draft.id, draft.edit())
     } else {
         // One ID per version: a repeat or a retry posts it once.
         let reply = Message {
@@ -446,16 +438,19 @@ pub fn send_draft(bot: Uuid, key: &str, version: i64) -> Result<(), String> {
 }
 
 /// Discards a draft.
-pub fn discard_draft(bot: Uuid, key: &str) -> Result<(), String> {
+pub fn discard_draft(bot: Uuid, key: AskKey) -> Result<(), String> {
     let room = room(bot)?;
-    submit(&room, key, CardOp::Discard, bot, || {})
+    let Ask::Draft(draft) = ask(&room, key)? else {
+        return Err("This card is not a draft.".into());
+    };
+    submit(&room, key, CardOp::Discard(draft.id), bot, || {})
 }
 
 /// Saves the owner's edits to a draft at the version shown; the card then
 /// shows the new version. Nothing is sent when nothing changed.
 pub fn edit_draft(
     bot: Uuid,
-    key: &str,
+    key: AskKey,
     version: i64,
     subject: Option<String>,
     body: String,
@@ -483,17 +478,16 @@ pub fn edit_draft(
     }
     let request = request(&room, key);
     let saves = room.card_saves;
-    let saved_key = key.to_owned();
-    submit(&room, key, CardOp::Edit(edit), bot, move || {
+    submit(&room, key, CardOp::Edit(draft.id, edit), bot, move || {
         // Ready for the next action at once.
         request.try_set(Request::Idle);
-        session::try_update(saves, |s| *s.entry(saved_key).or_insert(0) += 1);
+        session::try_update(saves, |s| *s.entry(key).or_insert(0) += 1);
     })?;
     Ok(true)
 }
 
 /// Forgets a card's last request, as Cancel in its editor does.
-pub fn reset(bot: Uuid, key: &str) -> Result<(), String> {
+pub fn reset(bot: Uuid, key: AskKey) -> Result<(), String> {
     let room = room(bot)?;
     request(&room, key).set(Request::Idle);
     Ok(())
@@ -503,7 +497,7 @@ pub fn reset(bot: Uuid, key: &str) -> Result<(), String> {
 /// (`None`). The card keeps no copy of them.
 pub fn answer_secret(
     bot: Uuid,
-    key: &str,
+    key: AskKey,
     values: Option<BTreeMap<String, String>>,
 ) -> Result<(), String> {
     let room = room(bot)?;
@@ -532,40 +526,38 @@ pub fn answer_secret(
         }
         None => None,
     };
-    let request = request(&room, key);
-    submit(&room, key, CardOp::Secret(secret), bot, move || {
+    let (request, asked) = (request(&room, key), asked.id);
+    submit(&room, key, CardOp::Secret(asked, secret), bot, move || {
         // Once accepted, the card keeps no copy of the values while it
         // waits for the server's update to remove it.
-        request.try_set(Request::Accepted(CardOp::Secret(None)));
+        request.try_set(Request::Accepted(CardOp::Secret(asked, None)));
     })
 }
 
 /// Marks a notice handled.
-pub fn dismiss_notice(bot: Uuid, key: &str) -> Result<(), String> {
+pub fn dismiss_notice(bot: Uuid, key: AskKey) -> Result<(), String> {
     let room = room(bot)?;
     let Ask::Notice(notice) = ask(&room, key)? else {
         return Err("This card is not a notice.".into());
     };
     // The bot that raised it settles it.
-    submit(&room, key, CardOp::Dismiss, notice.bot_id, || {})
+    submit(&room, key, CardOp::Dismiss(notice.id), notice.bot_id, || {})
 }
 
 /// Replies to a notice with `words`, quoting it, and settles only this
 /// notice where the server can. A reply whose answer was lost is sent again
 /// as it was, whatever `words` holds now.
-pub async fn reply_notice(bot: Uuid, key: String, words: String) -> Result<bool, String> {
+pub async fn reply_notice(bot: Uuid, key: AskKey, words: String) -> Result<bool, String> {
     let room = room(bot)?;
-    let Ask::Notice(notice) = ask(&room, &key)? else {
+    let Ask::Notice(notice) = ask(&room, key)? else {
         return Err("This card is not a notice.".into());
     };
     // The reply goes to the bot that raised it.
     let bot = notice.bot_id;
     if let Some(op @ CardOp::Reply(..)) =
-        request(&room, &key).with_untracked(|r| r.unconfirmed_op().cloned())
+        request(&room, key).with_untracked(|r| r.unconfirmed_op().cloned())
     {
-        return Ok(submit_and_wait(&room, &key, op, bot, || {})?
-            .await
-            .is_some());
+        return Ok(submit_and_wait(&room, key, op, bot, || {})?.await.is_some());
     }
     let words = words.trim().to_owned();
     if words.is_empty() {
@@ -591,7 +583,7 @@ pub async fn reply_notice(bot: Uuid, key: String, words: String) -> Result<bool,
         answers_notice: settles.then_some(notice.id),
         reaction: None,
     };
-    let sent = submit_and_wait(&room, &key, CardOp::Reply(message, request_id), bot, || {})?;
+    let sent = submit_and_wait(&room, key, CardOp::Reply(message, request_id), bot, || {})?;
     // Settled when the server took it; dropped when it did not.
     Ok(sent.await.is_some())
 }

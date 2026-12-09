@@ -117,10 +117,10 @@ struct Room {
     /// Bumped when a retry's request is made, so the state reads it.
     retry_made: Signal<u32>,
     /// Each card's request, by the card's key.
-    cards: RefCell<HashMap<String, Signal<Request<cards::CardOp>>>>,
+    cards: RefCell<HashMap<conversation::AskKey, Signal<Request<cards::CardOp>>>>,
     /// Edits each draft card saved, by the card's key: an editor closes
     /// once its save was taken.
-    card_saves: Signal<HashMap<String, u32>>,
+    card_saves: Signal<HashMap<conversation::AskKey, u32>>,
     /// The skill, social and connection cards' state, by key.
     more: cards_more::More,
 }
@@ -576,7 +576,7 @@ pub fn state(bot: Uuid) -> Result<Memo<ChatState>, String> {
                     let asks = conversation::asks(conversation);
                     let waiting = !asks.is_empty();
                     lines.extend(asks.iter().map(|ask| ChatLine {
-                        key: ask.key(),
+                        key: ask.key().to_string(),
                         kind: "ask".into(),
                         ask: Some(cards::item(ask, &room)),
                         ..ChatLine::default()

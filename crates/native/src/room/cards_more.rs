@@ -21,15 +21,15 @@ use super::{Room, room};
 use crate::asks::connection::{self, Action, Phase};
 use crate::asks::skill::{self, Answer};
 use crate::asks::social::{self, Step, Token};
-use crate::conversation::{self, Ask};
+use crate::conversation::{self, Ask, AskKey};
 use crate::session::{self, Chat};
 
 /// The three cards' state in a room, by card key.
 #[derive(Default)]
 pub(super) struct More {
-    skills: RefCell<HashMap<String, SkillState>>,
-    socials: RefCell<HashMap<String, SocialState>>,
-    connections: RefCell<HashMap<String, ConnectionState>>,
+    skills: RefCell<HashMap<AskKey, SkillState>>,
+    socials: RefCell<HashMap<AskKey, SocialState>>,
+    connections: RefCell<HashMap<AskKey, ConnectionState>>,
 }
 
 #[derive(Clone, Copy)]
@@ -163,20 +163,26 @@ fn problem<Op>(request: &Request<Op>) -> Option<String> {
 
 // ---- What the cards show -----------------------------------------------------
 
-fn skill_state(room: &Room, key: &str) -> SkillState {
-    if let Some(state) = room.more.skills.borrow().get(key) {
+fn skill_state(room: &Room, key: AskKey) -> SkillState {
+    if let Some(state) = room.more.skills.borrow().get(&key) {
         return *state;
     }
     let made = room.owner.run(|| SkillState {
         request: signal(Request::Idle),
         scope: signal(SkillScope::All),
     });
-    room.more.skills.borrow_mut().insert(key.to_owned(), made);
+    room.more.skills.borrow_mut().insert(key, made);
     made
 }
 
-pub(super) fn skill(item: &mut AskItem, install: &SkillInstall, bot: Uuid, room: &Room) {
-    let state = skill_state(room, &item.key);
+pub(super) fn skill(
+    item: &mut AskItem,
+    key: AskKey,
+    install: &SkillInstall,
+    bot: Uuid,
+    room: &Room,
+) {
+    let state = skill_state(room, key);
     let request = state.request.get();
     let scope = state.scope.get();
     let resend = matches!(request.unconfirmed_op(), Some(Answer::Install { .. }));
@@ -202,8 +208,8 @@ pub(super) fn skill(item: &mut AskItem, install: &SkillInstall, bot: Uuid, room:
     });
 }
 
-fn social_state(room: &Room, key: &str, setup: &SocialSetup) -> SocialState {
-    if let Some(state) = room.more.socials.borrow().get(key) {
+fn social_state(room: &Room, key: AskKey, setup: &SocialSetup) -> SocialState {
+    if let Some(state) = room.more.socials.borrow().get(&key) {
         return *state;
     }
     let made = room.owner.run(|| SocialState {
@@ -213,9 +219,9 @@ fn social_state(room: &Room, key: &str, setup: &SocialSetup) -> SocialState {
         pairing: signal(None),
         pairing_error: signal(None),
     });
-    room.more.socials.borrow_mut().insert(key.to_owned(), made);
+    room.more.socials.borrow_mut().insert(key, made);
     // First shown: load what it can reuse, and start WhatsApp's pairing.
-    let (id, provider, chat, key) = (setup.id, setup.provider, room.chat, key.to_owned());
+    let (id, provider, chat) = (setup.id, setup.provider, room.chat);
     room.owner.run(|| {
         untracked(|| {
             load_existing(made, provider);
@@ -241,7 +247,7 @@ fn load_existing(state: SocialState, provider: else_wire::socials::Provider) {
 }
 
 /// Follows a WhatsApp pairing under the room while its card is asked.
-fn follow(state: SocialState, setup: Uuid, chat: Signal<Chat>, key: String) {
+fn follow(state: SocialState, setup: Uuid, chat: Signal<Chat>, key: AskKey) {
     let Ok(server) = session::current() else {
         return;
     };
@@ -273,8 +279,8 @@ fn follow(state: SocialState, setup: Uuid, chat: Signal<Chat>, key: String) {
     });
 }
 
-pub(super) fn social(item: &mut AskItem, setup: &SocialSetup, room: &Room) {
-    let state = social_state(room, &item.key, setup);
+pub(super) fn social(item: &mut AskItem, key: AskKey, setup: &SocialSetup, room: &Room) {
+    let state = social_state(room, key, setup);
     let provider = setup.provider;
     let create = state.create.get();
     let request = state.request.get();
@@ -334,11 +340,11 @@ pub(super) fn social(item: &mut AskItem, setup: &SocialSetup, room: &Room) {
 
 fn connection_state(
     room: &Room,
-    key: &str,
+    key: AskKey,
     bot: Uuid,
     question: &Question,
 ) -> Option<ConnectionState> {
-    if let Some(state) = room.more.connections.borrow().get(key) {
+    if let Some(state) = room.more.connections.borrow().get(&key) {
         return Some(state.clone());
     }
     let consent = Consent::of(question)?;
@@ -347,18 +353,21 @@ fn connection_state(
         phase: room.owner.run(|| signal(Phase::Checking)),
         flow: connection::flow(client, bot, question.id, consent),
     };
-    room.more
-        .connections
-        .borrow_mut()
-        .insert(key.to_owned(), made.clone());
+    room.more.connections.borrow_mut().insert(key, made.clone());
     // The account may be connected already, from another card or bot. The
     // phase starts as Checking, so only the read is left to start.
     recover(&made);
     Some(made)
 }
 
-pub(super) fn connection(item: &mut AskItem, bot: Uuid, question: &Question, room: &Room) {
-    let Some(state) = connection_state(room, &item.key, bot, question) else {
+pub(super) fn connection(
+    item: &mut AskItem,
+    key: AskKey,
+    bot: Uuid,
+    question: &Question,
+    room: &Room,
+) {
+    let Some(state) = connection_state(room, key, bot, question) else {
         return;
     };
     let phase = state.phase.get();
@@ -383,7 +392,7 @@ pub(super) fn connection(item: &mut AskItem, bot: Uuid, question: &Question, roo
 // ---- What the cards do -------------------------------------------------------
 
 /// The card of `key` in `room`, with its kind checked by `pick`.
-fn asked<T>(room: &Room, key: &str, pick: impl FnOnce(Ask) -> Option<T>) -> Result<T, String> {
+fn asked<T>(room: &Room, key: AskKey, pick: impl FnOnce(Ask) -> Option<T>) -> Result<T, String> {
     let ask = room
         .chat
         .with_untracked(|c| {
@@ -398,7 +407,7 @@ fn asked<T>(room: &Room, key: &str, pick: impl FnOnce(Ask) -> Option<T>) -> Resu
 }
 
 /// Picks who may use the skill: `"all"` bots or only this `"bot"`.
-pub fn set_skill_scope(bot: Uuid, key: &str, scope: &str) -> Result<(), String> {
+pub fn set_skill_scope(bot: Uuid, key: AskKey, scope: &str) -> Result<(), String> {
     let room = room(bot)?;
     asked(&room, key, |ask| matches!(ask, Ask::Skill(_)).then_some(()))?;
     let state = skill_state(&room, key);
@@ -412,7 +421,7 @@ pub fn set_skill_scope(bot: Uuid, key: &str, scope: &str) -> Result<(), String> 
     Ok(())
 }
 
-fn answer_skill(room: &Room, key: &str, bot: Uuid, answer: Answer) -> Result<(), String> {
+fn answer_skill(room: &Room, key: AskKey, bot: Uuid, answer: Answer) -> Result<(), String> {
     let install = asked(room, key, |ask| match ask {
         Ask::Skill(install) => Some(install.id),
         _ => None,
@@ -449,7 +458,7 @@ fn answer_skill(room: &Room, key: &str, bot: Uuid, answer: Answer) -> Result<(),
 /// filled in only partly stay in their fields, and the card says why.
 pub fn install_skill(
     bot: Uuid,
-    key: &str,
+    key: AskKey,
     typed: BTreeMap<String, String>,
 ) -> Result<bool, String> {
     let room = room(bot)?;
@@ -478,7 +487,7 @@ pub fn install_skill(
 }
 
 /// Declines the skill.
-pub fn decline_skill(bot: Uuid, key: &str) -> Result<(), String> {
+pub fn decline_skill(bot: Uuid, key: AskKey) -> Result<(), String> {
     let room = room(bot)?;
     answer_skill(&room, key, bot, Answer::Decline)
 }
@@ -504,9 +513,9 @@ pub struct SkillFiles {
 }
 
 /// Loads the files of the skill card `key` to review.
-pub async fn skill_files(bot: Uuid, key: String) -> Result<SkillFiles, String> {
+pub async fn skill_files(bot: Uuid, key: AskKey) -> Result<SkillFiles, String> {
     let room = room(bot)?;
-    let install = asked(&room, &key, |ask| match ask {
+    let install = asked(&room, key, |ask| match ask {
         Ask::Skill(install) => Some(*install),
         _ => None,
     })?;
@@ -531,14 +540,14 @@ pub async fn skill_files(bot: Uuid, key: String) -> Result<SkillFiles, String> {
     })
 }
 
-fn setup_of(room: &Room, key: &str) -> Result<SocialSetup, String> {
+fn setup_of(room: &Room, key: AskKey) -> Result<SocialSetup, String> {
     asked(room, key, |ask| match ask {
         Ask::Social(setup) => Some(*setup),
         _ => None,
     })
 }
 
-fn step(room: &Room, key: &str, setup: &SocialSetup, step: Step) -> Result<(), String> {
+fn step(room: &Room, key: AskKey, setup: &SocialSetup, step: Step) -> Result<(), String> {
     let client = session::current()?.client.clone();
     let request = social_state(room, key, setup).request;
     let id = setup.id;
@@ -550,14 +559,14 @@ fn step(room: &Room, key: &str, setup: &SocialSetup, step: Step) -> Result<(), S
 
 /// Finishes the setup with connection `connection`: one already connected,
 /// or WhatsApp's once linked.
-pub fn use_connection(bot: Uuid, key: &str, connection: Uuid) -> Result<(), String> {
+pub fn use_connection(bot: Uuid, key: AskKey, connection: Uuid) -> Result<(), String> {
     let room = room(bot)?;
     let setup = setup_of(&room, key)?;
     step(&room, key, &setup, Step::Use(connection))
 }
 
 /// Declines the setup.
-pub fn decline_social(bot: Uuid, key: &str) -> Result<(), String> {
+pub fn decline_social(bot: Uuid, key: AskKey) -> Result<(), String> {
     let room = room(bot)?;
     let setup = setup_of(&room, key)?;
     step(&room, key, &setup, Step::Cancel)
@@ -565,7 +574,7 @@ pub fn decline_social(bot: Uuid, key: &str) -> Result<(), String> {
 
 /// Creates a Telegram or Discord connection with `token`, then finishes
 /// the setup with it. The request drops the token once the server answered.
-pub fn connect_social(bot: Uuid, key: &str, token: String) -> Result<(), String> {
+pub fn connect_social(bot: Uuid, key: AskKey, token: String) -> Result<(), String> {
     let room = room(bot)?;
     let setup = setup_of(&room, key)?;
     let token = token.trim().to_owned();
@@ -575,7 +584,6 @@ pub fn connect_social(bot: Uuid, key: &str, token: String) -> Result<(), String>
     let client = session::current()?.client.clone();
     let state = social_state(&room, key, &setup);
     let (id, provider) = (setup.id, setup.provider);
-    let key = key.to_owned();
     room.owner.run(|| {
         session::submit(
             state.create,
@@ -596,7 +604,7 @@ pub fn connect_social(bot: Uuid, key: &str, token: String) -> Result<(), String>
                 load_existing(state, provider);
                 // The room may have closed meanwhile; its card is gone.
                 if let Ok(room) = super::room(bot) {
-                    let _ = step(&room, &key, &setup, Step::Use(connection.id));
+                    let _ = step(&room, key, &setup, Step::Use(connection.id));
                 }
             },
         );
@@ -605,16 +613,16 @@ pub fn connect_social(bot: Uuid, key: &str, token: String) -> Result<(), String>
 }
 
 /// Asks WhatsApp for a new code, after one expired or the pairing failed.
-pub fn new_pairing(bot: Uuid, key: &str) -> Result<(), String> {
+pub fn new_pairing(bot: Uuid, key: AskKey) -> Result<(), String> {
     let room = room(bot)?;
     let setup = setup_of(&room, key)?;
     let state = social_state(&room, key, &setup);
-    let (id, chat, key) = (setup.id, room.chat, key.to_owned());
+    let (id, chat) = (setup.id, room.chat);
     room.owner.run(|| follow(state, id, chat, key));
     Ok(())
 }
 
-fn connection_of(room: &Room, key: &str, bot: Uuid) -> Result<ConnectionState, String> {
+fn connection_of(room: &Room, key: AskKey, bot: Uuid) -> Result<ConnectionState, String> {
     let question = asked(room, key, |ask| match ask {
         Ask::Question(question) => Some(*question),
         _ => None,
@@ -639,7 +647,7 @@ fn recover(state: &ConnectionState) {
 /// Does what the connection card's main button says: signs in, saves the
 /// app-specific password typed, confirms, or checks again. The password
 /// leaves with the request.
-pub fn connection_press(bot: Uuid, key: &str, password: String) -> Result<(), String> {
+pub fn connection_press(bot: Uuid, key: AskKey, password: String) -> Result<(), String> {
     let room = room(bot)?;
     let state = connection_of(&room, key, bot)?;
     let (phase, flow) = (state.phase, state.flow.clone());
@@ -688,7 +696,7 @@ pub fn connection_press(bot: Uuid, key: &str, password: String) -> Result<(), St
 }
 
 /// Declines the connection.
-pub fn decline_connection(bot: Uuid, key: &str) -> Result<(), String> {
+pub fn decline_connection(bot: Uuid, key: AskKey) -> Result<(), String> {
     let room = room(bot)?;
     let state = connection_of(&room, key, bot)?;
     if !state.phase.with_untracked(Phase::can_decline) {

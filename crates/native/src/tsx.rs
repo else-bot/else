@@ -9,7 +9,7 @@ use nsh_core::prelude::*;
 use uuid::Uuid;
 
 use crate::bots::{BotRow, Line, Status};
-use crate::ids::parse_id;
+use crate::ids::{card_key, parse_id};
 use crate::server::{Origin, Profile};
 use crate::session::{self, Link, LiveState};
 
@@ -525,7 +525,7 @@ impl Chats {
         choices: Vec<String>,
         _cx: &mut ModuleCx,
     ) -> Result<(), String> {
-        crate::room::answer_question(parse_id(&bot, "bot")?, &key, choices)
+        crate::room::answer_question(parse_id(&bot, "bot")?, card_key(&key)?, choices)
     }
 
     /// Sends a draft card's draft as it is shown: approves it, or once its
@@ -536,12 +536,12 @@ impl Chats {
         version: f64,
         _cx: &mut ModuleCx,
     ) -> Result<(), String> {
-        crate::room::send_draft(parse_id(&bot, "bot")?, &key, version as i64)
+        crate::room::send_draft(parse_id(&bot, "bot")?, card_key(&key)?, version as i64)
     }
 
     /// Discards a draft card's draft.
     pub fn discard_draft(bot: String, key: String, _cx: &mut ModuleCx) -> Result<(), String> {
-        crate::room::discard_draft(parse_id(&bot, "bot")?, &key)
+        crate::room::discard_draft(parse_id(&bot, "bot")?, card_key(&key)?)
     }
 
     /// Saves the owner's edits to a draft; whether there was anything to
@@ -554,12 +554,18 @@ impl Chats {
         body: String,
         _cx: &mut ModuleCx,
     ) -> Result<bool, String> {
-        crate::room::edit_draft(parse_id(&bot, "bot")?, &key, version as i64, subject, body)
+        crate::room::edit_draft(
+            parse_id(&bot, "bot")?,
+            card_key(&key)?,
+            version as i64,
+            subject,
+            body,
+        )
     }
 
     /// Forgets a card's last request, as Cancel in its editor does.
     pub fn reset_card(bot: String, key: String, _cx: &mut ModuleCx) -> Result<(), String> {
-        crate::room::reset_card(parse_id(&bot, "bot")?, &key)
+        crate::room::reset_card(parse_id(&bot, "bot")?, card_key(&key)?)
     }
 
     /// Saves a secret card's values in the server's vault, or declines it
@@ -576,18 +582,18 @@ impl Chats {
                 .map(|v| (v.name, v.value))
                 .collect::<std::collections::BTreeMap<_, _>>()
         });
-        crate::room::answer_secret(parse_id(&bot, "bot")?, &key, values)
+        crate::room::answer_secret(parse_id(&bot, "bot")?, card_key(&key)?, values)
     }
 
     /// Marks a notice card handled.
     pub fn dismiss_notice(bot: String, key: String, _cx: &mut ModuleCx) -> Result<(), String> {
-        crate::room::dismiss_notice(parse_id(&bot, "bot")?, &key)
+        crate::room::dismiss_notice(parse_id(&bot, "bot")?, card_key(&key)?)
     }
 
     /// Replies to a notice card with `words`, quoting it; a reply whose
     /// answer was lost is sent again as it was.
     pub async fn reply_notice(bot: String, key: String, words: String) -> Result<bool, String> {
-        crate::room::reply_notice(parse_id(&bot, "bot")?, key, words).await
+        crate::room::reply_notice(parse_id(&bot, "bot")?, card_key(&key)?, words).await
     }
 
     /// The bots offered for the mention typed at the caret (`start` to
