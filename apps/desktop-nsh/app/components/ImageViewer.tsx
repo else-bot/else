@@ -1,7 +1,8 @@
 // A message's pictures over the whole window, one at a time: Esc closes,
 // ← and → step through them, and Save image / Copy image act on the one
 // shown. The words are the GPUI app's.
-import { Image, signal, Text, View } from "nsh";
+import { Image, platform, signal, Text, View } from "nsh";
+import { Desktop } from "else-native-desktop";
 import { Dialog } from "nsh/base";
 import { ChatFiles, Chats, type FileItem } from "else-native";
 import { Button, IconButton } from "../ui/Button";
@@ -14,7 +15,15 @@ export function saveFile(bot: string, file: FileItem) {
 
 /** Puts the picture `file` on the clipboard. */
 export function copyImage(bot: string, file: FileItem) {
-  ChatFiles.copyImage(bot, file.id, file.mediaType).catch(alertProblem("Couldn't copy the image"));
+  const failed = alertProblem("Couldn't copy the image");
+  // Wayland: its own format and a PNG beside it, as the GPUI app copies.
+  if (platform.os === "linux") {
+    Chats.localFile(bot, file.id)
+      .then((path) => Desktop.copyImageFile(path))
+      .catch(failed);
+    return;
+  }
+  ChatFiles.copyImage(bot, file.id, file.mediaType).catch(failed);
 }
 
 export function ImageViewer(props: { bot: string; images: FileItem[]; start: number; onClose: () => void }) {

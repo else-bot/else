@@ -20,6 +20,7 @@ import { Shell } from "./app/pages/Shell";
 import { Welcome } from "./app/pages/Welcome";
 import { TitleBar } from "./app/components/TitleBar";
 import { ServerWindow } from "./app/components/ServerWindow";
+import { Desktop } from "else-native-desktop";
 
 /** How the start went: still going, done, the saved server is this
  * computer's installed one (the connect screen starts it), or why the
@@ -84,6 +85,8 @@ function App() {
 // Finder reopen or a later launch shows it again.
 const hides = platform.os === "macos";
 if (isAvailable && hides) Application.on("reopen", () => Window.get("main")?.focus());
+// Linux: Omarchy's live palette and the GPUI app's UI font, when present.
+if (platform.os === "linux") Desktop.followLinuxAppearance();
 
 mount(() => (
   <Window

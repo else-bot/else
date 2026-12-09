@@ -4,7 +4,8 @@
 // once; a reply shows what it quotes; typing @ offers bots to mention; Stop
 // shows while the bot works and nothing is typed. The message being sent,
 // its files and the quote are Rust's (`Chats`); the text is the field's.
-import { cleanup, computed, type InputRef, keymap, signal, Text, View } from "nsh";
+import { cleanup, computed, type InputRef, keymap, platform, signal, Text, View } from "nsh";
+import { Desktop } from "else-native-desktop";
 import { Button as BaseButton, Input } from "nsh/base";
 import { BotAvatar, type ChatState, Chats, type MentionOffer } from "else-native";
 import { keptDraft } from "../drafts";
@@ -76,6 +77,14 @@ export function Composer(props: { bot: string; state: ChatState }) {
     // with their icons as pictures too: the paths win.
     if (uris.length > 0) {
       Chats.attachPaths(props.bot, uris).catch(failed);
+      return;
+    }
+    // Wayland: a file manager's copied files (text/uri-list or GNOME's
+    // list) come through the desktop crate.
+    if (platform.os === "linux" && files.length === 0 && tooLarge.length === 0) {
+      Desktop.copiedFiles()
+        .then((copied) => (copied.length > 0 ? Chats.attachPaths(props.bot, copied) : undefined))
+        .catch(failed);
       return;
     }
     for (const big of tooLarge) failed(new Error(`${big.name} is larger than 10 MB.`));
