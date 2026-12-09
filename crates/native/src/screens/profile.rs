@@ -64,6 +64,23 @@ fn offers_fast(model: &ModelInfo) -> bool {
     model.tiers.iter().any(|tier| tier == FAST_TIER)
 }
 
+/// Asks the server to check provider `id`'s CLI again, such as after the
+/// owner logged in there; the provider as the server now sees it.
+pub(crate) async fn recheck(id: String) -> Result<ProviderInfo, String> {
+    let client = crate::session::current()?.client.clone();
+    client
+        .recheck_provider(id)
+        .await
+        .map_err(|err| crate::session::redact_keys(err.to_string()))
+}
+
+/// `providers` with `info` in place of the provider it describes.
+pub fn rechecked(providers: &mut [ProviderInfo], info: ProviderInfo) {
+    if let Some(slot) = providers.iter_mut().find(|p| p.state.id == info.state.id) {
+        *slot = info;
+    }
+}
+
 /// The models listed since the owner last opened a picker, by provider
 /// and model id.
 pub type NewModels = std::collections::HashSet<(String, String)>;
@@ -245,6 +262,28 @@ pub(crate) mod tests {
             ),
             provider("b", false, &[("m2", &["medium"], &["default"])]),
         ]
+    }
+
+    #[test]
+    fn a_rechecked_provider_replaces_only_its_own_entry() {
+        let mut providers = providers();
+        rechecked(
+            &mut providers,
+            provider("b", true, &[("m4", &["low"], &["default"])]),
+        );
+        let ids: Vec<_> = providers
+            .iter()
+            .map(|p| {
+                (
+                    p.state.id.as_str(),
+                    p.state.cli_available,
+                    p.catalog.models[0].id.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(ids, [("a", true, "m1"), ("b", true, "m4")]);
+        rechecked(&mut providers, provider("z", true, &[]));
+        assert_eq!(providers.len(), 2);
     }
 
     #[test]
