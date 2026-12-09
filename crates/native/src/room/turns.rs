@@ -138,7 +138,9 @@ impl Room {
     pub async fn local_file(&self, file: Uuid) -> Result<String, String> {
         let attachment = self
             .find_row(|row| match row {
-                Row::Owner { files, .. } => files.into_iter().find(|f| f.id == file),
+                Row::Owner { files, .. } | Row::Bot { files, .. } => {
+                    files.into_iter().find(|f| f.id == file)
+                }
                 _ => None,
             })
             .ok_or("This file is no longer in the chat.")?;

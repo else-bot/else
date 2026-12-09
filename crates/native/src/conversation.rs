@@ -15,10 +15,10 @@ use else_wire::socials::{SetupStatus, SocialSetup};
 use else_wire::turns::{Turn, TurnStatus};
 use uuid::Uuid;
 
-/// An owner message's text and its files. A message with files keeps its
-/// text parts; the markers its plain text spells the files with are left
-/// out, since the files show on their own.
-fn owner_parts(item: &Item) -> (String, Vec<Attachment>) {
+/// A message's text and its files. A message with files keeps its text
+/// parts; the markers its plain text spells the files with are left out,
+/// since the files show on their own.
+fn message_parts(item: &Item) -> (String, Vec<Attachment>) {
     if item.parts.is_empty() {
         return (item.text.clone(), Vec::new());
     }
@@ -46,7 +46,10 @@ pub enum Row {
     },
     Bot {
         id: Uuid,
+        /// Its text without the files' markers.
         text: String,
+        /// Pictures, visuals and other files it attached.
+        files: Vec<Attachment>,
         streaming: bool,
         /// The owner's latest reaction to it.
         reaction: Option<ReactionKind>,
@@ -281,7 +284,7 @@ pub fn rows(conversation: &Conversation) -> Vec<Row> {
                     })));
                     continue;
                 }
-                let (text, files) = owner_parts(item);
+                let (text, files) = message_parts(item);
                 rows.push(Row::Owner {
                     id: item.id,
                     text,
@@ -299,9 +302,11 @@ pub fn rows(conversation: &Conversation) -> Vec<Row> {
                         .activity
                         .as_ref()
                         .is_some_and(|a| a.active_turn_id == Some(item.turn_id));
+                let (text, files) = message_parts(item);
                 rows.push(Row::Bot {
                     id: item.id,
-                    text: item.text.clone(),
+                    text,
+                    files,
                     streaming,
                     reaction: conversation.reaction_for(item.id),
                 });
