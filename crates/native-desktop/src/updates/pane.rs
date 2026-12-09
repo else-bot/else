@@ -1,7 +1,7 @@
 //! What the Settings Updates pane says about an updater's snapshot: its
 //! heading, the status card, the one primary action, why an available
 //! update waits, and whether the installer's output belongs on screen.
-//! The wording is the GPUI app's (`apps/desktop/src/connection/updates.rs`).
+//! The wording is the GPUI app's, which this pane replaced.
 
 use super::{Channel, Check, Operation, Snapshot, Work};
 

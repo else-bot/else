@@ -1,8 +1,8 @@
 //! The desktop's saved servers: their identities, owner keys and names in
 //! a private registry file (`desktop.servers.json` beside the profile
 //! path), written atomically, owner-only, never through a symbolic link.
-//! Both desktop apps (the GPUI one and the NSH one through `else-native`)
-//! keep their servers here, so an upgrade keeps them.
+//! The desktop app keeps its servers here (through `else-native`), where
+//! the GPUI app it replaced kept them, so an upgrade keeps them.
 //!
 //! The token never appears in URLs, logs, or error messages, and it is only
 //! ever sent to the one configured origin.

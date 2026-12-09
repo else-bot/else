@@ -2,9 +2,6 @@
 //! the desktop only. Server updates recheck the trusted local server's work,
 //! then let the installer close its maintenance gate, update and restart it.
 //! Installers detach from the desktop and keep their per-component logs.
-//!
-//! The GPUI app keeps its own copy (`apps/desktop/src/updates*`) until the
-//! NSH app replaces it; change both together.
 
 mod output;
 pub mod pane;
