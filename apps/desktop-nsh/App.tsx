@@ -5,13 +5,15 @@
 // the GPUI app keeps them in, so an upgrade keeps them. When the saved
 // server is this computer's installed one, opening the app starts it again
 // (`app/local.ts`). On macOS closing the window hides the app, as the GPUI
-// app does; the Dock icon brings it back.
+// app does; the Dock icon brings it back, and the window opens where the
+// GPUI app's frame file says (`app/windowFrame.ts`).
 import { computed, mount, platform, signal, View } from "nsh";
 import { Application, isAvailable, Window } from "nsh/desktop";
 import { Session } from "else-native";
 import { link, ready } from "else-native/session";
 import { message } from "else-native/scope";
 import { launch } from "./app/local";
+import { rememberFrame, restoredFrame } from "./app/windowFrame";
 import { ApplicationMenu } from "./app/menu";
 import { Connect } from "./app/pages/Connect";
 import { Shell } from "./app/pages/Shell";
@@ -78,7 +80,13 @@ mount(() => (
     title="else.bot"
     defaultSize={{ width: 1100, height: 720 }}
     minSize={{ width: 640, height: 420 }}
-    restoreBounds
+    // macOS reopens it where the GPUI app's frame file says, per display;
+    // elsewhere NSH keeps its placement.
+    restoreBounds={!hides}
+    {...(hides ? restoredFrame() : {})}
+    onBoundsChange={() => hides && rememberFrame("main")}
+    onModeChange={() => hides && rememberFrame("main")}
+    onDisplayChange={() => hides && rememberFrame("main")}
     closeOnPress={!hides}
     onClosePress={() => {
       if (hides) Window.get("main")?.hide();

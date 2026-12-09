@@ -1,12 +1,13 @@
 // The desktop app, headless. Each test points `Session.desktopProfile` at a
 // profile path of its own that does not exist, so no test reads or writes a
 // real profile, and stands in for what the launch found on the machine
-// (`else-native-desktop`'s `Local`), so no test sees or starts a real
-// installation. (The test VM cannot read or write files, so the registry's
-// round trip with the GPUI desktop's file and its refusals are
-// else-native's Rust tests; finding, trusting and starting an installation
-// and the local attempt's phases are else-native-desktop's, against fake
-// installations in temporary directories.)
+// (`else-native-desktop`'s `Local`, `WindowFrame`), so no test sees or
+// starts a real installation or reads the window's saved frame. (The test
+// VM cannot read or write files, so the registry's round trip with the GPUI
+// desktop's file and its refusals are else-native's Rust tests; finding,
+// trusting and starting an installation, the local attempt's phases and
+// the window frame are else-native-desktop's, against temporary
+// directories.)
 import { expect, open, test } from "nsh/test";
 
 const KEY = "a".repeat(43);
@@ -51,6 +52,9 @@ function start(path: string, local: object = NOT_INSTALLED, extra: Record<string
         },
         "Local.start": () => null,
         "Local.abandon": () => undefined,
+        // The window frame file is the machine's too.
+        "WindowFrame.restore": null,
+        "WindowFrame.remember": () => undefined,
         ...extra,
       },
     },
@@ -136,4 +140,15 @@ test("a launcher that names a remote server opens the remote form filled in", as
   });
   await app.waitFor("text:Connect to a remote server");
   expect(app.enabled("Connect to server")).toBe(true);
+});
+
+test("on macOS closing the window hides the app and reopening shows it", async () => {
+  const app = await start(profile());
+  await app.waitFor("text:Start on this Mac");
+  await app.window("main").pressClose();
+  expect(app.window("main").state()?.visible).toBe(false);
+  expect(app.windowIds()).toEqual(["main"]);
+  expect(app.quit()).toBe(false);
+  await app.reopen();
+  expect(app.window("main").state()?.visible).toBe(true);
 });
