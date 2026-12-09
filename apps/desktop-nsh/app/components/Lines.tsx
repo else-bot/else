@@ -14,7 +14,7 @@ import { alertProblem } from "../ui/Dialog";
 import { Icon } from "../ui/Icon";
 import { Files } from "./Files";
 import { MailDialog } from "./MailDialog";
-import { flashed } from "./reveal";
+import { flashed, revealMessage } from "./reveal";
 
 /** A message that shows its actions while the pointer is over it (a
  * native hover style: nothing to keep per cell as cells are reused). */
@@ -103,6 +103,14 @@ export function Line(props: { bot: string; line: ChatLine }) {
   );
 }
 
+/** Goes to the message the reply `item` quotes and flashes it, loading
+ * the messages around it first when they are not loaded. */
+function goToQuoted(bot: string, item: string) {
+  Chats.findQuoted(bot, item)
+    .then((spot) => Chats.reveal(bot, spot.item, spot.seq).then(() => revealMessage(bot, spot.item)))
+    .catch(alertProblem("Couldn't go to the original message"));
+}
+
 /** Quotes `line` in the next message, and goes to the composer. */
 function reply(bot: string, line: ChatLine) {
   Chats.replyTo(bot, line.id).then(focusComposer, alertProblem("Couldn't reply to this message"));
@@ -142,9 +150,13 @@ function OwnerMessage(props: { bot: string; line: ChatLine }) {
           {/* A reply shows the message it quotes above the owner's words. */}
           <If when={line().quoted}>
             {(quoted) => (
-              <View class="border-l-2 border-border pl-2">
+              <BaseButton
+                onPress={() => goToQuoted(props.bot, line().id)}
+                accessibilityLabel={`Go to the original message: ${quoted()}`}
+                class="cursor-pointer border-l-2 border-border pl-2 hover:opacity-80"
+              >
                 <Text class="line-clamp-3 text-[13px] leading-[18px] text-muted-foreground">{quoted()}</Text>
-              </View>
+              </BaseButton>
             )}
           </If>
           {/* Mentions of bots show in bold, the rest exactly as typed. */}

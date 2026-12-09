@@ -104,7 +104,11 @@ pub fn one_line(text: &str) -> String {
 }
 
 /// The match's own message: a window's `older` counts the anchor.
-async fn item_of(client: Arc<Client>, bot: Uuid, hit: &SearchHit) -> Result<Item, String> {
+pub(crate) async fn item_of(
+    client: Arc<Client>,
+    bot: Uuid,
+    hit: &SearchHit,
+) -> Result<Item, String> {
     let window = client
         .window(bot, hit.seq, (1, 0), (None, None))
         .await

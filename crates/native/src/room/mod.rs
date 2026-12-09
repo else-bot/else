@@ -23,6 +23,7 @@ use crate::session::{self, Chat};
 
 mod cards;
 mod composer;
+mod quoted;
 mod reading;
 mod tsx;
 mod turns;

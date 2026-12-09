@@ -174,6 +174,18 @@ impl Chats {
         Ok(())
     }
 
+    /// The message the owner's reply `item` quotes, found among the loaded
+    /// messages or by the server's search; rejects when it is gone. Reveal
+    /// it with `reveal`.
+    pub async fn find_quoted(bot: String, item: String) -> Result<QuotedSpot, String> {
+        let item = parse_id(&item, "message")?;
+        let (id, seq) = room(parse_id(&bot, "bot")?)?.find_quoted(item).await?;
+        Ok(QuotedSpot {
+            item: id.to_string(),
+            seq: seq as f64,
+        })
+    }
+
     /// Where a file of the chat is kept on the device, fetched first: for a
     /// thumbnail or the share sheet.
     pub async fn local_file(bot: String, file: String) -> Result<String, String> {
@@ -385,4 +397,11 @@ impl Cards {
     pub fn decline_connection(bot: String, key: String, _cx: &mut ModuleCx) -> Result<(), String> {
         room(parse_id(&bot, "bot")?)?.decline_connection(card_key(&key)?)
     }
+}
+
+/// Where a quoted message is, for `reveal`.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct QuotedSpot {
+    pub item: String,
+    pub seq: f64,
 }
