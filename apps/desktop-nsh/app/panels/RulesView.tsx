@@ -1,6 +1,6 @@
 // The bot's rules and their history; a version shows what changed, with
 // Undo or Restore (`BotRules`).
-import { Scroll, Text, View } from "nsh";
+import { Clipboard, effect, Scroll, Text, View } from "nsh";
 import { BotRules, type RulesState, type VersionState } from "else-native";
 import { Button } from "../ui/Button";
 import { alertProblem } from "../ui/Dialog";
@@ -9,10 +9,15 @@ import { AlertDialog } from "nsh/base";
 import { useBot } from "./DetailsPanel";
 import { divided, Group, LinkRow } from "./Rows";
 
-const NO_RULES: RulesState = { loaded: false, rules: [], history: [] };
+const NO_RULES: RulesState = { loaded: false, version: 0, markdown: "", rules: [], history: [] };
 
 export function RulesView(props: { bot: string; onVersion: (version: number) => void }) {
   const state = useBot(props.bot, (lease) => BotRules.rules(lease), NO_RULES).state;
+  // Open, the rules are seen: their marks clear when the owner comes back.
+  effect(() => {
+    const now = state();
+    if (now.loaded) BotRules.seen(props.bot, now.version).catch(() => {});
+  });
   return (
     <Scroll class="flex-1" contentClass="gap-5 p-4">
       {() => {
@@ -28,7 +33,12 @@ export function RulesView(props: { bot: string; onVersion: (version: number) => 
                   {divided(
                     now.rules.map((rule) => (
                       <View class="gap-1 px-3 py-2">
-                        <Text class="text-[13px] font-semibold text-foreground">{rule.title}</Text>
+                        <View class="flex-row items-center gap-1.5">
+                          <Text class="text-[13px] font-semibold text-foreground">{rule.title}</Text>
+                          <If when={rule.fresh}>
+                            <View accessibilityLabel="Changed" class="size-1.5 rounded-full bg-primary" />
+                          </If>
+                        </View>
                         <Text class="select-text text-xs leading-[18px] text-foreground">
                           {rule.body}
                         </Text>
@@ -38,6 +48,16 @@ export function RulesView(props: { bot: string; onVersion: (version: number) => 
                 </View>
               </Group>
             )}
+            <If when={now.rules.length > 0}>
+              <View class="flex-row">
+                <Button
+                  label="Copy Markdown"
+                  size="sm"
+                  icon="copy"
+                  onPress={() => Clipboard.writeText(now.markdown)}
+                />
+              </View>
+            </If>
             <If when={now.history.length > 0}>
               <Group title="History" note="Open a version to see what changed, and to undo or restore it.">
                 <View>

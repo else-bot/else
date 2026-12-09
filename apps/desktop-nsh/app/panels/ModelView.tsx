@@ -42,6 +42,7 @@ export function ModelView(props: { bot: string; onSaved: () => void }) {
           detail={item.detail}
           picked={item.picked}
           enabled={item.enabled}
+          fresh={item.fresh}
           onPress={() => picker.act((lease) => BotModel.pick(lease, list, item.id))}
         />
       )),

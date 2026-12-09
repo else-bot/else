@@ -62,15 +62,16 @@ export function moveSelection(by: number) {
   select(ids[next]);
 }
 
-/** Keeps the selection on a bot of the list: the first one once it loads,
- * none once the selected bot is gone. */
-export function keepSelection() {
+/** Keeps the selection on a bot of the list: `preferred` (the one last
+ * opened) or the first one once it loads, none once the selected bot is
+ * gone. */
+export function keepSelection(preferred: string | null = null) {
   const list = botList();
   if (!list.loaded || list.searching) return;
   const current = untracked(selectedBot);
-  const known = bots().some((bot) => bot.id === current);
-  if (current && known) return;
-  untracked(() => select(order()[0] ?? null));
+  const known = (id: string | null) => id !== null && bots().some((bot) => bot.id === id);
+  if (known(current)) return;
+  untracked(() => select(known(preferred) ? preferred : (order()[0] ?? null)));
 }
 
 /** Forgets the selection and the panes: another server opened. */

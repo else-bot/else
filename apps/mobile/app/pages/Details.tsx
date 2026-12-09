@@ -18,6 +18,7 @@ const EMPTY: DetailsState = {
   model: "Loading…",
   rules: "Loading…",
   rulesOpen: false,
+  rulesFresh: 0,
   category: "",
   muted: false,
   muteBusy: false,
