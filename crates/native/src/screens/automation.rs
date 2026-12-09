@@ -16,7 +16,9 @@ use else_wire::schedule::{
 use else_wire::socials::Trigger;
 use uuid::Uuid;
 
-use super::details::{DetailsItem, Lines, TriggerActions, item};
+use nsh_core::prelude::*;
+
+use super::details::{DetailsItem, ItemKind, Lines, TriggerActions, item};
 use crate::api::ClientError;
 use crate::session;
 
@@ -151,7 +153,7 @@ pub fn watching(extras: &BotExtras, now: DateTime<Utc>, today: NaiveDate) -> Vec
         .map(|w| {
             item(
                 format!("watcher-{}", w.id),
-                "watcher",
+                ItemKind::Watcher,
                 w.id,
                 w.purpose.clone(),
                 Lines {
@@ -163,97 +165,105 @@ pub fn watching(extras: &BotExtras, now: DateTime<Utc>, today: NaiveDate) -> Vec
         .collect()
 }
 
-/// The Triggers list's items: mail, then social triggers, then webhooks.
-pub fn triggers(extras: &BotExtras) -> Vec<DetailsItem> {
-    let trigger =
-        |item: DetailsItem, on: bool, sheet: String, delete: &str, note: &str| DetailsItem {
+/// What wakes a bot, as the details' actions name it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PropEnum)]
+pub enum TriggerKind {
+    /// New mail at a connected account; its id is the account's.
+    #[default]
+    Mail,
+    Social,
+    Webhook,
+}
+
+impl TriggerKind {
+    fn wire_name(self) -> &'static str {
+        match self {
+            Self::Mail => "mail",
+            Self::Social => "social",
+            Self::Webhook => "webhook",
+        }
+    }
+
+    /// Its item in the Triggers list: unique key, title, lines and sheet.
+    fn item(self, id: Uuid, title: &str, lines: Lines, sheet: String, on: bool) -> DetailsItem {
+        let (delete_label, delete_note) = match self {
+            Self::Mail | Self::Social => ("Delete Trigger", DELETE_TRIGGER),
+            Self::Webhook => ("Delete Webhook", DELETE_WEBHOOK),
+        };
+        DetailsItem {
             sheet_title: sheet,
             trigger: Some(TriggerActions {
+                kind: self,
                 on,
-                delete_label: delete.to_owned(),
-                delete_note: note.to_owned(),
+                delete_label: delete_label.to_owned(),
+                delete_note: delete_note.to_owned(),
             }),
-            ..item
-        };
+            ..item(
+                format!("{}-{id}", self.wire_name()),
+                ItemKind::Trigger,
+                id,
+                title.to_owned(),
+                lines,
+            )
+        }
+    }
+
+    /// Turns trigger `id` on or off; why it failed, if it did. Turning mail
+    /// back on never grants read the owner withdrew, nor brings back a
+    /// trigger deleted meanwhile.
+    pub async fn set(self, bot: Uuid, id: Uuid, on: bool) -> Result<(), String> {
+        let client = session::current()?.client.clone();
+        match self {
+            Self::Mail if on => run(bot, Gone::Failure, client.resume_email_trigger(id, bot)).await,
+            Self::Mail => run(bot, Gone::Failure, client.set_email_wake(id, bot, false)).await,
+            Self::Social => {
+                run(bot, Gone::Failure, async {
+                    client
+                        .set_social_trigger_enabled(bot, id, on)
+                        .await
+                        .map(drop)
+                })
+                .await
+            }
+            Self::Webhook => run(bot, Gone::Failure, client.set_webhook_enabled(bot, id, on)).await,
+        }
+    }
+
+    /// Deletes trigger `id`; why it failed, if it did.
+    pub async fn delete(self, bot: Uuid, id: Uuid) -> Result<(), String> {
+        let client = session::current()?.client.clone();
+        match self {
+            Self::Mail => run(bot, Gone::Done, client.delete_email_trigger(id, bot)).await,
+            Self::Social => run(bot, Gone::Done, client.delete_social_trigger(bot, id)).await,
+            Self::Webhook => run(bot, Gone::Done, client.delete_webhook(bot, id)).await,
+        }
+    }
+}
+
+/// The Triggers list's items: mail, then social triggers, then webhooks.
+pub fn triggers(extras: &BotExtras) -> Vec<DetailsItem> {
     let mail = extras.mail_triggers.iter().map(|t| {
-        trigger(
-            item(
-                format!("mail-{}", t.account_id),
-                "mail",
-                t.account_id,
-                t.address.clone(),
-                mail_lines(t),
-            ),
-            t.wake,
+        TriggerKind::Mail.item(
+            t.account_id,
+            &t.address,
+            mail_lines(t),
             format!("New mail at {}", t.address),
-            "Delete Trigger",
-            DELETE_TRIGGER,
+            t.wake,
         )
     });
     let social = extras.social_triggers.iter().map(|t| {
-        trigger(
-            item(
-                format!("social-{}", t.id),
-                "social",
-                t.id,
-                t.title().to_owned(),
-                social_lines(t),
-            ),
-            t.enabled,
+        TriggerKind::Social.item(
+            t.id,
+            t.title(),
+            social_lines(t),
             t.title().to_owned(),
-            "Delete Trigger",
-            DELETE_TRIGGER,
+            t.enabled,
         )
     });
     let webhooks = extras.webhooks.iter().map(|w| {
-        trigger(
-            item(
-                format!("webhook-{}", w.id),
-                "webhook",
-                w.id,
-                w.name.clone(),
-                webhook_lines(w),
-            ),
-            w.enabled,
-            w.name.clone(),
-            "Delete Webhook",
-            DELETE_WEBHOOK,
-        )
+        TriggerKind::Webhook.item(w.id, &w.name, webhook_lines(w), w.name.clone(), w.enabled)
     });
     mail.chain(social).chain(webhooks).collect()
-}
-
-/// Turns a trigger (`kind` `"mail"`, `"social"` or `"webhook"`) on or off;
-/// why it failed, if it did. Turning mail back on never grants read the
-/// owner withdrew, nor brings back a trigger deleted meanwhile.
-pub async fn set_trigger(bot: Uuid, kind: &str, id: Uuid, on: bool) -> Result<(), String> {
-    let client = session::current()?.client.clone();
-    match kind {
-        "mail" if on => run(bot, Gone::Failure, client.resume_email_trigger(id, bot)).await,
-        "mail" => run(bot, Gone::Failure, client.set_email_wake(id, bot, false)).await,
-        "social" => {
-            run(bot, Gone::Failure, async {
-                client
-                    .set_social_trigger_enabled(bot, id, on)
-                    .await
-                    .map(drop)
-            })
-            .await
-        }
-        "webhook" => run(bot, Gone::Failure, client.set_webhook_enabled(bot, id, on)).await,
-        other => Err(format!("{other} is not a trigger.")),
-    }
-}
-
-/// Deletes a trigger or webhook; why it failed, if it did.
-pub async fn delete_trigger(bot: Uuid, kind: &str, id: Uuid) -> Result<(), String> {
-    let client = session::current()?.client.clone();
-    match kind {
-        "mail" => run(bot, Gone::Done, client.delete_email_trigger(id, bot)).await,
-        "social" => run(bot, Gone::Done, client.delete_social_trigger(bot, id)).await,
-        "webhook" => run(bot, Gone::Done, client.delete_webhook(bot, id)).await,
-        other => Err(format!("{other} is not a trigger.")),
-    }
 }
 
 #[cfg(test)]
@@ -271,9 +281,12 @@ mod tests {
         .unwrap();
         let items = triggers(&extras);
         assert_eq!(items[0].sheet_title, "Deploys");
+        assert_eq!(items[0].key, format!("webhook-{}", Uuid::nil()));
+        assert_eq!(items[0].kind, ItemKind::Trigger);
         assert_eq!(
             items[0].trigger,
             Some(TriggerActions {
+                kind: TriggerKind::Webhook,
                 on: false,
                 delete_label: "Delete Webhook".into(),
                 delete_note: DELETE_WEBHOOK.into(),

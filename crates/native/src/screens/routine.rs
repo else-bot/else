@@ -48,6 +48,15 @@ impl Change {
     }
 }
 
+/// A routine's switch, as `setRoutine` names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PropEnum)]
+pub enum Setting {
+    /// It runs.
+    Enable,
+    /// A run with nothing new stays silent (Only Post News).
+    Quiet,
+}
+
 /// Retries sent whose answer is not in yet, by routine: reopening the
 /// screen resends the same request instead of queueing another run.
 #[derive(Clone, Default, PartialEq)]
@@ -316,21 +325,19 @@ impl BotRoutines {
         }))
     }
 
-    /// Turns the routine on or off (`"enable"`), or its quiet runs
-    /// (`"quiet"`).
+    /// Turns the routine on or off, or its quiet runs.
     pub fn set_routine(
         bot: String,
         routine: String,
-        setting: String,
+        setting: Setting,
         on: bool,
         _cx: &mut ModuleCx,
     ) -> Result<(), String> {
         let bot = parse_id(&bot, "bot")?;
         let id = parse_id(&routine, "routine")?;
-        let change = match setting.as_str() {
-            "enable" => Change::Enable(on),
-            "quiet" => Change::Quiet(on),
-            other => return Err(format!("{other} is not a routine setting.")),
+        let change = match setting {
+            Setting::Enable => Change::Enable(on),
+            Setting::Quiet => Change::Quiet(on),
         };
         let page = bot::get(bot)?;
         let send = send_change(bot, id, &page, change);

@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use super::model::{ProfileInfo, summary};
 
-use super::automation::{self, Gone};
+use super::automation::{self, Gone, TriggerKind};
 use super::bot::{self, OpenBot};
 use super::problem;
 use crate::ids::parse_id;
@@ -138,9 +138,7 @@ pub fn routine_lines(routine: &Routine) -> Lines {
 pub struct DetailsItem {
     /// Unique in the screen.
     pub key: String,
-    /// `"routine"` (a routine or reminder, opening its page), `"watcher"`,
-    /// `"mail"`, `"social"` or `"webhook"` (opening an action sheet).
-    pub kind: String,
+    pub kind: ItemKind,
     /// What the actions take: the routine's, watcher's, trigger's or
     /// webhook's id; a mail trigger's account.
     pub id: String,
@@ -159,9 +157,23 @@ pub struct DetailsItem {
     pub trigger: Option<TriggerActions>,
 }
 
+/// What a tap on an item opens.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PropEnum)]
+pub enum ItemKind {
+    /// A routine or reminder: its page.
+    #[default]
+    Routine,
+    /// A watcher: a sheet that stops it.
+    Watcher,
+    /// A trigger or webhook: its sheet (`trigger`).
+    Trigger,
+}
+
 /// What a trigger's or webhook's action sheet offers.
 #[derive(Debug, Clone, Default, PartialEq, JsObject)]
 pub struct TriggerActions {
+    /// What `setTrigger` and `deleteTrigger` take with the item's id.
+    pub kind: TriggerKind,
     /// It wakes the bot now: the sheet offers Turn Off, else Turn On.
     pub on: bool,
     /// The delete action ("Delete Trigger", "Delete Webhook").
@@ -220,10 +232,16 @@ pub struct DetailsState {
     pub sections: Vec<DetailsList>,
 }
 
-pub(super) fn item(key: String, kind: &str, id: Uuid, title: String, lines: Lines) -> DetailsItem {
+pub(super) fn item(
+    key: String,
+    kind: ItemKind,
+    id: Uuid,
+    title: String,
+    lines: Lines,
+) -> DetailsItem {
     DetailsItem {
         key,
-        kind: kind.to_owned(),
+        kind,
         id: id.to_string(),
         sheet_title: title.clone(),
         title,
@@ -237,7 +255,7 @@ pub(super) fn item(key: String, kind: &str, id: Uuid, title: String, lines: Line
 fn routine_item(routine: &Routine) -> DetailsItem {
     item(
         format!("routine-{}", routine.id),
-        "routine",
+        ItemKind::Routine,
         routine.id,
         routine.name.clone(),
         routine_lines(routine),
@@ -408,27 +426,26 @@ impl Details {
         automation::run(bot, Gone::Done, client.stop_watcher(bot, id)).await
     }
 
-    /// Turns a trigger (`kind` `"mail"`, `"social"` or `"webhook"`, the
-    /// item's `id`) on or off; rejects with why it failed. Turning mail
-    /// back on never grants read the owner withdrew, nor brings back a
-    /// trigger deleted meanwhile.
+    /// Turns a trigger (its `trigger.kind`, the item's `id`) on or off;
+    /// rejects with why it failed. Turning mail back on never grants read
+    /// the owner withdrew, nor brings back a trigger deleted meanwhile.
     pub async fn set_trigger(
         bot: String,
-        kind: String,
+        kind: TriggerKind,
         id: String,
         on: bool,
     ) -> Result<(), String> {
         let bot = parse_id(&bot, "bot")?;
         let id = parse_id(&id, "trigger")?;
-        automation::set_trigger(bot, &kind, id, on).await
+        kind.set(bot, id, on).await
     }
 
     /// Deletes a trigger or webhook, once the owner confirmed; rejects with
     /// why it failed.
-    pub async fn delete_trigger(bot: String, kind: String, id: String) -> Result<(), String> {
+    pub async fn delete_trigger(bot: String, kind: TriggerKind, id: String) -> Result<(), String> {
         let bot = parse_id(&bot, "bot")?;
         let id = parse_id(&id, "trigger")?;
-        automation::delete_trigger(bot, &kind, id).await
+        kind.delete(bot, id).await
     }
 }
 

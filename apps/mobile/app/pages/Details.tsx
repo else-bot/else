@@ -230,7 +230,7 @@ async function act(bot: string, item: DetailsItem) {
     ],
   });
   if (action === "on" || action === "off") {
-    await Details.setTrigger(bot, item.kind, item.id, action === "on").catch(couldntSave);
+    await Details.setTrigger(bot, trigger.kind, item.id, action === "on").catch(couldntSave);
   }
   if (action === "delete") {
     const { action: confirmed } = await AlertDialog.show({
@@ -241,7 +241,7 @@ async function act(bot: string, item: DetailsItem) {
         { id: "delete", label: "Delete", role: "destructive" },
       ],
     });
-    if (confirmed === "delete") await Details.deleteTrigger(bot, item.kind, item.id).catch(couldntSave);
+    if (confirmed === "delete") await Details.deleteTrigger(bot, trigger.kind, item.id).catch(couldntSave);
   }
 }
 

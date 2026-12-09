@@ -75,24 +75,15 @@ pub fn model_detail(
 }
 
 /// What closing the sheet would cost its form.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PropEnum)]
 pub enum Closing {
     /// Nothing to lose: it closes at once.
+    #[default]
     Clean,
     /// Changes a close would discard: it asks first.
     Unsaved,
     /// A save is out: it stays until the answer.
     Saving,
-}
-
-impl Closing {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Clean => "clean",
-            Self::Unsaved => "unsaved",
-            Self::Saving => "saving",
-        }
-    }
 }
 
 /// The server's providers, as New Bot loads them.
@@ -305,9 +296,8 @@ pub struct BotFormState {
     pub action: String,
     /// The header's button can be pressed.
     pub ready: bool,
-    /// What closing the sheet costs: `"clean"` closes at once, `"unsaved"`
-    /// asks first, `"saving"` stays until the answer.
-    pub closing: String,
+    /// What closing the sheet costs.
+    pub closing: Closing,
     /// Why the last request did not go through.
     pub problem: Option<String>,
     /// The shapes, drawn in the avatar's color.
@@ -428,7 +418,7 @@ impl BotForms {
                 color: wire_name(&avatar.color),
                 action: action.to_owned(),
                 ready: f.ready(),
-                closing: f.closing().name().to_owned(),
+                closing: f.closing(),
                 problem: f.problem(),
                 shapes: AvatarShape::ALL
                     .iter()

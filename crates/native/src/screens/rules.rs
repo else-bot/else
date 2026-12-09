@@ -106,8 +106,16 @@ pub struct RulesState {
 pub struct DiffItem {
     /// The line, marked `+ `, `− ` or two spaces.
     pub text: String,
-    /// `"add"`, `"remove"` or `"same"`.
-    pub tone: String,
+    pub tone: Tone,
+}
+
+/// How a diff line reads.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PropEnum)]
+pub enum Tone {
+    Add,
+    Remove,
+    #[default]
+    Same,
 }
 
 /// A version's Undo or Restore.
@@ -185,13 +193,13 @@ fn version_state(bot: Uuid, number: i64, file: Option<&RulesFile>) -> VersionSta
             .iter()
             .map(|line| {
                 let (mark, tone) = match line.op {
-                    DiffOp::Add => ("+ ", "add"),
-                    DiffOp::Remove => ("− ", "remove"),
-                    _ => ("  ", "same"),
+                    DiffOp::Add => ("+ ", Tone::Add),
+                    DiffOp::Remove => ("− ", Tone::Remove),
+                    _ => ("  ", Tone::Same),
                 };
                 DiffItem {
                     text: format!("{mark}{}", line.text),
-                    tone: tone.to_owned(),
+                    tone,
                 }
             })
             .collect(),
