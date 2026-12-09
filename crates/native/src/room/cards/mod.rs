@@ -29,7 +29,7 @@ pub use draft::DraftCard;
 pub use notice::NoticeCard;
 pub use question::QuestionCard;
 pub use secret::SecretCard;
-pub use skill::{SkillCard, SkillFiles};
+pub use skill::{SkillCard, SkillFileItem, SkillFiles};
 pub use social::SocialCard;
 
 /// What a question, draft, secret or notice card asks of the server, with
