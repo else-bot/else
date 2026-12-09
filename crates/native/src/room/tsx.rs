@@ -1,0 +1,344 @@
+//! What TSX imports for open chats: `Chats`, the transcript, composer and
+//! turns of a bot's chat, and `Cards`, the actions of the cards it shows.
+//! Each call parses its ids here and runs a method of the room.
+
+use std::collections::BTreeMap;
+
+use nsh_core::prelude::*;
+
+use super::{ChatState, SkillFiles, leased, room};
+use crate::ids::{card_key, parse_id};
+use crate::mentions::{MentionOffer, Picked};
+use crate::scopes::Lease;
+use crate::session;
+
+/// One value of a secret: its variable and what the owner typed.
+#[derive(Clone, Default, PartialEq, JsObject)]
+pub struct SecretValue {
+    /// The variable.
+    pub name: String,
+    /// Its value.
+    pub value: String,
+}
+
+impl std::fmt::Debug for SecretValue {
+    // A value never prints.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SecretValue")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The values typed, by variable.
+fn values(typed: Vec<SecretValue>) -> BTreeMap<String, String> {
+    typed.into_iter().map(|v| (v.name, v.value)).collect()
+}
+
+/// Open chats: their transcript, composer and actions, by bot. Open one
+/// when its page shows and close its lease when the page goes; pages of
+/// one bot share the chat.
+#[module]
+pub struct Chats;
+
+#[module]
+impl Chats {
+    /// Opens `bot`'s chat: loads its newest page, follows it live and keeps
+    /// it read while it is open. The page's lease, to read and close it by.
+    pub fn open(bot: String, _cx: &mut ModuleCx) -> Result<Lease, String> {
+        super::open(parse_id(&bot, "bot")?)
+    }
+
+    /// Closes the page's `lease`; the last closes the chat. A lease closed
+    /// already, or from before a switch of servers, closes nothing.
+    pub fn close(lease: Lease, _cx: &mut ModuleCx) {
+        super::close(lease);
+    }
+
+    /// The transcript and composer of the chat `lease` holds, live.
+    pub fn state(lease: Lease, _cx: &mut ModuleCx) -> Result<Memo<ChatState>, String> {
+        let (room, page) = leased(lease)?;
+        Ok(room.state(page))
+    }
+
+    /// Sends `text` with the files picked, replying to the quoted message;
+    /// whether the server took it. Clear the field only then, unless the
+    /// owner typed meanwhile: a refused or lost message keeps its words.
+    pub async fn send(bot: String, text: String) -> Result<bool, String> {
+        room(parse_id(&bot, "bot")?)?.send(text).await
+    }
+
+    /// The owner changed the message: forgets why the last send failed.
+    pub fn edited(bot: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        room(parse_id(&bot, "bot")?)?.edited();
+        Ok(())
+    }
+
+    /// Stops the bot's turn at work.
+    pub async fn stop(bot: String) -> Result<(), String> {
+        room(parse_id(&bot, "bot")?)?.stop().await
+    }
+
+    /// Replies to message `item` with the next message; none drops the
+    /// reply.
+    pub fn reply_to(bot: String, item: Option<String>, _cx: &mut ModuleCx) -> Result<(), String> {
+        let item = item.map(|id| parse_id(&id, "message")).transpose()?;
+        room(parse_id(&bot, "bot")?)?.reply_to(item);
+        Ok(())
+    }
+
+    /// Reacts to the bot's message `item`: thumbs up, or down.
+    pub async fn react(bot: String, item: String, up: bool) -> Result<(), String> {
+        let item = parse_id(&item, "message")?;
+        room(parse_id(&bot, "bot")?)?.react(item, up).await
+    }
+
+    /// Runs a failed turn again; `attempt` is the attempt that failed.
+    pub fn retry(
+        bot: String,
+        turn: String,
+        attempt: f64,
+        _cx: &mut ModuleCx,
+    ) -> Result<(), String> {
+        let turn = parse_id(&turn, "turn")?;
+        room(parse_id(&bot, "bot")?)?.retry(turn, attempt as i64)
+    }
+
+    /// Loads the page before the oldest loaded message.
+    pub fn load_older(bot: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        room(parse_id(&bot, "bot")?)?.load_older();
+        Ok(())
+    }
+
+    /// Picks photos (`"photos"`) or files (`"files"`) for the next message
+    /// and uploads them at once.
+    pub async fn attach(bot: String, from: String) -> Result<(), String> {
+        room(parse_id(&bot, "bot")?)?.attach(from).await
+    }
+
+    /// Uploads a picked file that failed again.
+    pub fn retry_upload(bot: String, file: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        let file = parse_id(&file, "file")?;
+        room(parse_id(&bot, "bot")?)?.retry_upload(file);
+        Ok(())
+    }
+
+    /// Takes a picked file out of the next message.
+    pub fn remove_file(bot: String, file: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        let file = parse_id(&file, "file")?;
+        room(parse_id(&bot, "bot")?)?.remove_file(file);
+        Ok(())
+    }
+
+    /// Where a file of the chat is kept on the device, fetched first: for a
+    /// thumbnail or the share sheet.
+    pub async fn local_file(bot: String, file: String) -> Result<String, String> {
+        let file = parse_id(&file, "file")?;
+        room(parse_id(&bot, "bot")?)?.local_file(file).await
+    }
+
+    /// Opens a file of the chat in the share sheet, where Quick Look,
+    /// Files and other apps take it; fetched first.
+    pub async fn share_file(bot: String, file: String) -> Result<(), String> {
+        let bot = parse_id(&bot, "bot")?;
+        let file = parse_id(&file, "file")?;
+        let server = session::current()?;
+        let path = room(bot)?.local_file(file).await?;
+        // A slow download for a server switched away from, or a chat closed
+        // meanwhile, opens nothing over what shows now.
+        if !session::is_current(&server) || room(bot).is_err() {
+            return Ok(());
+        }
+        // From Rust: the app's cache is not a
+        // folder TSX may hand to the share sheet.
+        let _ = nsh_extra::share::show(nsh_extra::share::ShareRequest::new().file(path)).await;
+        Ok(())
+    }
+
+    /// The bots offered for the mention typed at the caret (`start` to
+    /// `end`, UTF-16 units) of `text`, at most five.
+    pub fn mention_offers(
+        text: String,
+        start: f64,
+        end: f64,
+        _cx: &mut ModuleCx,
+    ) -> Vec<MentionOffer> {
+        crate::mentions::mention_offers(&text, start as u32, end as u32)
+    }
+
+    /// `text` with `bot`'s name in place of the mention typed at the caret,
+    /// and where the caret goes; none when the field no longer offers it.
+    pub fn pick_mention(
+        text: String,
+        start: f64,
+        end: f64,
+        bot: String,
+        _cx: &mut ModuleCx,
+    ) -> Result<Option<Picked>, String> {
+        Ok(crate::mentions::pick_mention(
+            &text,
+            start as u32,
+            end as u32,
+            parse_id(&bot, "bot")?,
+        ))
+    }
+}
+
+/// The actions of a chat's cards, by the card's key (`ask.key`). The cards
+/// themselves come with the chat (`Chats.state`).
+#[module]
+pub struct Cards;
+
+#[module]
+impl Cards {
+    /// Answers a question card with the choices picked: one, unless it
+    /// takes several.
+    pub fn answer_question(
+        bot: String,
+        key: String,
+        choices: Vec<String>,
+        _cx: &mut ModuleCx,
+    ) -> Result<(), String> {
+        room(parse_id(&bot, "bot")?)?.answer_question(card_key(&key)?, choices)
+    }
+
+    /// Sends a draft card's draft as it is shown: approves it, or once its
+    /// turn has ended asks the bot in the chat to send it. Confirm first.
+    pub fn send_draft(
+        bot: String,
+        key: String,
+        version: f64,
+        _cx: &mut ModuleCx,
+    ) -> Result<(), String> {
+        room(parse_id(&bot, "bot")?)?.send_draft(card_key(&key)?, version as i64)
+    }
+
+    /// Discards a draft card's draft.
+    pub fn discard_draft(bot: String, key: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        room(parse_id(&bot, "bot")?)?.discard_draft(card_key(&key)?)
+    }
+
+    /// Saves the owner's edits to a draft; whether there was anything to
+    /// save. The card shows the new version once the server has it.
+    pub fn edit_draft(
+        bot: String,
+        key: String,
+        version: f64,
+        subject: Option<String>,
+        body: String,
+        _cx: &mut ModuleCx,
+    ) -> Result<bool, String> {
+        room(parse_id(&bot, "bot")?)?.edit_draft(card_key(&key)?, version as i64, subject, body)
+    }
+
+    /// Forgets a card's last request, as Cancel in its editor does.
+    pub fn reset_card(bot: String, key: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        room(parse_id(&bot, "bot")?)?.reset_card(card_key(&key)?);
+        Ok(())
+    }
+
+    /// Saves a secret card's values in the server's vault, or declines it
+    /// with none. The card keeps no copy of them.
+    pub fn answer_secret(
+        bot: String,
+        key: String,
+        values: Option<Vec<SecretValue>>,
+        _cx: &mut ModuleCx,
+    ) -> Result<(), String> {
+        room(parse_id(&bot, "bot")?)?.answer_secret(card_key(&key)?, values.map(self::values))
+    }
+
+    /// Marks a notice card handled.
+    pub fn dismiss_notice(bot: String, key: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        room(parse_id(&bot, "bot")?)?.dismiss_notice(card_key(&key)?)
+    }
+
+    /// Replies to a notice card with `words`, quoting it; a reply whose
+    /// answer was lost is sent again as it was.
+    pub async fn reply_notice(bot: String, key: String, words: String) -> Result<bool, String> {
+        let key = card_key(&key)?;
+        room(parse_id(&bot, "bot")?)?.reply_notice(key, words).await
+    }
+
+    /// Picks who may use a skill: `"all"` bots or only this `"bot"`.
+    pub fn set_skill_scope(
+        bot: String,
+        key: String,
+        scope: String,
+        _cx: &mut ModuleCx,
+    ) -> Result<(), String> {
+        room(parse_id(&bot, "bot")?)?.set_skill_scope(card_key(&key)?, &scope)
+    }
+
+    /// Installs a skill with the keys typed: every one, or none to add them
+    /// later. A lost install is sent again as it was. Whether it went:
+    /// then clear the fields.
+    pub fn install_skill(
+        bot: String,
+        key: String,
+        keys: Vec<SecretValue>,
+        _cx: &mut ModuleCx,
+    ) -> Result<bool, String> {
+        room(parse_id(&bot, "bot")?)?.install_skill(card_key(&key)?, values(keys))
+    }
+
+    /// Declines a skill.
+    pub fn decline_skill(bot: String, key: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        room(parse_id(&bot, "bot")?)?.decline_skill(card_key(&key)?)
+    }
+
+    /// A skill card's files to review, fetched by the server.
+    pub async fn skill_files(bot: String, key: String) -> Result<SkillFiles, String> {
+        let key = card_key(&key)?;
+        room(parse_id(&bot, "bot")?)?.skill_files(key).await
+    }
+
+    /// Creates a Telegram or Discord connection with `token`, then finishes
+    /// the setup with it. Clear the field.
+    pub fn connect_social(
+        bot: String,
+        key: String,
+        token: String,
+        _cx: &mut ModuleCx,
+    ) -> Result<(), String> {
+        room(parse_id(&bot, "bot")?)?.connect_social(card_key(&key)?, token)
+    }
+
+    /// Finishes a setup with `connection`: one already connected, or
+    /// WhatsApp's once linked.
+    pub fn use_connection(
+        bot: String,
+        key: String,
+        connection: String,
+        _cx: &mut ModuleCx,
+    ) -> Result<(), String> {
+        let connection = parse_id(&connection, "connection")?;
+        room(parse_id(&bot, "bot")?)?.use_connection(card_key(&key)?, connection)
+    }
+
+    /// Declines a social setup.
+    pub fn decline_social(bot: String, key: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        room(parse_id(&bot, "bot")?)?.decline_social(card_key(&key)?)
+    }
+
+    /// Asks WhatsApp for a new code.
+    pub fn new_pairing(bot: String, key: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        room(parse_id(&bot, "bot")?)?.new_pairing(card_key(&key)?)
+    }
+
+    /// Does what a connection card's main button says; `password` is the
+    /// app-specific password field's, when it shows. Clear the field.
+    pub fn connection_press(
+        bot: String,
+        key: String,
+        password: String,
+        _cx: &mut ModuleCx,
+    ) -> Result<(), String> {
+        room(parse_id(&bot, "bot")?)?.connection_press(card_key(&key)?, password)
+    }
+
+    /// Declines a connection card.
+    pub fn decline_connection(bot: String, key: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        room(parse_id(&bot, "bot")?)?.decline_connection(card_key(&key)?)
+    }
+}

@@ -13,7 +13,7 @@ use nsh_core::platform::Lifecycle;
 use nsh_core::prelude::*;
 use uuid::Uuid;
 
-use else_client::api::{LiveCommand, LiveCommands};
+use else_client::api::{LiveCommand, LiveCommands, ReadCommand};
 
 use else_client::request::{Request, Settle};
 
@@ -40,6 +40,9 @@ impl PartialEq for Link {
 }
 
 pub struct Server {
+    /// Unique to this session with the server: adding the same server
+    /// again (a new key) starts a new one.
+    pub id: u32,
     pub profile: Profile,
     pub client: Arc<Client>,
     /// The chats on screen, so live events reach them. They end with the
@@ -50,12 +53,6 @@ pub struct Server {
 }
 
 impl Server {
-    /// `text` without the owner key, for errors a server or proxy may have
-    /// quoted the request in.
-    fn redact(&self, text: String) -> String {
-        text.replace(self.profile.token.expose(), "<owner key>")
-    }
-
     fn chat(&self, bot: Uuid) -> Option<Signal<Chat>> {
         self.chats.borrow().get(&bot).copied()
     }
@@ -81,14 +78,6 @@ pub fn server() -> Rc<Server> {
         Link::Connected(server) => server,
         Link::None => panic!("no server is connected"),
     }
-}
-
-/// Checks a server's address and owner key against the server, then saves
-/// it and switches to it. The key is saved only once the server took it.
-/// Run it under the form that asked, so closing the form drops it.
-pub async fn add_server(address: &str, key: &str) -> Result<(), String> {
-    let profile = check_server(address, key).await?;
-    connect(profile)
 }
 
 /// Checks a server's address and owner key against the server, without
@@ -141,7 +130,16 @@ pub fn resume(profile: Profile) -> Result<(), String> {
 /// ends with it.
 fn use_server(profile: Profile, client: Arc<Client>) {
     end_server();
+    remember_key(&profile);
+    thread_local! {
+        static SESSIONS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+    let id = SESSIONS.with(|n| {
+        n.set(n.get() + 1);
+        n.get()
+    });
     let server = Rc::new(Server {
+        id,
         profile,
         client,
         chats: RefCell::default(),
@@ -161,15 +159,20 @@ fn use_server(profile: Profile, client: Arc<Client>) {
 }
 
 /// Ends the server in use's live connection and the requests it holds.
-fn end_server() {
+pub(crate) fn end_server() {
+    crate::room::close_all();
+    crate::forms::close_all();
+    crate::screens::close_all();
     held().get_untracked().0.dispose();
 }
 
-/// Removes the server in use and its key from the phone, then opens the
-/// next saved server, or none when none is left; the removed server's
-/// origin. Delete what the app kept for the server before calling it.
+/// Removes the server in use, its downloaded files and its key from the
+/// device, then opens the next saved server, or none when none is left;
+/// the removed server's origin.
 pub fn disconnect() -> String {
     let origin = server().profile.origin.as_str().to_owned();
+    // The files first: once the server is forgotten nothing would find them.
+    let _ = std::fs::remove_dir_all(files_dir(&origin));
     match Profile::forget(&origin).map(resume) {
         Some(Ok(())) => {}
         Some(Err(err)) => {
@@ -261,6 +264,29 @@ pub fn submit<Op, T, F>(
             done(value);
         }
     });
+}
+
+/// [`submit`], resolving with what `done` returned once the server accepted
+/// `op`; `None` when it did not (the request then says why), or when another
+/// request was under way. `op` is submitted at once, before the result is
+/// awaited.
+pub(crate) fn submit_and_wait<Op, T, R, F>(
+    request: Signal<Request<Op>>,
+    op: Op,
+    send: impl FnOnce(Op) -> F + 'static,
+    done: impl FnOnce(T) -> R + 'static,
+) -> impl std::future::Future<Output = Option<R>>
+where
+    Op: Clone + PartialEq + 'static,
+    T: 'static,
+    R: 'static,
+    F: std::future::Future<Output = Result<T, ClientError>> + 'static,
+{
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    submit(request, op, send, move |value| {
+        let _ = tx.send(done(value));
+    });
+    async move { rx.await.ok() }
 }
 
 /// Changes a signal in place unless its owner is gone; for a request that
@@ -387,7 +413,7 @@ fn start(server: Rc<Server>) {
 }
 
 /// Whether `server` is still the one in use.
-fn is_current(server: &Rc<Server>) -> bool {
+pub(crate) fn is_current(server: &Rc<Server>) -> bool {
     matches!(link().get_untracked(), Link::Connected(current) if Rc::ptr_eq(&current, server))
 }
 
@@ -398,7 +424,7 @@ fn handle(server: &Rc<Server>, event: LiveEvent) {
     match event {
         LiveEvent::Connected => live_state().set(LiveState::Live),
         LiveEvent::Disconnected(reason) => {
-            live_state().set(LiveState::Offline(server.redact(reason)));
+            live_state().set(LiveState::Offline(redact_keys(reason)));
         }
         LiveEvent::Unauthorized => live_state().set(LiveState::Unauthorized),
         LiveEvent::Bots(list) => bots().set(Bots::of(list)),
@@ -474,18 +500,22 @@ pub fn refresh_bots() -> Spawned<()> {
 }
 
 fn refresh(server: Rc<Server>) -> Spawned<()> {
-    spawn(async move {
-        let result = server.client.clone().bots().await;
-        // The owner may have switched servers meanwhile.
-        if !is_current(&server) {
-            return;
-        }
-        match result {
-            Ok(list) => bots().set(Bots::of(list)),
-            Err(ClientError::Unauthorized) => live_state().set(LiveState::Unauthorized),
-            Err(err) => live_state().set(LiveState::Offline(server.redact(err.to_string()))),
-        }
-    })
+    spawn(load_bots(server))
+}
+
+/// Fetches `server`'s bot list into the shared state, unless another
+/// server is in use by then.
+async fn load_bots(server: Rc<Server>) {
+    let result = server.client.clone().bots().await;
+    // The owner may have switched servers meanwhile.
+    if !is_current(&server) {
+        return;
+    }
+    match result {
+        Ok(list) => bots().set(Bots::of(list)),
+        Err(ClientError::Unauthorized) => live_state().set(LiveState::Unauthorized),
+        Err(err) => live_state().set(LiveState::Offline(redact_keys(err.to_string()))),
+    }
 }
 
 /// Opens `bot`'s chat: loads its newest page and follows it live until
@@ -577,7 +607,7 @@ fn load(server: Rc<Server>, bot: Uuid, chat: Signal<Chat>) {
                 }
                 Err(err) => {
                     if chat.with_untracked(|c| matches!(c, Chat::Loading | Chat::Failed(_))) {
-                        chat.set(Chat::Failed(server.redact(err.to_string())));
+                        chat.set(Chat::Failed(redact_keys(err.to_string())));
                     }
                 }
             }
@@ -606,4 +636,221 @@ pub fn load_older(bot: Uuid, chat: Signal<Chat>) {
             });
         }
     });
+}
+
+thread_local! {
+    /// The owner keys of the servers used since launch: an answer can come
+    /// after a switch, and its error must not show the old server's key.
+    static KEYS: RefCell<Vec<String>> = RefCell::default();
+}
+
+pub(crate) fn remember_key(profile: &Profile) {
+    let key = profile.token.expose().to_owned();
+    KEYS.with(|keys| {
+        let mut keys = keys.borrow_mut();
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    });
+}
+
+/// `text` without the owner key of any server used since launch, for an
+/// error a server or a proxy may have quoted a request in.
+pub fn redact_keys(text: String) -> String {
+    KEYS.with(|keys| {
+        keys.borrow()
+            .iter()
+            .fold(text, |text, key| text.replace(key.as_str(), "<owner key>"))
+    })
+}
+
+/// What an unconfirmed request adds when resending it under its request ID
+/// cannot repeat it.
+pub(crate) const RETRY_SAFE: &str = "It may have gone through; trying again is safe.";
+
+/// What a request's footnote says, without the owner key of any server used
+/// since launch: why it failed, or why its outcome is unknown followed by
+/// `unconfirmed`, which says what trying again does.
+pub(crate) fn problem<Op>(request: &Request<Op>, unconfirmed: &str) -> Option<String> {
+    match request {
+        Request::Unconfirmed { error, .. } => {
+            Some(format!("{} {unconfirmed}", redact_keys(error.clone())))
+        }
+        Request::Failed(error) => Some(redact_keys(error.clone())),
+        _ => None,
+    }
+}
+
+/// The folder a server's downloaded files are kept in. Attachment IDs are
+/// chosen by the client that uploads, so two servers can hold the same ID
+/// with different bytes: each server has its own folder.
+pub fn files_dir(origin: &str) -> std::path::PathBuf {
+    std::env::temp_dir()
+        .join("else-files")
+        .join(folder_name(origin))
+}
+
+/// `origin` as one folder name, different for each origin: letters and
+/// digits stay, any other character is `_` and its code in hex.
+fn folder_name(origin: &str) -> String {
+    use std::fmt::Write as _;
+    let mut name = String::with_capacity(origin.len());
+    for c in origin.chars() {
+        if c.is_ascii_alphanumeric() {
+            name.push(c);
+        } else {
+            let _ = write!(name, "_{:x}_", u32::from(c));
+        }
+    }
+    name
+}
+
+/// The server in use, or why there is none.
+pub(crate) fn current() -> Result<Rc<Server>, String> {
+    match link().get_untracked() {
+        Link::Connected(server) => Ok(server),
+        Link::None => Err("No server is connected.".into()),
+    }
+}
+
+/// Loads the bot list again under the server's own owner, so it outlives
+/// the view or call that asked and ends with the server.
+fn refresh_held(server: Rc<Server>) {
+    held().get_untracked().0.run(|| drop(refresh(server)));
+}
+
+/// What marks a bot `read` (through its newest reply) or unread, from
+/// where the owner is in reading it.
+fn read_command(reading: crate::bots::Reading, read: bool) -> ReadCommand {
+    match (read, reading) {
+        (false, _) => ReadCommand::MarkUnread,
+        (true, crate::bots::Reading::Unread { newest }) => {
+            ReadCommand::MarkRead { position: newest }
+        }
+        (true, crate::bots::Reading::Read) => ReadCommand::MarkRead { position: None },
+    }
+}
+
+/// Marks `bot` read, or unread; the list then loads again.
+pub async fn set_read(bot: Uuid, read: bool) -> Result<(), String> {
+    let server = current()?;
+    let reading = bots()
+        .with_untracked(|b| {
+            b.list
+                .iter()
+                .find(|b| b.id == bot)
+                .map(|b| crate::bots::BotRow::of(b).reading)
+        })
+        .ok_or("This bot is no longer on the server.")?;
+    let result = server
+        .client
+        .clone()
+        .read(bot, read_command(reading, read))
+        .await;
+    // A switch meanwhile ended the server: nothing more is asked of it.
+    if is_current(&server) {
+        refresh_held(server.clone());
+    }
+    result.map_err(|err| redact_keys(err.to_string()))
+}
+
+/// Loads the bot list again; resolves when it has loaded or failed. It runs
+/// in the caller's task, not under the server's owner, so a switch meanwhile
+/// cannot leave the caller waiting: the answer is then dropped.
+pub async fn refresh_bots_now() -> Result<(), String> {
+    load_bots(current()?).await;
+    Ok(())
+}
+
+/// Mutes or unmutes `bot`.
+pub async fn set_muted(bot: Uuid, muted: bool) -> Result<(), String> {
+    let server = current()?;
+    match server.client.clone().set_muted(bot, muted).await {
+        Ok(saved) => {
+            if is_current(&server) {
+                update_bot(saved);
+            }
+            Ok(())
+        }
+        Err(err) => Err(redact_keys(err.to_string())),
+    }
+}
+
+/// Deletes `bot` on the server: its open screens close (`on_bot_deleted`)
+/// and the list loads again.
+pub async fn delete_bot(bot: Uuid) -> Result<(), String> {
+    let server = current()?;
+    match server.client.clone().delete_bot(bot).await {
+        Ok(_) => {
+            if is_current(&server) {
+                bot_deleted(bot);
+                refresh_held(server);
+            }
+            Ok(())
+        }
+        Err(err) => Err(redact_keys(err.to_string())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bots::Reading;
+    use else_wire::bots::ReplyPosition;
+
+    #[test]
+    fn problems_never_show_a_remembered_owner_key() {
+        let key = "k".repeat(43);
+        remember_key(&Profile::parse("https://else.example.com", &key).unwrap());
+        let unconfirmed = Request::Unconfirmed {
+            op: (),
+            error: format!("timed out sending Bearer {key}"),
+        };
+        assert_eq!(
+            problem(&unconfirmed, RETRY_SAFE).as_deref(),
+            Some(
+                "timed out sending Bearer <owner key> It may have gone through; trying again is safe."
+            )
+        );
+        let failed = Request::<()>::Failed(format!("400: bad token {key}"));
+        assert_eq!(
+            problem(&failed, RETRY_SAFE).as_deref(),
+            Some("400: bad token <owner key>")
+        );
+    }
+
+    #[test]
+    fn each_origin_keeps_its_files_apart() {
+        assert_eq!(
+            folder_name("https://home.a.example"),
+            "https_3a__2f__2f_home_2e_a_2e_example"
+        );
+        assert_ne!(
+            folder_name("https://home-a.example"),
+            folder_name("https://home.a.example")
+        );
+    }
+
+    #[test]
+    fn marking_read_goes_through_the_newest_reply_and_unread_needs_none() {
+        let newest = Some(ReplyPosition {
+            item_seq: 7,
+            text_bytes: 2,
+        });
+        assert_eq!(
+            read_command(Reading::Unread { newest }, true),
+            ReadCommand::MarkRead { position: newest }
+        );
+        // A muted bot's unread replies show no dot, but marking it unread
+        // still marks it unread.
+        assert_eq!(
+            read_command(Reading::Unread { newest }, false),
+            ReadCommand::MarkUnread
+        );
+        assert_eq!(read_command(Reading::Read, false), ReadCommand::MarkUnread);
+        assert_eq!(
+            read_command(Reading::Read, true),
+            ReadCommand::MarkRead { position: None }
+        );
+    }
 }

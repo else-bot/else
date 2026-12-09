@@ -6,7 +6,7 @@ import { Window } from "nsh/desktop";
 import { Session } from "else-native";
 import { bots, connectForm, link } from "else-native/session";
 
-await Session.resume();
+Session.resume();
 
 function Connect() {
   const form = connectForm();

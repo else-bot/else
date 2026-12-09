@@ -3,7 +3,7 @@ name = "else-native"
 version = "0.0.30"
 edition = "2024"
 publish = false
-description = "else.bot's client layer for the NSH apps: the server connection, saved servers and the connected server's state, for Rust screens and TSX."
+description = "else.bot's client layer for the NSH apps: the server connection, saved servers and the connected server's state, for the TSX screens of the NSH apps."
 keywords = ["nshm"]
 
 # Built by NSH for the apps that use it, as apps/mobile is, so it stays out
@@ -15,6 +15,10 @@ else-client = { path = "../client" }
 else-tailnet = { path = "../tailnet" }
 else-wire = { path = "../wire" }
 nsh-core = "0.8.1"
+nsh-extra = { version = "0.8.1", features = ["share"] }
+nsh-oauth2 = "0.2.0"
+futures-util = "0.3.34"
+qrcode = { version = "0.14.1", default-features = false, features = ["svg"] }
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 libc = "0.2.191"
 log = "0.4"

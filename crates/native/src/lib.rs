@@ -1,18 +1,40 @@
 //! else.bot's client layer for the NSH apps (iOS now, the desktop next):
 //! the server connection, the saved servers, and the connected server's
-//! state as signals. Rust screens use it directly; TSX imports it as
+//! state as signals, and the logic of every screen. TSX imports it as
 //! `else-native`.
 
-pub mod api;
-pub mod bots;
-pub mod conversation;
-pub mod mentions;
-pub mod server;
-pub mod session;
-pub mod tsx;
+mod api;
+mod asks;
+mod avatar;
+mod bots;
+mod conversation;
+mod files;
+mod forms;
+mod ids;
+mod mentions;
+mod room;
+mod scopes;
+mod screens;
+mod server;
+mod session;
+mod tsx;
 
 /// What TSX imports from `else-native`.
 #[nsh_core::prelude::native_module("else-native")]
 fn native(registry: &mut nsh_core::prelude::Registry) {
-    registry.module::<tsx::Session>();
+    registry
+        .register::<avatar::BotAvatar>()
+        .module::<tsx::Session>()
+        .module::<room::Chats>()
+        .module::<room::Cards>()
+        .module::<screens::bot_forms::BotForms>()
+        .module::<screens::categories::Categories>()
+        .module::<screens::search::Search>()
+        .module::<screens::mail::Mail>()
+        .module::<screens::waits::Waits>()
+        .register::<asks::social::QrCode>()
+        .module::<screens::details::Details>()
+        .module::<screens::rules::BotRules>()
+        .module::<screens::routine::BotRoutines>()
+        .module::<screens::bot_model::BotModel>();
 }

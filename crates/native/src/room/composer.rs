@@ -1,0 +1,321 @@
+//! The composer of an open chat: the message being sent and its request,
+//! the files picked for it and their uploads, and the message it replies
+//! to.
+
+use std::sync::Arc;
+
+use else_client::request::Request;
+use else_wire::items::{Attachment, MAX_FILE_BYTES, MAX_FILES};
+use nsh_core::prelude::*;
+use uuid::Uuid;
+
+use super::Room;
+use crate::api::{ClientError, Message};
+use crate::conversation::Row;
+use crate::session;
+
+/// Who wrote a quoted message.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Author {
+    Owner,
+    Bot,
+}
+
+impl Author {
+    /// How a reply names the message, as the desktop does.
+    fn subject(self) -> &'static str {
+        match self {
+            Self::Owner => "my earlier message",
+            Self::Bot => "your earlier message",
+        }
+    }
+
+    /// What the composer says above the quote.
+    pub(super) fn replying(self) -> &'static str {
+        match self {
+            Self::Owner => "Replying to yourself",
+            Self::Bot => "Replying to the bot",
+        }
+    }
+}
+
+/// The message the next one replies to: who wrote it and its text.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Quote {
+    pub(super) author: Author,
+    pub(super) text: String,
+}
+
+/// The composer's message and the request ID it is sent under. A send
+/// whose outcome is unknown keeps both: sending the same text and files
+/// again repeats it under that ID, so the server cannot post it twice; any
+/// change makes a new message.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Outgoing {
+    request_id: Uuid,
+    message: Message,
+}
+
+/// A file the composer holds for the next message: uploaded as soon as it
+/// is picked, so Send only names it.
+#[derive(Clone)]
+pub(super) struct Pending {
+    pub(super) file: Attachment,
+    pub(super) upload: Upload,
+}
+
+impl PartialEq for Pending {
+    fn eq(&self, other: &Self) -> bool {
+        self.file == other.file && self.upload == other.upload
+    }
+}
+
+#[derive(Clone)]
+pub(super) enum Upload {
+    Uploading,
+    Done,
+    /// Not stored, or not known to be: its bytes stay so a retry sends it
+    /// under the same ID, which the server takes once.
+    Failed {
+        message: String,
+        data: Arc<Vec<u8>>,
+    },
+}
+
+impl PartialEq for Upload {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Uploading, Self::Uploading) | (Self::Done, Self::Done) => true,
+            (Self::Failed { message: a, .. }, Self::Failed { message: b, .. }) => a == b,
+            _ => false,
+        }
+    }
+}
+
+impl Room {
+    /// Sends `typed` with the picked files, replying to the quote when there is
+    /// one; whether the server took it. The composer's text is the caller's:
+    /// clear it only then, so a refused or lost message keeps its words (and a
+    /// lost one its request ID, while they stay the same).
+    pub async fn send(&self, typed: String) -> Result<bool, String> {
+        let bot = self.bot;
+        let typed = typed.trim().to_owned();
+        let files: Vec<Attachment> = self
+            .pending
+            .with_untracked(|p| p.iter().map(|item| item.file.clone()).collect());
+        let uploaded = self
+            .pending
+            .with_untracked(|p| p.iter().all(|item| item.upload == Upload::Done));
+        if (typed.is_empty() && files.is_empty()) || !uploaded {
+            return Err("Nothing to send yet.".into());
+        }
+        let quoted = self.quote.get_untracked();
+        // A reply quotes the message it answers, as the desktop writes it.
+        let text = match &quoted {
+            Some(q) => else_client::reply::replying_to(q.author.subject(), &q.text, &typed),
+            None => typed.clone(),
+        };
+        let message = Message {
+            text,
+            files,
+            // Only the draft card's Send carries a draft.
+            draft: None,
+            answers_notice: None,
+            reaction: None,
+        };
+        let op = self.outbox.with_untracked(|o| match o.unconfirmed_op() {
+            Some(unconfirmed) if unconfirmed.message == message => unconfirmed.clone(),
+            _ => Outgoing {
+                request_id: Uuid::new_v4(),
+                message: message.clone(),
+            },
+        });
+        let client = session::current()?.client.clone();
+        let outbox = self.outbox;
+        let pending = self.pending;
+        let quote = self.quote;
+        let chat = self.chat;
+        let sent = self.owner.run(|| {
+            session::submit_and_wait(
+                outbox,
+                op,
+                move |op| client.send(bot, op.message.request(op.request_id)),
+                move |sent| {
+                    batch(|| {
+                        if !outbox.try_set(Request::Idle) {
+                            return;
+                        }
+                        // The words and the quote they answer leave together.
+                        if quote.get_untracked() == quoted {
+                            quote.set(None);
+                        }
+                        pending.update(|p| p.retain(|item| !message.files.contains(&item.file)));
+                        chat.update(|c| {
+                            // A late answer can name a message older than the
+                            // loaded page; inserting it would open a gap below.
+                            if let Some(conversation) = c.conversation_mut()
+                                && conversation
+                                    .items()
+                                    .next()
+                                    .is_none_or(|oldest| sent.item.seq >= oldest.seq)
+                            {
+                                conversation.insert_item(sent.item);
+                                conversation.insert_turn(sent.turn);
+                            }
+                        });
+                    });
+                },
+            )
+        });
+        // Settled when the server took it; dropped when it did not.
+        Ok(sent.await.is_some())
+    }
+
+    /// Forgets why the last send failed, once the owner edits the message.
+    pub fn edited(&self) {
+        if matches!(self.outbox.get_untracked(), Request::Failed(_)) {
+            self.outbox.set(Request::Idle);
+        }
+    }
+
+    /// Sets the message the next one replies to: message `item` of the chat.
+    pub fn reply_to(&self, item: Option<Uuid>) {
+        let quote = match item {
+            None => None,
+            Some(item) => self.find_row(|row| match row {
+                Row::Owner { id, text, .. } if id == item => Some(Quote {
+                    author: Author::Owner,
+                    text,
+                }),
+                Row::Bot { id, text, .. } if id == item => Some(Quote {
+                    author: Author::Bot,
+                    text,
+                }),
+                _ => None,
+            }),
+        };
+        self.quote.set(quote);
+    }
+
+    /// Picks photos (`photos`) or files (`files`) for the next message and
+    /// uploads them at once. Problems with what was picked show in the
+    /// composer's `attachNotice`.
+    pub async fn attach(&self, from: String) -> Result<(), String> {
+        use nsh_core::picker::{FilePickRequest, PickRequest, PickedStatus};
+        let bot = self.bot;
+        let room_left = MAX_FILES.saturating_sub(self.pending.with_untracked(Vec::len)) as u32;
+        if room_left == 0 {
+            self.attach_notice.set(Some(format!(
+                "A message carries at most {MAX_FILES} files."
+            )));
+            return Ok(());
+        }
+        self.attach_notice.set(None);
+        let picked = match from.as_str() {
+            "photos" => {
+                let mut request = PickRequest::new(true, room_left);
+                request.max_dimension = Some(DevicePixels(2048));
+                pick_images(request).await
+            }
+            "files" => {
+                pick_files(FilePickRequest::new(true, room_left).max_size(MAX_FILE_BYTES as u64))
+                    .await
+            }
+            other => return Err(format!("Cannot pick from {other}.")),
+        };
+        // The chat may have closed while the picker was up, or while iOS read
+        // what was picked: nothing more goes to it.
+        if !super::is_open(bot, self) {
+            return Ok(());
+        }
+        for picked in picked {
+            if picked.status == PickedStatus::TooLarge || picked.len > MAX_FILE_BYTES as u64 {
+                self.attach_notice.try_set(Some(format!(
+                    "{} is larger than {} MB.",
+                    picked.name,
+                    MAX_FILE_BYTES / (1024 * 1024)
+                )));
+                continue;
+            }
+            let data = Arc::new(picked.data.bytes().to_vec());
+            let file = Attachment {
+                id: Uuid::new_v4(),
+                name: picked.name,
+                media_type: picked.mime,
+                size: data.len() as u64,
+            };
+            session::try_update(self.pending, |p| {
+                p.push(Pending {
+                    file: file.clone(),
+                    upload: Upload::Uploading,
+                })
+            });
+            self.upload(file, data);
+        }
+        Ok(())
+    }
+
+    /// Uploads one picked file and records how it went.
+    fn upload(&self, file: Attachment, data: Arc<Vec<u8>>) {
+        let id = file.id;
+        let pending = self.pending;
+        let marked = session::try_update(pending, |p| {
+            if let Some(item) = p.iter_mut().find(|item| item.file.id == id) {
+                item.upload = Upload::Uploading;
+            }
+        });
+        if !marked {
+            return;
+        }
+        let Ok(server) = session::current() else {
+            return;
+        };
+        let client = server.client.clone();
+        let bot = self.bot;
+        self.owner.run(|| {
+            spawn(async move {
+                let result = client.upload_attachment(bot, file, data.clone()).await;
+                session::try_update(pending, |p| {
+                    let Some(item) = p.iter_mut().find(|item| item.file.id == id) else {
+                        return;
+                    };
+                    item.upload = match result {
+                        Ok(stored) => {
+                            item.file = stored;
+                            Upload::Done
+                        }
+                        Err(err) => Upload::Failed {
+                            message: session::redact_keys(match err {
+                                ClientError::Api { message, .. } => message,
+                                err if err.outcome_unknown() => format!("{err} Tap to try again."),
+                                err => err.to_string(),
+                            }),
+                            data,
+                        },
+                    };
+                });
+            });
+        });
+    }
+
+    /// Uploads a picked file that failed again, under the same ID.
+    pub fn retry_upload(&self, file: Uuid) {
+        let failed = self.pending.with_untracked(|p| {
+            p.iter()
+                .find(|item| item.file.id == file)
+                .and_then(|item| match &item.upload {
+                    Upload::Failed { data, .. } => Some((item.file.clone(), data.clone())),
+                    _ => None,
+                })
+        });
+        if let Some((file, data)) = failed {
+            self.upload(file, data);
+        }
+    }
+
+    /// Takes a picked file out of the next message.
+    pub fn remove_file(&self, file: Uuid) {
+        self.pending
+            .update(|p| p.retain(|item| item.file.id != file));
+    }
+}
