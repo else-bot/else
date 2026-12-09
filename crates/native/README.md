@@ -1,7 +1,7 @@
 # else-native
 
 The client layer of else.bot's [NSH](https://nsh.dev) apps (`apps/mobile`
-now, the desktop next). It is an nshm the TSX screens import as
+and `apps/desktop-nsh`). It is an nshm the TSX screens import as
 `else-native`: the state and the requests stay in Rust, with the logic and
 wording of every screen, and TSX lays them out.
 

@@ -1,4 +1,4 @@
-//! else.bot's client layer for the NSH apps (iOS now, the desktop next):
+//! else.bot's client layer for the NSH apps (iOS and the desktop):
 //! the server connection, the saved servers, and the connected server's
 //! state as signals, and the logic of every screen. TSX imports it as
 //! `else-native`.
