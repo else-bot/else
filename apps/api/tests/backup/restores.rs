@@ -680,3 +680,76 @@ async fn a_database_only_backup_restores_without_touching_the_schedule() {
         rows(db.url.expose(), COMPARED[0]).await
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exported_set_restores_on_another_machine_without_other_sets_chunks() {
+    let _serial = SERIAL.lock().await;
+    let app = populated().await;
+    let dir = tempfile::tempdir().unwrap();
+    let worker = worker(&app, key(1), config(dir.path()));
+    let first = worker.run_once().await.unwrap();
+    let bot = app.create_bot("Later").await;
+    let reply = app
+        .send(
+            &bot,
+            Uuid::new_v4(),
+            "only in the second set",
+            Some("synthetic"),
+        )
+        .await;
+    let turn = reply.body["turn"]["id"].as_str().unwrap().to_owned();
+    app.wait_turn(&turn, &["completed"]).await;
+    let second = worker.run_once().await.unwrap();
+    let chunk_ids = |set: &Path| -> std::collections::BTreeSet<String> {
+        let (_, index) = backup::store::open_index(set, &key(1)).unwrap();
+        index.chunk_ids().map(str::to_owned).collect()
+    };
+    let (first_chunks, second_chunks) = (chunk_ids(&first.path), chunk_ids(&second.path));
+    assert!(
+        !second_chunks.is_subset(&first_chunks),
+        "the second set has chunks the first does not use"
+    );
+
+    let mut stream = Vec::new();
+    backup::export::export(&first.path, &key(1), &mut stream).unwrap();
+    let other = tempfile::tempdir().unwrap();
+    tar::Archive::new(stream.as_slice())
+        .unpack(other.path())
+        .unwrap();
+    let received_key = std::fs::read_to_string(other.path().join("secret-key")).unwrap();
+    assert_eq!(received_key, key_text(1));
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(other.path().join("secret-key"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o077, 0, "the received key is private");
+    let chunk_root = std::fs::read_dir(other.path().join("backups/chunks"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect::<Vec<_>>();
+    assert_eq!(chunk_root.len(), 1, "one key's chunks");
+    let sent: std::collections::BTreeSet<String> = std::fs::read_dir(&chunk_root[0])
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(sent, first_chunks, "exactly the chunks the set uses");
+
+    let set = other.path().join("backups").join(&first.set_id);
+    let staging = other.path().join("staging");
+    let target = Target::new(&app);
+    let received = SecretKey::parse(&received_key).unwrap();
+    let report = restore_into(&app, &set, &received, &target, &staging)
+        .await
+        .unwrap();
+    assert_eq!(report.set_id, first.set_id);
+    assert_eq!(
+        rows(
+            &target.url(),
+            "SELECT name FROM bots WHERE name IN ('Planner', 'Later')"
+        )
+        .await,
+        [r#"["Planner"]"#],
+        "the first set's state, without the later bot"
+    );
+}
