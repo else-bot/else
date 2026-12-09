@@ -18,6 +18,7 @@ import { Button, IconButton } from "../ui/Button";
 import { alertProblem } from "../ui/Dialog";
 import { Field } from "../ui/Field";
 import { Note, SectionLabel } from "../ui/Text";
+import { PageHeading } from "./Kit";
 import { ServerFields, serverForm } from "./ServerEditor";
 
 /** The pane. Opening a server closes the sheet (`openServer`). */
@@ -25,15 +26,26 @@ export function ServerPane() {
   // The server whose row is being edited in place, or "add".
   const editing = signal<string | null>(null);
   return (
-    <View class="gap-4" testID="server-pane">
-      <View class="gap-1">
-        <Text role="header" class="text-[15px] font-semibold text-foreground">
-          Servers
-        </Text>
-        <Note text="The servers this desktop connects to. Each is checked every 30 seconds; the one in use stays connected while you switch." />
-      </View>
-      <View class="gap-1">
-        <SectionLabel text="Saved servers" />
+    <View class="gap-6" testID="server-pane">
+      <PageHeading
+        title="Servers"
+        description="Manage where your bots run."
+        actions={
+          <>
+            <Button
+              label="Check all"
+              icon="refresh-cw"
+              size="sm"
+              onPress={() => {
+                for (const entry of servers()) Servers.recheck(entry.id).catch(() => {});
+              }}
+            />
+            <Button label="Add server" icon="plus" size="sm" onPress={() => editing.set("add")} testID="pane-add" />
+          </>
+        }
+      />
+      <View class="gap-2">
+        <SectionLabel text={`Saved connections · ${servers().length}`} />
         <View class="overflow-hidden rounded-(--radius-lg) border border-border">
           <Each of={servers()} key={(entry) => entry.id}>
             {(entry, at) => (
@@ -49,14 +61,7 @@ export function ServerPane() {
           </Each>
         </View>
       </View>
-      <If
-        when={editing() === "add"}
-        else={
-          <View class="flex-row">
-            <Button label="Add a server" icon="plus" onPress={() => editing.set("add")} testID="pane-add" />
-          </View>
-        }
-      >
+      <If when={editing() === "add"}>
         <InlineEditor server={null} onDone={() => editing.set(null)} />
       </If>
     </View>
