@@ -15,6 +15,9 @@ use else_wire::socials::{SetupStatus, SocialSetup};
 use else_wire::turns::{Turn, TurnStatus};
 use uuid::Uuid;
 
+pub mod exchange;
+pub use exchange::Activity;
+
 /// A message's text and its files. A message with files keeps its text
 /// parts; the markers its plain text spells the files with are left out,
 /// since the files show on their own.
@@ -56,6 +59,11 @@ pub enum Row {
     },
     /// A receipt or notice, centered and quiet.
     Note { id: Uuid, text: String },
+    /// The bot changed one of its rules.
+    Rule {
+        id: Uuid,
+        update: Box<else_wire::rules::RulesUpdate>,
+    },
     /// Work handed between bots: a task another bot sent this one, or the
     /// answer to a task this one sent.
     Exchange(Box<Exchange>),
@@ -85,12 +93,21 @@ pub struct Exchange {
     pub title: Option<String>,
     pub prompt: String,
     pub kind: ExchangeKind,
+    /// Where the task stands.
+    pub activity: Activity,
+    /// The one line the task wrote for the owner, when it declared one.
+    pub owner_line: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExchangeKind {
     /// A task another bot sent this one.
-    Received,
+    Received {
+        /// This bot's reply to it, so far.
+        answer: String,
+        /// Why it failed or stopped, from the turn that ran it.
+        reason: Option<String>,
+    },
     /// The answer to a task this bot sent.
     Answered {
         status: BotReplyStatus,
@@ -220,7 +237,10 @@ pub struct Retry {
 impl Row {
     pub fn key(&self) -> String {
         match self {
-            Self::Owner { id, .. } | Self::Bot { id, .. } | Self::Note { id, .. } => id.to_string(),
+            Self::Owner { id, .. }
+            | Self::Bot { id, .. }
+            | Self::Note { id, .. }
+            | Self::Rule { id, .. } => id.to_string(),
             Self::Exchange(exchange) => exchange.id.to_string(),
             Self::Mail { turn, .. } => format!("mail-{turn}"),
             Self::Gap { above, .. } => format!("gap-{above}"),
@@ -286,7 +306,12 @@ pub fn rows(conversation: &Conversation) -> Vec<Row> {
                         peer_name: task.sender_name.clone(),
                         title: task.title.clone(),
                         prompt: task.prompt.clone(),
-                        kind: ExchangeKind::Received,
+                        kind: ExchangeKind::Received {
+                            answer: exchange::answer(item, conversation),
+                            reason: exchange::turn_reason(item, conversation),
+                        },
+                        activity: exchange::activity(item, conversation),
+                        owner_line: exchange::owner_line(item),
                     })));
                     continue;
                 }
@@ -326,7 +351,12 @@ pub fn rows(conversation: &Conversation) -> Vec<Row> {
                         peer_name: task.sender_name.clone(),
                         title: task.title.clone(),
                         prompt: task.prompt.clone(),
-                        kind: ExchangeKind::Received,
+                        kind: ExchangeKind::Received {
+                            answer: exchange::answer(item, conversation),
+                            reason: exchange::turn_reason(item, conversation),
+                        },
+                        activity: exchange::activity(item, conversation),
+                        owner_line: exchange::owner_line(item),
                     })));
                 } else if let Some(reply) = &item.bot_reply {
                     rows.push(Row::Exchange(Box::new(Exchange {
@@ -341,7 +371,14 @@ pub fn rows(conversation: &Conversation) -> Vec<Row> {
                             // A server may quote a request in it.
                             reason: reply.reason.clone().map(crate::session::redact_keys),
                         },
+                        activity: exchange::activity(item, conversation),
+                        owner_line: exchange::owner_line(item),
                     })));
+                } else if let Some(update) = &item.rules_update {
+                    rows.push(Row::Rule {
+                        id: item.id,
+                        update: Box::new(update.clone()),
+                    });
                 } else if !item.text.trim().is_empty() {
                     rows.push(Row::Note {
                         id: item.id,

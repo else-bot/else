@@ -16,6 +16,7 @@ import { Segments } from "../ui/Segments";
 import { Note, Problem } from "../ui/Text";
 import { modelRequest } from "../components/switchModel";
 import { ComputerPanel } from "./ComputerTab";
+import { ruleRequest } from "../components/viewRuleChange";
 import { ModelView } from "./ModelView";
 import { RoutineView } from "./RoutineView";
 import { RulesView, VersionView } from "./RulesView";
@@ -82,6 +83,11 @@ export function DetailsPanel(props: { bot: string }) {
     const asked = modelRequest();
     if (asked?.bot === bot && untracked(() => top().view) !== "model") untracked(() => push({ view: "model" }));
   });
+  // "View" on a rule change in the transcript opens that version.
+  effect(() => {
+    const asked = ruleRequest();
+    if (asked?.bot === bot) untracked(() => push({ view: "version", version: asked.version }));
+  });
   // Back on the details, the model and rules are read again.
   effect(() => {
     Details.shown(bot, top().view === "details").catch(() => {});
@@ -143,7 +149,7 @@ function DetailsView(props: { bot: string; onOpen: (view: PanelView) => void }) 
     <Scroll class="flex-1" contentClass="gap-5 p-4">
       <View class="items-center gap-2">
         <If when={state().found}>
-          <BotAvatar shape={state().avatarShape} color={state().avatarColor} size={64} />
+          <BotAvatar shape={state().avatarShape} color={state().avatarColor} size={64} live />
         </If>
         <Text class="text-base font-semibold text-foreground">{state().name}</Text>
         <If when={state().found}>

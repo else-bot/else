@@ -23,6 +23,7 @@ import { label } from "../ui/Button";
 import { alertProblem } from "../ui/Dialog";
 import { Icon } from "../ui/Icon";
 import { ServerIcon } from "./ServerIcon";
+import { hint, hintsShown } from "./serverKeys";
 
 const ICON = 40;
 /** A row's height, icon and name with their gaps: what a drag moves by. */
@@ -104,7 +105,19 @@ function RailItem(props: {
         entry().active ? "bg-selected" : "hover:bg-hover"
       } ${dragging() ? "opacity-50" : ""}`}
     >
-      <Face entry={entry()} />
+      <View>
+        <Face entry={entry()} />
+        <If when={hintsShown() ? entry().slot : null}>
+          {(slot) => (
+            <View
+              accessibilityElementsHidden
+              class="absolute -top-1.5 -left-1.5 h-4 items-center justify-center rounded-[5px] border border-border bg-popover px-1 shadow-sm"
+            >
+              <Text class="text-[10px] font-semibold text-popover-foreground">{hint(slot())}</Text>
+            </View>
+          )}
+        </If>
+      </View>
       <Text
         class={`line-clamp-1 w-[60px] text-center text-[9.5px] leading-[11px] ${
           entry().active ? "font-semibold text-foreground" : "text-muted-foreground"

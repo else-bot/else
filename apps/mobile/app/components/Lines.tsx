@@ -36,6 +36,7 @@ export function Line(props: { bot: string; line: ChatLine }) {
                 <BotBubble bot={props.bot} line={props.line} />
               </WithMenu>
             );
+          case "rule":
           case "note":
             return (
               <View class="items-center px-6 py-2">

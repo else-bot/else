@@ -72,6 +72,8 @@ pub(crate) struct Room {
     chat: Signal<Chat>,
     outbox: Signal<Request<Outgoing>>,
     pending: Signal<Vec<Pending>>,
+    /// The file the owner last took out of the next message, for Undo.
+    removed: Signal<Option<composer::Removed>>,
     attach_notice: Signal<Option<String>>,
     quote: Signal<Option<Quote>>,
     /// Retries of failed turns, by turn and the attempt that failed.
@@ -186,6 +188,7 @@ fn open_with(bot: Uuid, policy: Policy) -> Result<Lease, String> {
             chat,
             outbox: signal(Request::Idle),
             pending: signal(Vec::new()),
+            removed: signal(None),
             attach_notice: signal(None),
             quote: signal(None),
             retries: Keyed::default(),

@@ -12,6 +12,8 @@
 //!   app's `desktop.window.json`.
 //! - `tsx`: what TSX sees of them (`Local`, `Updates`, `WindowFrame`).
 
+pub mod appearance;
+pub mod clipboard;
 mod dock;
 mod notifications;
 mod picture;
@@ -80,6 +82,47 @@ impl Desktop {
         blocking(move || picture::square(&image))
             .await
             .map_err(|err| err.to_string())?
+    }
+
+    /// On Linux, draws the app in Omarchy's live palette while Omarchy is
+    /// installed, and in the UI and monospaced fonts the GPUI app prefers
+    /// when they are installed. Elsewhere it does nothing.
+    pub fn follow_linux_appearance(_cx: &mut ModuleCx) {
+        #[cfg(target_os = "linux")]
+        appearance::live::follow();
+    }
+
+    /// On Linux, the files a file manager copied (`text/uri-list` or
+    /// GNOME's list), as `file:` URLs in order; empty when the clipboard
+    /// holds none, and always elsewhere, where NSH's paste has them.
+    pub async fn copied_files() -> Result<Vec<String>, String> {
+        #[cfg(target_os = "linux")]
+        return match blocking(clipboard::wayland::file_paths).await {
+            Ok(Some(Ok(paths))) => Ok(paths.iter().map(|p| clipboard::file_url(p)).collect()),
+            Ok(Some(Err(err))) => Err(err),
+            Ok(None) => Ok(Vec::new()),
+            Err(err) => Err(err.to_string()),
+        };
+        #[cfg(not(target_os = "linux"))]
+        Ok(Vec::new())
+    }
+
+    /// Copies the picture at `path` on Linux's Wayland clipboard in its own
+    /// format, with a PNG beside it unless it is one. Elsewhere it rejects:
+    /// NSH's clipboard copies there.
+    pub async fn copy_image_file(path: String) -> Result<(), String> {
+        #[cfg(target_os = "linux")]
+        return blocking(move || {
+            let image = std::fs::read(&path).map_err(|err| err.to_string())?;
+            clipboard::wayland::copy_image(image)
+        })
+        .await
+        .map_err(|err| err.to_string())?;
+        #[cfg(not(target_os = "linux"))]
+        {
+            drop(path);
+            Err("Only Linux copies through this crate.".to_owned())
+        }
     }
 }
 
