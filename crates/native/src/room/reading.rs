@@ -268,11 +268,16 @@ impl Room {
     }
 
     /// Reads by sight: from now on the bot is read through what the owner
-    /// has seen, with a divider above what was unread.
+    /// has seen, with a divider above what is unread now. A chat kept warm
+    /// and shown again gets its divider anew.
     pub(crate) fn read_when_seen(&self) {
-        if self.reading.get_untracked() == Reading::WhileOpen {
-            self.reading
-                .set(Reading::of(Policy::WhenSeen, unread_since(self.bot)));
+        let reading = self.reading.get_untracked();
+        if !reading.end_shown() {
+            let divider = unread_since(self.bot).or(reading.divider());
+            self.reading.set(Reading::WhenSeen {
+                end_shown: false,
+                divider,
+            });
         }
     }
 }
