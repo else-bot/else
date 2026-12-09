@@ -31,9 +31,9 @@ const EMPTY: ChatState = {
 /** Opens `bot`'s chat while the calling component lives; its state, live. */
 export function useChat(bot: string): Accessor<ChatState> {
   const chat = useScope(
-    () => Chats.open(bot).then(() => bot),
-    (opened) => Chats.state(opened),
-    (opened) => Chats.close(opened),
+    () => Chats.open(bot),
+    (lease) => Chats.state(lease),
+    (lease) => Chats.close(lease),
     EMPTY,
   );
   return computed(() => {

@@ -14,7 +14,7 @@ const NO_RULES: RulesState = { loaded: false, rules: [], history: [] };
 
 export function Rules(props: { bot: string }) {
   const bot = props.bot;
-  const state = useBot(bot, (opened) => BotRules.rules(opened), NO_RULES).state;
+  const state = useBot(bot, (lease) => BotRules.rules(lease), NO_RULES).state;
   return (
     <NavPage title="Rules" headerLargeTitle={false}>
       <Scroll class="flex-1 bg-background">
@@ -80,7 +80,7 @@ const NO_VERSION: VersionState = {
 /** One version: who changed what, its diff, and Undo or Restore. */
 export function RulesVersion(props: { bot: string; version: number }) {
   const bot = props.bot;
-  const state = useBot(bot, (opened) => BotRules.version(opened, props.version), NO_VERSION).state;
+  const state = useBot(bot, (lease) => BotRules.version(lease, props.version), NO_VERSION).state;
   const restore = async () => {
     const offered = state().restore;
     if (!offered) return;

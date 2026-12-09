@@ -15,6 +15,7 @@ use nsh_core::prelude::*;
 use super::RequestStatus;
 use super::bot;
 use crate::ids::parse_id;
+use crate::scopes::Lease;
 
 /// What a restore's confirmation says.
 pub const RESTORE_NOTE: &str =
@@ -213,8 +214,8 @@ fn version_state(bot: Uuid, number: i64, file: Option<&RulesFile>) -> VersionSta
     }
 }
 
-/// A bot's rules and their history, read from its details (open them
-/// first): a rule the bot changes updates them too.
+/// A bot's rules and their history, read from its details by the page's
+/// lease (`Details.open`): a rule the bot changes updates them too.
 #[module]
 pub struct BotRules;
 
@@ -222,9 +223,9 @@ pub struct BotRules;
 impl BotRules {
     /// The Rules screen, from the details' read: a rule the bot changes
     /// updates it too.
-    pub fn rules(bot: String, _cx: &mut ModuleCx) -> Result<Memo<RulesState>, String> {
-        let bot = parse_id(&bot, "bot")?;
-        let page = bot::get(bot)?;
+    pub fn rules(lease: Lease, _cx: &mut ModuleCx) -> Result<Memo<RulesState>, String> {
+        let page = bot::leased(lease)?;
+        let bot = page.bot;
         let rules = page.rules;
         Ok(page
             .owner()
@@ -233,13 +234,13 @@ impl BotRules {
 
     /// Version `version` of the rules, with Undo or Restore.
     pub fn version(
-        bot: String,
+        lease: Lease,
         version: f64,
         _cx: &mut ModuleCx,
     ) -> Result<Memo<VersionState>, String> {
-        let bot = parse_id(&bot, "bot")?;
         let number = version as i64;
-        let page = bot::get(bot)?;
+        let page = bot::leased(lease)?;
+        let bot = page.bot;
         let rules = page.rules;
         let request = page.restore(number);
         Ok(page.owner().run(move || {

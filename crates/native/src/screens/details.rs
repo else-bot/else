@@ -19,6 +19,7 @@ use super::automation::{self, Gone, TriggerKind};
 use super::bot::{self, OpenBot};
 use super::{RequestStatus, problem};
 use crate::ids::parse_id;
+use crate::scopes::Lease;
 use crate::session::{self, Bots, Chat};
 use crate::tsx::wire_name;
 
@@ -342,21 +343,22 @@ fn details_state(bot: Uuid, page: &OpenBot) -> DetailsState {
 /// it. Open it while a page of the bot shows and close it when the page
 /// goes; the pages of one bot share it, and it keeps the bot's chat open
 /// for its lists. Its rules (`BotRules`) and routines (`BotRoutines`) are
-/// read from it.
+/// read from it, by the page's lease.
 #[module]
 pub struct Details;
 
 #[module]
 impl Details {
-    /// Opens `bot`'s details (and its chat), or counts one more page.
-    pub fn open(bot: String, _cx: &mut ModuleCx) -> Result<(), String> {
+    /// Opens `bot`'s details (and its chat), or shares them when they are
+    /// open; the page's lease, to read and close them by.
+    pub fn open(bot: String, _cx: &mut ModuleCx) -> Result<Lease, String> {
         bot::open(parse_id(&bot, "bot")?)
     }
 
-    /// Counts one page of `bot`'s details fewer; the last closes them.
-    pub fn close(bot: String, _cx: &mut ModuleCx) -> Result<(), String> {
-        bot::close(parse_id(&bot, "bot")?);
-        Ok(())
+    /// Closes the page's `lease`; the last closes the details. A lease
+    /// closed already, or from before a switch of servers, closes nothing.
+    pub fn close(lease: Lease, _cx: &mut ModuleCx) {
+        bot::close(lease);
     }
 
     /// The details page is on top of the stack, or not: coming back to it
@@ -367,10 +369,10 @@ impl Details {
         Ok(())
     }
 
-    /// The details, live.
-    pub fn state(bot: String, _cx: &mut ModuleCx) -> Result<Memo<DetailsState>, String> {
-        let bot = parse_id(&bot, "bot")?;
-        let page = bot::get(bot)?;
+    /// The details `lease` holds, live.
+    pub fn state(lease: Lease, _cx: &mut ModuleCx) -> Result<Memo<DetailsState>, String> {
+        let page = bot::leased(lease)?;
+        let bot = page.bot;
         // Weak: the memo lives under the page it reads.
         let held = Rc::downgrade(&page);
         Ok(page.owner().run(move || {

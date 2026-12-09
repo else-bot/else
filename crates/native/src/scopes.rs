@@ -1,7 +1,13 @@
 //! What a TSX page keeps open in Rust while it shows: a bot's details, a
 //! chat's search, a form. Each lives under an owner of its own, with no
 //! parent, since the page that opened it may go first; pages of the same
-//! key share it, counted, and the last one to close disposes it.
+//! key share it.
+//!
+//! Each open hands its page a [`Lease`] of its own, which the page closes
+//! once: the scope goes when its last lease closes. A lease closed again,
+//! or one from before a switch of servers ([`Registry::close_all`]), closes
+//! nothing, so a late close never takes a scope opened since by another
+//! page of the same key.
 //!
 //! A registry is a thread-local `Scopes`, used through [`Registry`]:
 //!
@@ -9,9 +15,9 @@
 //! thread_local! {
 //!     static PAGES: Scopes<Uuid, Page> = Scopes::new("These details are closed.");
 //! }
-//! PAGES.open(bot, || Ok(Page::new()))?;
+//! let lease = PAGES.open(bot, || Ok(Page::new()))?;
 //! let page = PAGES.get(&bot)?;
-//! PAGES.release(&bot);
+//! PAGES.release(lease);
 //! ```
 
 use std::cell::{Cell, RefCell};
@@ -23,10 +29,14 @@ use std::thread::LocalKey;
 
 use nsh_core::prelude::*;
 
+/// One page's hold on a scope, as its open returned it. Unique within its
+/// registry; closing it a second time does nothing.
+pub type Lease = u32;
+
 /// One open scope: what it holds, the owner it was made under, and how
-/// many pages hold it.
+/// many leases hold it.
 pub struct Scope<T> {
-    open: Cell<u32>,
+    leases: Cell<u32>,
     owner: Owner,
     value: T,
 }
@@ -47,11 +57,15 @@ impl<T> Deref for Scope<T> {
     }
 }
 
-/// The open scopes of one kind, by key.
+/// The open scopes of one kind, by key, and the leases that hold them.
 pub struct Scopes<K, T> {
-    /// What `get` says of a key that is not open.
+    /// What `get` says of a key or lease that is not open.
     closed: &'static str,
     open: RefCell<HashMap<K, Rc<Scope<T>>>>,
+    /// The key each open lease holds.
+    leases: RefCell<HashMap<Lease, K>>,
+    /// The last lease handed out.
+    last: Cell<Lease>,
 }
 
 impl<K, T> Scopes<K, T> {
@@ -59,6 +73,8 @@ impl<K, T> Scopes<K, T> {
         Self {
             closed,
             open: RefCell::default(),
+            leases: RefCell::default(),
+            last: Cell::new(0),
         }
     }
 }
@@ -66,44 +82,58 @@ impl<K, T> Scopes<K, T> {
 /// Opening, reading and closing the scopes of a thread-local [`Scopes`].
 pub trait Registry<K, T> {
     /// Opens `key`'s scope with what `make` returns, made under the scope's
-    /// new owner; or counts one more page when it is open already, without
-    /// calling `make`. When `make` fails, nothing stays open.
-    fn open(&'static self, key: K, make: impl FnOnce() -> Result<T, String>) -> Result<(), String>;
+    /// new owner, or shares it when it is open already, without calling
+    /// `make`; a new lease on it either way. When `make` fails, nothing
+    /// stays open.
+    fn open(
+        &'static self,
+        key: K,
+        make: impl FnOnce() -> Result<T, String>,
+    ) -> Result<Lease, String>;
 
     /// `key`'s scope, while it is open.
     fn get(&'static self, key: &K) -> Result<Rc<Scope<T>>, String>;
 
-    /// Counts one page of `key` fewer; the last disposes its scope. Nothing
-    /// when it is not open.
-    fn release(&'static self, key: &K);
+    /// The scope `lease` holds, while that lease is open.
+    fn leased(&'static self, lease: Lease) -> Result<Rc<Scope<T>>, String>;
 
-    /// Disposes every scope, however many pages hold it, as a switch of
-    /// servers does; a late `release` then finds nothing.
+    /// Closes `lease`; the last lease on a scope disposes it. Nothing when
+    /// the lease is closed already or from before [`Self::close_all`].
+    fn release(&'static self, lease: Lease);
+
+    /// Disposes every scope, however many leases hold it, as a switch of
+    /// servers does; those leases then close nothing.
     fn close_all(&'static self);
 }
 
-impl<K: Hash + Eq + 'static, T: 'static> Registry<K, T> for LocalKey<Scopes<K, T>> {
-    fn open(&'static self, key: K, make: impl FnOnce() -> Result<T, String>) -> Result<(), String> {
-        if let Some(scope) = self.with(|s| s.open.borrow().get(&key).cloned()) {
-            scope.open.set(scope.open.get() + 1);
-            return Ok(());
-        }
-        let (owner, made) = Owner::detached().run(|| nsh_core::element::create_root(make));
-        match made {
-            Ok(value) => {
+impl<K: Hash + Eq + Clone + 'static, T: 'static> Registry<K, T> for LocalKey<Scopes<K, T>> {
+    fn open(
+        &'static self,
+        key: K,
+        make: impl FnOnce() -> Result<T, String>,
+    ) -> Result<Lease, String> {
+        let shared = self.with(|s| s.open.borrow().get(&key).cloned());
+        let scope = match shared {
+            Some(scope) => scope,
+            None => {
+                let (owner, made) = Owner::detached().run(|| nsh_core::element::create_root(make));
+                let value = made.inspect_err(|_| owner.dispose())?;
                 let scope = Rc::new(Scope {
-                    open: Cell::new(1),
+                    leases: Cell::new(0),
                     owner,
                     value,
                 });
-                self.with(|s| s.open.borrow_mut().insert(key, scope));
-                Ok(())
+                self.with(|s| s.open.borrow_mut().insert(key.clone(), scope.clone()));
+                scope
             }
-            Err(err) => {
-                owner.dispose();
-                Err(err)
-            }
-        }
+        };
+        scope.leases.set(scope.leases.get() + 1);
+        Ok(self.with(|s| {
+            let lease = s.last.get().wrapping_add(1);
+            s.last.set(lease);
+            s.leases.borrow_mut().insert(lease, key);
+            lease
+        }))
     }
 
     fn get(&'static self, key: &K) -> Result<Rc<Scope<T>>, String> {
@@ -116,20 +146,32 @@ impl<K: Hash + Eq + 'static, T: 'static> Registry<K, T> for LocalKey<Scopes<K, T
         })
     }
 
-    fn release(&'static self, key: &K) {
-        let Some(scope) = self.with(|s| s.open.borrow().get(key).cloned()) else {
+    fn leased(&'static self, lease: Lease) -> Result<Rc<Scope<T>>, String> {
+        let key = self.with(|s| s.leases.borrow().get(&lease).cloned());
+        match key {
+            Some(key) => self.get(&key),
+            None => Err(self.with(|s| s.closed.to_owned())),
+        }
+    }
+
+    fn release(&'static self, lease: Lease) {
+        let Some(key) = self.with(|s| s.leases.borrow_mut().remove(&lease)) else {
             return;
         };
-        let left = scope.open.get().saturating_sub(1);
-        scope.open.set(left);
+        let Ok(scope) = self.get(&key) else { return };
+        let left = scope.leases.get().saturating_sub(1);
+        scope.leases.set(left);
         if left == 0 {
-            self.with(|s| s.open.borrow_mut().remove(key));
+            self.with(|s| s.open.borrow_mut().remove(&key));
             scope.owner.dispose();
         }
     }
 
     fn close_all(&'static self) {
-        let open: Vec<_> = self.with(|s| s.open.borrow_mut().drain().collect());
+        let open: Vec<_> = self.with(|s| {
+            s.leases.borrow_mut().clear();
+            s.open.borrow_mut().drain().collect()
+        });
         for (_, scope) in open {
             scope.owner.dispose();
         }
@@ -146,7 +188,7 @@ mod tests {
     }
 
     #[test]
-    fn the_last_page_to_close_disposes_its_scope() {
+    fn the_last_lease_to_close_disposes_its_scope() {
         let runtime = Runtime::default();
         let _entered = runtime.enter();
         let made = Rc::new(Cell::new(0));
@@ -156,17 +198,33 @@ mod tests {
                 Ok(signal(7))
             }
         };
-        OPEN.open(1, make(made.clone())).unwrap();
-        OPEN.open(1, make(made.clone())).unwrap();
+        let first = OPEN.open(1, make(made.clone())).unwrap();
+        let second = OPEN.open(1, make(made.clone())).unwrap();
+        assert_ne!(first, second);
         assert_eq!(made.get(), 1, "the second page shares the first's scope");
         let scope = OPEN.get(&1).unwrap();
-        assert_eq!(scope.get_untracked(), 7);
-        OPEN.release(&1);
+        assert_eq!(OPEN.leased(second).unwrap().get_untracked(), 7);
+        OPEN.release(first);
         assert!(scope.owner().is_live(), "one page still holds it");
-        OPEN.release(&1);
+        assert_eq!(OPEN.leased(first).err().as_deref(), Some("It is closed."));
+        OPEN.release(second);
         assert!(!scope.owner().is_live());
         assert_eq!(OPEN.get(&1).err().as_deref(), Some("It is closed."));
-        OPEN.release(&1);
+    }
+
+    #[test]
+    fn a_lease_closes_once() {
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let first = OPEN.open(4, || Ok(signal(0))).unwrap();
+        let second = OPEN.open(4, || Ok(signal(0))).unwrap();
+        let scope = OPEN.get(&4).unwrap();
+        OPEN.release(first);
+        OPEN.release(first);
+        assert!(scope.owner().is_live(), "the second page's lease holds it");
+        assert!(OPEN.leased(second).is_ok());
+        OPEN.release(second);
+        assert!(!scope.owner().is_live());
     }
 
     #[test]
@@ -182,14 +240,20 @@ mod tests {
     }
 
     #[test]
-    fn closing_all_disposes_scopes_still_held() {
+    fn a_lease_from_before_closing_all_leaves_a_reopened_scope_open() {
         let runtime = Runtime::default();
         let _entered = runtime.enter();
-        OPEN.open(3, || Ok(signal(0))).unwrap();
-        OPEN.open(3, || Ok(signal(0))).unwrap();
-        let scope = OPEN.get(&3).unwrap();
+        let stale = OPEN.open(3, || Ok(signal(0))).unwrap();
+        let old = OPEN.get(&3).unwrap();
         OPEN.close_all();
-        assert!(!scope.owner().is_live());
+        assert!(!old.owner().is_live());
         assert!(OPEN.get(&3).is_err());
+        let fresh = OPEN.open(3, || Ok(signal(1))).unwrap();
+        OPEN.release(stale);
+        let reopened = OPEN.get(&3).unwrap();
+        assert!(reopened.owner().is_live(), "the late close took nothing");
+        assert_eq!(OPEN.leased(fresh).unwrap().get_untracked(), 1);
+        OPEN.release(fresh);
+        assert!(!reopened.owner().is_live());
     }
 }

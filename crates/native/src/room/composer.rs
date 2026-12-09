@@ -9,7 +9,7 @@ use else_wire::items::{Attachment, MAX_FILE_BYTES, MAX_FILES};
 use nsh_core::prelude::*;
 use uuid::Uuid;
 
-use super::{ROOMS, Room};
+use super::Room;
 use crate::api::{ClientError, Message};
 use crate::conversation::Row;
 use crate::session;
@@ -225,12 +225,7 @@ impl Room {
         };
         // The chat may have closed while the picker was up, or while iOS read
         // what was picked: nothing more goes to it.
-        if !ROOMS.with(|rooms| {
-            rooms
-                .borrow()
-                .get(&bot)
-                .is_some_and(|open| std::ptr::eq(std::rc::Rc::as_ptr(open), self))
-        }) {
+        if !super::is_open(bot, self) {
             return Ok(());
         }
         for picked in picked {

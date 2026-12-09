@@ -11,6 +11,7 @@ use nsh_core::prelude::*;
 use uuid::Uuid;
 
 use crate::ids::parse_id;
+use crate::scopes::Lease;
 use crate::session::{self, Chat};
 
 /// The tray's title: "<name> is waiting on <what>", while it waits.
@@ -82,10 +83,10 @@ pub struct Waits;
 
 #[module]
 impl Waits {
-    /// The tray of `bot`'s open chat (`Chats.open`), live; `name` names
-    /// the bot until the list has it.
-    pub fn tray(bot: String, name: String, _cx: &mut ModuleCx) -> Result<Memo<WaitTray>, String> {
-        let bot = parse_id(&bot, "bot")?;
+    /// The tray of the chat `lease` holds (`Chats.open`), live; `name`
+    /// names the bot until the list has it.
+    pub fn tray(lease: Lease, name: String, _cx: &mut ModuleCx) -> Result<Memo<WaitTray>, String> {
+        let bot = crate::room::leased(lease)?.bot();
         let (owner, chat, requests) = stops(bot)?;
         Ok(owner.run(move || {
             computed(move || {

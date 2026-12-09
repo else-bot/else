@@ -31,20 +31,20 @@ const EMPTY: DetailsState = {
 };
 
 /** Opens `bot`'s details (and its chat, for the lists) while the calling
- * page lives, and reads what `read` takes from them: the details, its
- * rules or a routine. */
-export function useBot<S>(bot: string, read: (bot: string) => Promise<Accessor<S>>, empty: S): Scope<string, S> {
+ * page lives, and reads what `read` takes from them by the page's lease:
+ * the details, its rules or a routine. */
+export function useBot<S>(bot: string, read: (lease: number) => Promise<Accessor<S>>, empty: S): Scope<number, S> {
   return useScope(
-    () => Details.open(bot).then(() => bot),
+    () => Details.open(bot),
     read,
-    (opened) => Details.close(opened),
+    (lease) => Details.close(lease),
     empty,
   );
 }
 
 /** `bot`'s details, live, while the calling page lives. */
 export function useDetails(bot: string): Accessor<DetailsState> {
-  const details = useBot(bot, (opened) => Details.state(opened), EMPTY);
+  const details = useBot(bot, (lease) => Details.state(lease), EMPTY);
   return () => {
     const problem = details.failed();
     return problem === null ? details.state() : { ...EMPTY, lists: "failed", listsProblem: problem };

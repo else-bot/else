@@ -159,7 +159,7 @@ fn use_server(profile: Profile, client: Arc<Client>) {
 }
 
 /// Ends the server in use's live connection and the requests it holds.
-fn end_server() {
+pub(crate) fn end_server() {
     crate::room::close_all();
     crate::forms::close_all();
     crate::screens::close_all();

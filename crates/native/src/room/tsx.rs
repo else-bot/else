@@ -6,9 +6,10 @@ use std::collections::BTreeMap;
 
 use nsh_core::prelude::*;
 
-use super::{ChatState, SkillFiles, room};
+use super::{ChatState, SkillFiles, leased, room};
 use crate::ids::{card_key, parse_id};
 use crate::mentions::{MentionOffer, Picked};
+use crate::scopes::Lease;
 use crate::session;
 
 /// One value of a secret: its variable and what the owner typed.
@@ -35,28 +36,28 @@ fn values(typed: Vec<SecretValue>) -> BTreeMap<String, String> {
 }
 
 /// Open chats: their transcript, composer and actions, by bot. Open one
-/// when its page shows and close it when the page goes; pages of one bot
-/// share it.
+/// when its page shows and close its lease when the page goes; pages of
+/// one bot share the chat.
 #[module]
 pub struct Chats;
 
 #[module]
 impl Chats {
     /// Opens `bot`'s chat: loads its newest page, follows it live and keeps
-    /// it read while it is open.
-    pub fn open(bot: String, _cx: &mut ModuleCx) -> Result<(), String> {
+    /// it read while it is open. The page's lease, to read and close it by.
+    pub fn open(bot: String, _cx: &mut ModuleCx) -> Result<Lease, String> {
         super::open(parse_id(&bot, "bot")?)
     }
 
-    /// Closes one page of `bot`'s chat; the last closes the chat.
-    pub fn close(bot: String, _cx: &mut ModuleCx) -> Result<(), String> {
-        super::close(parse_id(&bot, "bot")?);
-        Ok(())
+    /// Closes the page's `lease`; the last closes the chat. A lease closed
+    /// already, or from before a switch of servers, closes nothing.
+    pub fn close(lease: Lease, _cx: &mut ModuleCx) {
+        super::close(lease);
     }
 
-    /// The chat's transcript and composer, live.
-    pub fn state(bot: String, _cx: &mut ModuleCx) -> Result<Memo<ChatState>, String> {
-        Ok(room(parse_id(&bot, "bot")?)?.state())
+    /// The transcript and composer of the chat `lease` holds, live.
+    pub fn state(lease: Lease, _cx: &mut ModuleCx) -> Result<Memo<ChatState>, String> {
+        Ok(leased(lease)?.state())
     }
 
     /// Sends `text` with the files picked, replying to the quoted message;

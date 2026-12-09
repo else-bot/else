@@ -17,7 +17,7 @@ use else_client::request::Request;
 use super::RequestStatus;
 use super::bot::{self, OpenBot};
 use crate::ids::parse_id;
-use crate::scopes::Scope;
+use crate::scopes::{Lease, Scope};
 use crate::session::{self, Chat};
 
 /// What the screen asks of the server. Each is safe to repeat: switches
@@ -287,8 +287,8 @@ fn send_change(
     }
 }
 
-/// A bot's routines and reminders, read from its details' open chat (open
-/// the details first): each follows live updates.
+/// A bot's routines and reminders, read from its details' open chat by the
+/// page's lease (`Details.open`): each follows live updates.
 #[module]
 pub struct BotRoutines;
 
@@ -297,13 +297,12 @@ impl BotRoutines {
     /// Routine or reminder `routine`, from the open chat: it follows live
     /// updates.
     pub fn routine(
-        bot: String,
+        lease: Lease,
         routine: String,
         _cx: &mut ModuleCx,
     ) -> Result<Memo<RoutineState>, String> {
-        let bot = parse_id(&bot, "bot")?;
         let id = parse_id(&routine, "routine")?;
-        let page = bot::get(bot)?;
+        let page = bot::leased(lease)?;
         let request = page.change(id);
         let held = Rc::downgrade(&page);
         Ok(page.owner().run(move || {

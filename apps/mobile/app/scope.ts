@@ -5,7 +5,8 @@
 import { type Accessor, cleanup, computed, signal } from "nsh";
 
 export interface Scope<H, S> {
-  /** What its calls take (a form's id, a bot's id), once Rust opened it. */
+  /** The page's lease on it (a form's id), once Rust opened it: what its
+   * reads take and what closes it, once. */
   handle: Accessor<H | null>;
   /** Its state, live; `empty` until it has come. */
   state: Accessor<S>;
@@ -18,8 +19,10 @@ export interface Scope<H, S> {
 }
 
 /** Opens a scope with the calling page and closes it when the page goes:
- * `open` resolves to its handle, `read` to its state, `close` ends it. A
- * page that goes before the open resolves closes it once it does. */
+ * `open` resolves to the page's lease, `read` to its state, `close` ends
+ * the lease. A page that goes before the open resolves closes it once it
+ * does; Rust ignores a lease closed already or from before a switch of
+ * servers, so a late close never takes a scope another page opened since. */
 export function useScope<H, S>(
   open: () => Promise<H>,
   read: (handle: H) => Promise<Accessor<S>>,

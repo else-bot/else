@@ -1,8 +1,8 @@
 //! Forms a TSX page keeps in Rust while it shows, such as New Bot, a
 //! category's editor or a bot's model: their fields and their request,
 //! under the form's own owner ([`crate::scopes`]). A page opens one, gets
-//! its id, reads its state and calls its actions by that id, and closes it
-//! when it goes. A request the form sent is held by the server
+//! its id (the form's one lease), reads its state and calls its actions by
+//! that id, and closes it when it goes. A request the form sent is held by the server
 //! ([`crate::session::spawn_held`]), so closing the form does not cancel it.
 
 use std::any::Any;
@@ -11,7 +11,7 @@ use std::rc::Rc;
 
 use nsh_core::prelude::*;
 
-use crate::scopes::{Registry, Scopes};
+use crate::scopes::{Lease, Registry, Scopes};
 
 thread_local! {
     static FORMS: Scopes<u32, Rc<dyn Any>> = Scopes::new("This form is closed.");
@@ -19,33 +19,34 @@ thread_local! {
 }
 
 /// Opens a form `make` builds under an owner of its own; its id.
-pub fn open<T: 'static>(make: impl FnOnce() -> T) -> u32 {
-    let id = NEXT.with(|next| {
-        next.set(next.get() + 1);
+pub fn open<T: 'static>(make: impl FnOnce() -> T) -> Lease {
+    let key = NEXT.with(|next| {
+        next.set(next.get().wrapping_add(1));
         next.get()
     });
-    // A new id is never open: `make` is called.
-    let opened = FORMS.open(id, || Ok(Rc::new(make()) as Rc<dyn Any>));
-    debug_assert!(opened.is_ok());
-    id
+    // A new key is never open: `make` is called, and the lease is the
+    // form's only one.
+    FORMS
+        .open(key, || Ok(Rc::new(make()) as Rc<dyn Any>))
+        .expect("making a form cannot fail")
 }
 
 /// Form `id`, when it is open and a `T`.
-pub fn get<T: 'static>(id: u32) -> Result<Rc<T>, String> {
-    let scope = FORMS.get(&id)?;
+pub fn get<T: 'static>(id: Lease) -> Result<Rc<T>, String> {
+    let scope = FORMS.leased(id)?;
     let form: Rc<dyn Any> = (**scope).clone();
     form.downcast::<T>()
         .map_err(|_| "This form is closed.".to_owned())
 }
 
 /// The owner form `id` lives under, for what must go with it.
-pub fn owner(id: u32) -> Result<Owner, String> {
-    Ok(FORMS.get(&id)?.owner())
+pub fn owner(id: Lease) -> Result<Owner, String> {
+    Ok(FORMS.leased(id)?.owner())
 }
 
 /// What `read` makes of form `id`, live, under the form's owner.
 pub fn state<T: 'static, S: Clone + PartialEq + 'static>(
-    id: u32,
+    id: Lease,
     read: impl Fn(&T) -> S + 'static,
 ) -> Result<Memo<S>, String> {
     let form = get::<T>(id)?;
@@ -53,8 +54,8 @@ pub fn state<T: 'static, S: Clone + PartialEq + 'static>(
 }
 
 /// Closes form `id`; nothing when it is closed already.
-pub fn close(id: u32) {
-    FORMS.release(&id);
+pub fn close(id: Lease) {
+    FORMS.release(id);
 }
 
 /// Closes every form, as a switch of servers does: a form's requests go to

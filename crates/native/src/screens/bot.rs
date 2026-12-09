@@ -1,8 +1,8 @@
 //! One bot's open data while a page of it shows (its details, rules,
 //! routines): its chat's room, its model and rules as loaded, and the
 //! requests its pages make (mute, delete, restores, routine changes).
-//! Pages of one bot share it, counted ([`crate::scopes`]); it keeps the
-//! bot's chat open for its lists.
+//! Pages of one bot share it, each with a lease of its own
+//! ([`crate::scopes`]); it keeps the bot's chat open for its lists.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use super::model::{self, ProfileInfo};
 use super::routine::Change;
-use crate::scopes::{Registry, Scope, Scopes};
+use crate::scopes::{Lease, Registry, Scope, Scopes};
 use crate::session::{self, Chat};
 
 /// Requests by what they act on.
@@ -25,6 +25,7 @@ type Requests<K, Op> = RefCell<HashMap<K, Signal<Request<Op>>>>;
 /// A bot's open data. Each state handed to TSX is a memo made per call
 /// under its owner, as forms and searches make theirs, and goes with it.
 pub struct OpenBot {
+    pub bot: Uuid,
     /// The room's owner, live until every room closes (a server switch).
     room: Owner,
     chat: Signal<Chat>,
@@ -48,20 +49,28 @@ pub fn get(bot: Uuid) -> Result<Rc<Scope<OpenBot>>, String> {
     OPEN.get(&bot)
 }
 
-/// Opens `bot`'s data (and its chat), or counts one more page.
-pub fn open(bot: Uuid) -> Result<(), String> {
-    crate::room::open(bot)?;
+/// The open data `lease` holds, while that lease is open.
+pub fn leased(lease: Lease) -> Result<Rc<Scope<OpenBot>>, String> {
+    OPEN.leased(lease)
+}
+
+/// Opens `bot`'s data, which keeps its chat open, or shares it when it is
+/// open; the page's lease.
+pub fn open(bot: Uuid) -> Result<Lease, String> {
     OPEN.open(bot, || {
+        // One lease on the chat for as long as the data is open; closed
+        // with it, or nothing once a server switch closed the chat first.
+        let room_lease = crate::room::open(bot)?;
+        cleanup(move || crate::room::close(room_lease));
         let (room, chat) = crate::room::chat(bot)?;
         Ok(OpenBot::new(bot, room, chat))
     })
-    .inspect_err(|_| crate::room::close(bot))
 }
 
-/// Counts one page of `bot` fewer; the last closes its data.
-pub fn close(bot: Uuid) {
-    OPEN.release(&bot);
-    crate::room::close(bot);
+/// Closes the page's `lease`; the last closes the bot's data. A lease
+/// closed already, or from before a switch of servers, closes nothing.
+pub fn close(lease: Lease) {
+    OPEN.release(lease);
 }
 
 /// Closes every bot's data, as a switch of servers does. Their TSX pages
@@ -120,6 +129,7 @@ impl OpenBot {
             },
         );
         OpenBot {
+            bot,
             room,
             chat,
             on_top,

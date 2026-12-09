@@ -15,9 +15,9 @@ const IDLE: SearchView = { note: "Search this chat's messages.", header: null, m
  * it shows, live. */
 function useSearch(bot: string): Accessor<SearchView> {
   const search = useScope(
-    () => Search.open(bot).then(() => bot),
-    (opened) => Search.view(opened),
-    (opened) => Search.close(opened),
+    () => Search.open(bot),
+    (lease) => Search.view(lease),
+    (lease) => Search.close(lease),
     IDLE,
   );
   return computed(() => {

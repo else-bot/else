@@ -21,7 +21,7 @@ export function Routine(props: { bot: string; routine: string }) {
   const { bot, routine } = props;
   const route = { name: "routine", bot, routine } as const;
   const leave = () => nav().remove(nav().routes().find((r) => r.name === "routine" && r.routine === routine) ?? route);
-  const state = useBot(bot, (opened) => BotRoutines.routine(opened, routine), NONE).state;
+  const state = useBot(bot, (lease) => BotRoutines.routine(lease, routine), NONE).state;
   // Gone from the loaded lists (deleted elsewhere, or run once): the page
   // closes.
   effect(() => {

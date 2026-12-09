@@ -13,9 +13,9 @@ const NONE: WaitTray = { header: null, waits: [] };
 /** The tray of `bot`'s chat, live; it keeps the chat open while it lives. */
 function useTray(bot: string, name: string): Accessor<WaitTray> {
   return useScope(
-    () => Chats.open(bot).then(() => bot),
-    (opened) => Waits.tray(opened, name),
-    (opened) => Chats.close(opened),
+    () => Chats.open(bot),
+    (lease) => Waits.tray(lease, name),
+    (lease) => Chats.close(lease),
     NONE,
   ).state;
 }

@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use crate::api::Client;
 use crate::ids::parse_id;
-use crate::scopes::{Registry, Scopes};
+use crate::scopes::{Lease, Registry, Scopes};
 use crate::session;
 
 /// The most matches listed; the footer says how many there are.
@@ -248,15 +248,22 @@ thread_local! {
     static PAGES: Scopes<Uuid, Page> = Scopes::new("This search is closed.");
 }
 
-/// Searching a bot's chat. Open a search when its page shows and close it
-/// when the page goes.
+/// Closes every search, as a switch of servers does: what they found
+/// belongs to the old server.
+pub(crate) fn close_all() {
+    PAGES.close_all();
+}
+
+/// Searching a bot's chat. Open a search when its page shows and close its
+/// lease when the page goes.
 #[module]
 pub struct Search;
 
 #[module]
 impl Search {
-    /// Opens a search of `bot`'s chat, or counts one more page of it.
-    pub fn open(bot: String, _cx: &mut ModuleCx) -> Result<(), String> {
+    /// Opens a search of `bot`'s chat, or shares it when it is open; the
+    /// page's lease, to read and close it by.
+    pub fn open(bot: String, _cx: &mut ModuleCx) -> Result<Lease, String> {
         PAGES.open(parse_id(&bot, "bot")?, || {
             Ok(Page {
                 results: signal(Results::Idle),
@@ -265,15 +272,16 @@ impl Search {
         })
     }
 
-    /// Closes one page of `bot`'s search; the last ends it.
-    pub fn close(bot: String, _cx: &mut ModuleCx) -> Result<(), String> {
-        PAGES.release(&parse_id(&bot, "bot")?);
-        Ok(())
+    /// Closes the page's `lease`; the last ends the search. A lease closed
+    /// already, or from before a switch of servers, closes nothing.
+    pub fn close(lease: Lease, _cx: &mut ModuleCx) {
+        PAGES.release(lease);
     }
 
-    /// What the search shows, live; its memo ends with the search.
-    pub fn view(bot: String, _cx: &mut ModuleCx) -> Result<Memo<SearchView>, String> {
-        let page = PAGES.get(&parse_id(&bot, "bot")?)?;
+    /// What the search `lease` holds shows, live; its memo ends with the
+    /// search.
+    pub fn view(lease: Lease, _cx: &mut ModuleCx) -> Result<Memo<SearchView>, String> {
+        let page = PAGES.leased(lease)?;
         let results = page.results;
         Ok(page
             .owner()
@@ -427,6 +435,27 @@ mod tests {
             "Message",
             "a match it could not fetch"
         );
+    }
+
+    #[test]
+    fn a_switch_of_servers_closes_every_search() {
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let page = || {
+            Ok(Page {
+                results: signal(Results::Searching),
+                round: signal(0),
+            })
+        };
+        let stale = PAGES.open(Uuid::nil(), page).unwrap();
+        crate::session::end_server();
+        assert_eq!(
+            PAGES.leased(stale).err().as_deref(),
+            Some("This search is closed.")
+        );
+        let fresh = PAGES.open(Uuid::nil(), page).unwrap();
+        PAGES.release(stale);
+        assert!(PAGES.leased(fresh).is_ok(), "the late close took nothing");
     }
 
     #[test]

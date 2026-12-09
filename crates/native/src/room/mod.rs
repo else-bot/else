@@ -3,12 +3,14 @@
 //! reactions and retries. Everything stays in Rust under the room's own
 //! owner; TSX reads it as one `ChatState` and calls the room's actions.
 //!
-//! A room is opened per bot and counted: two pages of one bot share it, and
-//! it closes with the last. Switching servers closes every room.
+//! A room is opened per bot, each page with a lease of its own
+//! ([`crate::scopes`]): two pages of one bot share it, and it closes with
+//! the last lease. Switching servers closes every room.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::Hash;
+use std::rc::Rc;
 
 use else_client::api::ReadCommand;
 use else_client::request::Request;
@@ -16,6 +18,7 @@ use nsh_core::prelude::*;
 use uuid::Uuid;
 
 use crate::conversation::{self, Ask, AskKey, Row};
+use crate::scopes::{Lease, Registry, Scopes};
 use crate::session::{self, Chat};
 
 mod cards;
@@ -58,8 +61,6 @@ impl<K: Eq + Hash, V: Clone> Keyed<K, V> {
 /// One open chat.
 pub(crate) struct Room {
     bot: Uuid,
-    /// Pages of this bot open now; the room closes with the last.
-    open: Cell<u32>,
     owner: Owner,
     chat: Signal<Chat>,
     outbox: Signal<Request<Outgoing>>,
@@ -73,16 +74,32 @@ pub(crate) struct Room {
 }
 
 thread_local! {
-    static ROOMS: RefCell<HashMap<Uuid, std::rc::Rc<Room>>> = RefCell::default();
+    static ROOMS: Scopes<Uuid, Rc<Room>> = Scopes::new("This chat is closed.");
 }
 
-pub(crate) fn room(bot: Uuid) -> Result<std::rc::Rc<Room>, String> {
+/// `bot`'s open chat.
+pub(crate) fn room(bot: Uuid) -> Result<Rc<Room>, String> {
+    Ok(Rc::clone(&**ROOMS.get(&bot)?))
+}
+
+/// The chat `lease` holds, while that lease is open.
+pub(crate) fn leased(lease: Lease) -> Result<Rc<Room>, String> {
+    Ok(Rc::clone(&**ROOMS.leased(lease)?))
+}
+
+/// Whether `room` is still `bot`'s open chat, not closed or replaced.
+fn is_open(bot: Uuid, room: &Room) -> bool {
     ROOMS
-        .with(|rooms| rooms.borrow().get(&bot).cloned())
-        .ok_or_else(|| "This chat is closed.".to_owned())
+        .get(&bot)
+        .is_ok_and(|open| std::ptr::eq(Rc::as_ptr(&**open), room))
 }
 
 impl Room {
+    /// The bot it is the chat of.
+    pub(crate) fn bot(&self) -> Uuid {
+        self.bot
+    }
+
     /// The ask of the chat whose card key is `key`.
     fn ask(&self, key: AskKey) -> Result<Ask, String> {
         self.chat
@@ -119,55 +136,38 @@ pub(crate) fn chat(bot: Uuid) -> Result<(Owner, Signal<Chat>), String> {
     Ok((room.owner, room.chat))
 }
 
-/// Opens `bot`'s chat, or counts one more page of it.
-pub fn open(bot: Uuid) -> Result<(), String> {
-    if let Ok(room) = room(bot) {
-        room.open.set(room.open.get() + 1);
-        return Ok(());
+/// Opens `bot`'s chat, or shares it when it is open; the page's lease.
+pub fn open(bot: Uuid) -> Result<Lease, String> {
+    if ROOMS.get(&bot).is_err() {
+        session::current()?;
     }
-    session::current()?;
-    // No parent: the page that asked may go before the room does.
-    let (owner, room) = Owner::detached().run(|| {
-        nsh_core::element::create_root(move || {
-            let chat = session::open_chat(bot);
-            keep_read(bot, chat);
-            Room {
-                bot,
-                open: Cell::new(1),
-                owner: Owner::current(),
-                chat,
-                outbox: signal(Request::Idle),
-                pending: signal(Vec::new()),
-                attach_notice: signal(None),
-                quote: signal(None),
-                retries: Keyed::default(),
-                cards: Keyed::default(),
-            }
-        })
-    });
-    debug_assert_eq!(owner, room.owner);
-    ROOMS.with(|rooms| rooms.borrow_mut().insert(bot, std::rc::Rc::new(room)));
-    Ok(())
+    ROOMS.open(bot, || {
+        let chat = session::open_chat(bot);
+        keep_read(bot, chat);
+        Ok(Rc::new(Room {
+            bot,
+            owner: Owner::current(),
+            chat,
+            outbox: signal(Request::Idle),
+            pending: signal(Vec::new()),
+            attach_notice: signal(None),
+            quote: signal(None),
+            retries: Keyed::default(),
+            cards: Keyed::default(),
+        }))
+    })
 }
 
-/// Counts one page of `bot` fewer; the last closes the chat.
-pub fn close(bot: Uuid) {
-    let Ok(room) = room(bot) else { return };
-    let left = room.open.get().saturating_sub(1);
-    room.open.set(left);
-    if left == 0 {
-        ROOMS.with(|rooms| rooms.borrow_mut().remove(&bot));
-        room.owner.dispose();
-    }
+/// Closes the page's `lease`; the last closes the chat. A lease closed
+/// already, or from before a switch of servers, closes nothing.
+pub fn close(lease: Lease) {
+    ROOMS.release(lease);
 }
 
 /// Closes every chat, as a switch of servers does.
 pub fn close_all() {
     turns::forget_reactions();
-    let rooms: Vec<_> = ROOMS.with(|rooms| rooms.borrow_mut().drain().collect());
-    for (_, room) in rooms {
-        room.owner.dispose();
-    }
+    ROOMS.close_all();
 }
 
 /// Marks the bot read through its newest reply while its loaded chat is
