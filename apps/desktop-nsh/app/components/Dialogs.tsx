@@ -167,27 +167,27 @@ function BotFormDialog(props: { route: Extract<DialogRoute, { kind: "new-bot" | 
               onSubmit={submit}
             />
             <If when={state().categories.length > 0}>
-              <Select
-                label="Category"
-                value={state().categories.find((option) => option.picked)?.id ?? UNASSIGNED}
-                placeholder="Unassigned"
-                items={state().categories.map((option) => ({ value: option.id ?? UNASSIGNED, title: option.label }))}
-                disabled={state().locked}
-                onChange={(value) =>
-                  form.act((id) =>
-                    BotForms.setCategory(id, value === UNASSIGNED ? null : value).catch(alertProblem("Couldn't pick it")),
-                  )
-                }
-              />
+              <View class="gap-1.5">
+                <Text class="text-xs font-medium text-muted-foreground">Category</Text>
+                <Select
+                  label="Category"
+                  value={state().categories.find((option) => option.picked)?.id ?? UNASSIGNED}
+                  placeholder="Unassigned"
+                  items={state().categories.map((option) => ({ value: option.id ?? UNASSIGNED, title: option.label }))}
+                  disabled={state().locked}
+                  onChange={(value) =>
+                    form.act((id) =>
+                      BotForms.setCategory(id, value === UNASSIGNED ? null : value).catch(alertProblem("Couldn't pick it")),
+                    )
+                  }
+                />
+              </View>
             </If>
             <If when={state().model}>
               {(row) => (
-                <View class="gap-1.5">
-                  <SectionLabel text="Model" />
-                  <If when={row().opens} else={<Note text={row().detail} />}>
-                    <ProfilePicker form={form} locked={state().locked} />
-                  </If>
-                </View>
+                <If when={row().opens} else={<Note text={row().detail} />}>
+                  <ProfilePicker form={form} locked={state().locked} />
+                </If>
               )}
             </If>
             <If when={state().problem}>{(problem) => <Problem text={problem()} />}</If>
@@ -506,7 +506,11 @@ function NewCategoryDialog(props: {
 }) {
   const state = props.form.state;
   const reader = signal<Accessor<BotPicker> | null>(null);
-  props.form.act((id) => Categories.botPicker(id).then(reader.set));
+  // Read once the editor has opened in Rust: its handle comes later.
+  effect(() => {
+    const id = props.form.handle();
+    if (id !== null) untracked(() => Categories.botPicker(id).then(reader.set, alertProblem("Couldn't list the bots")));
+  });
   const picker = () => reader()?.() ?? NO_BOTS;
   const search = signal("");
   const act = (run: (id: number) => Promise<unknown>) => props.form.act((id) => run(id).catch(alertProblem("Couldn't change it")));
