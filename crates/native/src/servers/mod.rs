@@ -167,25 +167,69 @@ fn commit<T>(change: impl FnOnce(&mut ServerRegistry) -> Result<T, String>) -> R
     Ok(out)
 }
 
+/// What bringing the monitors in line with the registry does.
+#[derive(Debug, Default, PartialEq)]
+struct Plan {
+    /// Monitors to end: their server was removed, or its address or key
+    /// changed.
+    end: Vec<ServerId>,
+    /// Monitors that go on, each in the foreground or not.
+    keep: Vec<(ServerId, bool)>,
+    /// Servers to start a monitor for, in rail order, each in the
+    /// foreground or not.
+    start: Vec<(ServerId, bool)>,
+}
+
 /// One monitor per saved server, a new one when its address or key
-/// changed; the server in use's in the foreground.
+/// changed; the server in use's in the foreground. `running` is each
+/// running monitor's profile.
+fn plan(
+    saved: &ServerRegistry,
+    running: &HashMap<ServerId, Saved>,
+    active: Option<ServerId>,
+) -> Plan {
+    let mut plan = Plan::default();
+    for (id, profile) in running {
+        if saved.find(*id).is_none_or(|s| s.profile != *profile) {
+            plan.end.push(*id);
+        }
+    }
+    plan.end.sort();
+    for server in &saved.servers {
+        let foreground = Some(server.id) == active;
+        if plan.end.contains(&server.id) || !running.contains_key(&server.id) {
+            plan.start.push((server.id, foreground));
+        } else {
+            plan.keep.push((server.id, foreground));
+        }
+    }
+    plan
+}
+
 fn sync_monitors() {
     let saved = registry().get_untracked().0;
     let active = active_id();
     let mut failed = Vec::new();
     MONITORS.with(|monitors| {
         let mut monitors = monitors.borrow_mut();
-        monitors.retain(|id, running| {
-            saved
-                .find(*id)
-                .is_some_and(|s| s.profile == running.profile)
-        });
-        for server in &saved.servers {
-            let foreground = Some(server.id) == active;
-            if let Some(running) = monitors.get(&server.id) {
+        let running = monitors
+            .iter()
+            .map(|(id, running)| (*id, running.profile.clone()))
+            .collect();
+        let plan = plan(&saved, &running, active);
+        // Dropping a monitor's handle ends it.
+        for id in &plan.end {
+            monitors.remove(id);
+        }
+        for (id, foreground) in plan.keep {
+            if let Some(running) = monitors.get(&id) {
                 running.handle.set_foreground(foreground);
-                continue;
             }
+        }
+        for (id, foreground) in plan.start {
+            let Some(server) = saved.find(id) else {
+                continue;
+            };
             let profile = profile(&server.profile);
             let client = match crate::api::connect(&profile) {
                 Ok(client) => client,
@@ -236,6 +280,15 @@ fn sync_monitors() {
         for bot in announcer.dismiss() {
             close_alert(server, bot);
         }
+    }
+}
+
+/// The key an edit checks and saves: the one typed, or the saved one when
+/// none was.
+fn kept_key(key: &str, saved: &Saved) -> String {
+    match key.trim() {
+        "" => saved.token.expose().to_owned(),
+        key => key.to_owned(),
     }
 }
 
@@ -1080,10 +1133,7 @@ impl Servers {
         let saved = registry()
             .with_untracked(|r| r.0.find(id).cloned())
             .ok_or("This saved server no longer exists.")?;
-        let key = match key.trim() {
-            "" => saved.profile.token.expose().to_owned(),
-            key => key.to_owned(),
-        };
+        let key = kept_key(&key, &saved.profile);
         let checked = session::check_server(&address, &key).await?;
         let was_active = active_id() == Some(id);
         commit(|r| {
@@ -1400,6 +1450,71 @@ mod tests {
         assert_eq!(
             no_emoji.icon(&ServerIcon::Default),
             Err("Pick an emoji.".into())
+        );
+    }
+
+    fn saved(origin: &str, key: char) -> Saved {
+        Saved::parse(origin, &key.to_string().repeat(43)).unwrap()
+    }
+
+    #[test]
+    fn monitors_restart_for_a_changed_key_or_address_and_end_with_their_server() {
+        let mut registry = ServerRegistry::default();
+        let studio = registry
+            .upsert(saved("https://studio.example", 'A'), None, None)
+            .unwrap();
+        let home = registry
+            .upsert(saved("https://home.example", 'B'), None, None)
+            .unwrap();
+        let running: HashMap<ServerId, Saved> = HashMap::from([
+            (studio, saved("https://studio.example", 'A')),
+            (home, saved("https://home.example", 'B')),
+        ]);
+        // Rejected: nothing changed; each goes on, the one in use in front.
+        assert_eq!(
+            plan(&registry, &running, Some(home)),
+            Plan {
+                keep: vec![(studio, false), (home, true)],
+                ..Plan::default()
+            }
+        );
+        // An edit gives the studio a new key; a new server is added.
+        registry
+            .upsert(saved("https://studio.example", 'C'), None, Some(studio))
+            .unwrap();
+        let lab = registry
+            .upsert(saved("https://lab.example", 'D'), None, None)
+            .unwrap();
+        assert_eq!(
+            plan(&registry, &running, Some(home)),
+            Plan {
+                end: vec![studio],
+                keep: vec![(home, true)],
+                start: vec![(studio, false), (lab, false)],
+            }
+        );
+        // An edit moves the home server to another address; it is in use.
+        registry
+            .upsert(saved("https://home2.example", 'B'), None, Some(home))
+            .unwrap();
+        let plan_home = plan(&registry, &running, Some(home));
+        assert!(plan_home.end.contains(&home));
+        assert!(plan_home.start.contains(&(home, true)));
+        // Removed: its monitor ends and none starts.
+        registry.remove(home).unwrap();
+        let removed = plan(&registry, &running, None);
+        assert!(removed.end.contains(&home));
+        assert!(!removed.start.iter().any(|(id, _)| *id == home));
+        assert!(!removed.keep.iter().any(|(id, _)| *id == home));
+    }
+
+    #[test]
+    fn an_edit_without_a_key_keeps_the_saved_one() {
+        let studio = saved("https://studio.example", 'A');
+        assert_eq!(kept_key("  ", &studio), "A".repeat(43));
+        assert_eq!(
+            kept_key(&format!(" {} ", "B".repeat(43)), &studio),
+            "B".repeat(43)
         );
     }
 
