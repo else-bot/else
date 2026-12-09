@@ -34,6 +34,18 @@ import thumbsDown from "../../assets/icons/thumbs-down.svg";
 import thumbsUp from "../../assets/icons/thumbs-up.svg";
 import triangleAlert from "../../assets/icons/triangle-alert.svg";
 import x from "../../assets/icons/x.svg";
+// The Settings sheet's.
+import cloudUpload from "../../assets/icons/cloud-upload.svg";
+import cpu from "../../assets/icons/cpu.svg";
+import eyeOff from "../../assets/icons/eye-off.svg";
+import eye from "../../assets/icons/eye.svg";
+import gauge from "../../assets/icons/gauge.svg";
+import lock from "../../assets/icons/lock.svg";
+import messageSquare from "../../assets/icons/message-square.svg";
+import monitor from "../../assets/icons/monitor.svg";
+import plug from "../../assets/icons/plug.svg";
+import send from "../../assets/icons/send.svg";
+import trash from "../../assets/icons/trash.svg";
 
 const ICONS = {
   "arrow-up": arrowUp,
@@ -69,6 +81,18 @@ const ICONS = {
   "thumbs-up": thumbsUp,
   "triangle-alert": triangleAlert,
   x,
+  // The Settings sheet's.
+  "cloud-upload": cloudUpload,
+  cpu,
+  "eye-off": eyeOff,
+  eye,
+  gauge,
+  lock,
+  "message-square": messageSquare,
+  monitor,
+  plug,
+  send,
+  trash,
 } as const;
 
 export type IconName = keyof typeof ICONS;

@@ -22,6 +22,7 @@ mod screens;
 mod server;
 mod servers;
 mod session;
+mod settings;
 mod tsx;
 
 /// What TSX imports from `else-native`.
@@ -47,5 +48,10 @@ fn native(registry: &mut nsh_core::prelude::Registry) {
         .module::<pause::ServerPauses>()
         .module::<links::Links>()
         .module::<pages::Pages>()
-        .module::<chat_files::ChatFiles>();
+        .module::<chat_files::ChatFiles>()
+        .module::<settings::email::SettingsEmail>()
+        .module::<settings::socials::SettingsSocials>()
+        .module::<settings::mcp::SettingsMcp>()
+        .module::<settings::skills::SettingsSkills>()
+        .module::<settings::vault::SettingsVault>();
 }

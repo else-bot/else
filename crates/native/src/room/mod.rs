@@ -31,10 +31,11 @@ mod turns;
 mod view;
 mod warm;
 mod window;
-pub use tsx::{Cards, Chats};
+pub use cards::{SkillFileItem, SkillFiles};
+pub use tsx::{Cards, Chats, SecretValue};
 pub(crate) use view::FileItem;
 
-use cards::{AskItem, SkillFiles};
+use cards::AskItem;
 use view::ChatState;
 
 use composer::{Outgoing, Pending, Quote};
