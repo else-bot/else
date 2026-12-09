@@ -5,6 +5,7 @@
 import type { JSX } from "nsh";
 import { cleanup, effect, signal, Text, untracked, View } from "nsh";
 import { AlertDialog, Dialog as BaseDialog } from "nsh/base";
+import { IconButton } from "./Button";
 
 // How many of the app's dialogs show.
 const openDialogs = signal(0);
@@ -48,13 +49,16 @@ export function Dialog(props: {
         props.large ? "w-[704px]" : props.wide ? "w-[520px]" : "w-[400px]"
       }`}
     >
-      <View class="gap-1">
-        <Text role="header" class="text-[15px] font-semibold text-popover-foreground">
-          {props.title}
-        </Text>
-        <If when={props.description}>
-          {(text) => <Text class="text-[13px] leading-5 text-muted-foreground">{text()}</Text>}
-        </If>
+      <View class="flex-row items-start gap-3">
+        <View class="flex-1 gap-1">
+          <Text role="header" class="text-lg font-semibold text-popover-foreground">
+            {props.title}
+          </Text>
+          <If when={props.description}>
+            {(text) => <Text class="text-sm text-muted-foreground">{text()}</Text>}
+          </If>
+        </View>
+        <IconButton icon="x" label="Close" size="sm" onPress={() => props.onOpenChange(false)} />
       </View>
       {props.children}
       <View class="flex-row justify-end gap-2">{props.footer}</View>
