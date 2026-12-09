@@ -21,7 +21,7 @@ fn launch() -> &'static Launch {
     static LAUNCH: OnceLock<Launch> = OnceLock::new();
     LAUNCH.get_or_init(|| {
         let exe = std::env::current_exe().ok();
-        Launch::discover(|name| std::env::var(name).ok(), exe.as_deref())
+        Launch::discover(crate::launch::launch_settings(), exe.as_deref())
     })
 }
 
@@ -59,6 +59,10 @@ pub struct LaunchInfo {
     /// The saved server in use is this installed server with its current
     /// key: opening the app starts it again instead of only connecting.
     pub owns_saved: bool,
+    /// The desktop profile (`…/desktop.json`) for `Session.useRegistry`,
+    /// found from the same settings; none when there is no place for one
+    /// (`Session.desktopProfile` then says why).
+    pub profile: Option<String>,
 }
 
 /// The local card while the welcome screen shows.
@@ -168,6 +172,11 @@ impl Local {
                 .and_then(|seed| seed.token.as_ref())
                 .map(|token| token.expose().to_owned()),
             owns_saved,
+            profile: launch
+                .store
+                .as_ref()
+                .ok()
+                .map(|store| store.path().display().to_string()),
         }
     }
 
