@@ -143,7 +143,7 @@ function BotFormDialog(props: { route: Extract<DialogRoute, { kind: "new-bot" | 
       }
     >
       <View class="flex-row gap-4">
-        <BotAvatar shape={state().shape} color={state().color} size={64} />
+        <BotAvatar shape={state().shape} color={state().color} size={64} live />
         <View class="flex-1 gap-3">
           <Field
             label="Name"

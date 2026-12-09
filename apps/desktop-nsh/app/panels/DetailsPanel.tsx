@@ -126,7 +126,7 @@ function DetailsView(props: { bot: string; onOpen: (view: PanelView) => void }) 
     <Scroll class="flex-1" contentClass="gap-5 p-4">
       <View class="items-center gap-2">
         <If when={state().found}>
-          <BotAvatar shape={state().avatarShape} color={state().avatarColor} size={64} />
+          <BotAvatar shape={state().avatarShape} color={state().avatarColor} size={64} live />
         </If>
         <Text class="text-base font-semibold text-foreground">{state().name}</Text>
         <If when={state().found}>
