@@ -22,6 +22,21 @@ use crate::ids::parse_id;
 use crate::session;
 use crate::tsx::wire_name;
 
+/// What a New Bot sheet reopened on a create whose outcome is unknown says.
+const RESUMED: &str =
+    "The last Create Bot may not have reached the server. Create sends the same request again.";
+
+/// Whether a create's answer settles it, so it is no longer resent: it
+/// applied, or the server handled and refused it. An unknown outcome, a
+/// conflict, or a request the server never handled (a rejected key) stays
+/// to be resent under its request ID, which the server takes once.
+fn create_settled<T>(result: &Result<T, crate::api::ClientError>) -> bool {
+    match result {
+        Ok(_) => true,
+        Err(err) => !(err.outcome_unknown() || err.is_request_conflict() || err.never_handled()),
+    }
+}
+
 /// A random avatar for a new bot: its shape and its color drawn apart.
 pub fn random_avatar() -> Avatar {
     Avatar {
@@ -226,24 +241,48 @@ impl BotForms {
     /// default model once its providers have loaded; its id.
     pub fn open_new(_cx: &mut ModuleCx) -> Result<u32, String> {
         let client = session::current()?.client.clone();
+        // A create whose outcome is unknown, from before a restart or a
+        // closed sheet, opens again to be resent under its request ID.
+        let resumed = crate::layout::pending_create();
         Ok(forms::open(move || {
-            let start = random_avatar();
+            let start = resumed
+                .as_ref()
+                .and_then(|op| op.avatar)
+                .unwrap_or_else(random_avatar);
             let providers = signal(Providers::Loading);
             spawn(async move {
                 let loaded = match client.capabilities().await {
-                    Ok(caps) => Providers::loaded(caps.offered(), caps.defaults),
+                    Ok(caps) => {
+                        let mut loaded = Providers::loaded(caps.offered(), caps.defaults);
+                        if let Providers::Loaded(offered) = &mut loaded {
+                            offered.new = crate::layout::see_models(&offered.offered);
+                        }
+                        loaded
+                    }
                     Err(_) => Providers::Failed,
                 };
                 providers.try_set(loaded);
             });
+            let name = resumed
+                .as_ref()
+                .map(|op| op.name.clone())
+                .unwrap_or_default();
+            let pick = resumed.as_ref().and_then(|op| op.profile.clone());
+            let request = match resumed {
+                Some(op) => Request::Unconfirmed {
+                    op,
+                    error: RESUMED.to_owned(),
+                },
+                None => Request::Idle,
+            };
             BotForm {
                 kind: Kind::New {
                     start,
-                    request: signal(Request::Idle),
+                    request: signal(request),
                     providers,
-                    pick: signal(None),
+                    pick: signal(pick),
                 },
-                name: signal(String::new()),
+                name: signal(name),
                 shape: signal(start.shape),
                 color: signal(start.color),
                 done: signal(None),
@@ -368,7 +407,7 @@ impl BotForms {
             providers.with(|providers| match providers {
                 Providers::Loaded(loaded) => {
                     let choice = pick.with(|pick| providers.choice(pick.as_ref()));
-                    profile::lists(&loaded.offered, choice.as_ref())
+                    profile::lists(&loaded.offered, choice.as_ref(), &loaded.new)
                 }
                 _ => ProfileLists::default(),
             })
@@ -395,6 +434,19 @@ impl BotForms {
         Ok(())
     }
 
+    /// Asks the server to check `provider`'s CLI again; New Bot then
+    /// offers it as the server now sees it.
+    pub async fn recheck(form: u32, provider: String) -> Result<(), String> {
+        let (providers, _) = new_parts(form)?;
+        let info = profile::recheck(provider).await?;
+        session::try_update(providers, |providers| {
+            if let Providers::Loaded(loaded) = providers {
+                profile::rechecked(&mut loaded.offered, info);
+            }
+        });
+        Ok(())
+    }
+
     /// Creates the bot, or saves the edit; the state's `done` says when the
     /// server took it. The request is held by the server, not by the sheet:
     /// closing it does not cancel the request.
@@ -417,10 +469,26 @@ impl BotForms {
                 let profile = providers.with_untracked(|p| p.created_with(pick.get_untracked()));
                 let op = request
                     .with_untracked(|r| create_request(r.unconfirmed_op(), name, avatar, profile));
+                if request.with_untracked(Request::busy) {
+                    return Ok(());
+                }
+                // On disk before it is sent: a restart resends it under the
+                // same request ID instead of creating the bot twice.
+                crate::layout::remember_create(op.clone())?;
                 session::submit(
                     request,
                     op,
-                    move |op| client.create_bot(op),
+                    move |op| {
+                        let request_id = op.request_id;
+                        let sent = client.create_bot(op);
+                        async move {
+                            let result = sent.await;
+                            if create_settled(&result) {
+                                crate::layout::forget_create(request_id);
+                            }
+                            result
+                        }
+                    },
                     move |bot| {
                         let created = FormDone {
                             bot: bot.id.to_string(),
@@ -464,5 +532,34 @@ impl BotForms {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::ClientError;
+
+    fn api(status: u16, code: &str) -> Result<(), ClientError> {
+        Err(ClientError::Api {
+            status,
+            code: code.into(),
+            message: String::new(),
+            retryable: false,
+        })
+    }
+
+    #[test]
+    fn a_create_is_resent_until_the_server_took_or_refused_it() {
+        assert!(create_settled(&Ok(())));
+        assert!(create_settled(&api(400, "invalid_name")));
+        assert!(create_settled(&api(503, "provider_unavailable")));
+        assert!(!create_settled(&api(502, "bad_gateway")));
+        assert!(!create_settled(&api(409, "request_conflict")));
+        assert!(!create_settled::<()>(&Err(ClientError::Unauthorized)));
+        assert!(!create_settled::<()>(&Err(ClientError::Unreachable {
+            origin: "http://a".into(),
+            cause: "refused".into(),
+        })));
     }
 }

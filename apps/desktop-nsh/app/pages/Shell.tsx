@@ -1,9 +1,9 @@
 // The connected server's window: the sidebar, the selected bot's
 // conversation, and its details panel on the right, with the dialogs over
 // them. Made again for each server, so a switch starts afresh.
-import { effect, untracked, View } from "nsh";
+import { type Accessor, effect, signal, untracked, View } from "nsh";
 import { ResizablePanel, ResizablePanelGroup } from "nsh/base";
-import { Session } from "else-native";
+import { Layout, type LayoutState, Session } from "else-native";
 import { follow } from "else-native/session";
 import { Dialogs } from "../components/Dialogs";
 import { Sidebar } from "../components/Sidebar";
@@ -12,10 +12,25 @@ import { DetailsPanel } from "../panels/DetailsPanel";
 import { SettingsSheet } from "../settings/SettingsSheet";
 import { details, keepSelection, resetWindow, select, selected, setDetails } from "../store";
 
+/** Until the server's layout is read: the GPUI app's first widths. */
+const FIRST_LAYOUT: LayoutState = { sidebarWidth: 240, detailsWidth: 336, lastBot: null };
+
 export function Shell() {
   untracked(resetWindow);
-  // The first bot once the list loads; none once the selected one is gone.
-  effect(keepSelection);
+  // The panes' widths and the bot to reopen, kept per server.
+  const reader = signal<Accessor<LayoutState> | null>(null);
+  Layout.state().then((read) => reader.set(read));
+  const layout = () => reader()?.() ?? FIRST_LAYOUT;
+  // Once the layout is read, the bot last opened on this server when the
+  // list loads, else the first; none once the selected one is gone.
+  effect(() => {
+    const read = reader();
+    if (read) keepSelection(read().lastBot);
+  });
+  effect(() => {
+    const bot = selected();
+    if (bot) Layout.setLastBot(bot).catch(() => {});
+  });
   // A bot deleted here or on another device: its panes close.
   const deleted = follow(Session.deletions(), { bot: null, serial: 0 });
   effect(() => {
@@ -34,7 +49,13 @@ export function Shell() {
         handleClass="bg-sidebar-border"
         handleAccessibilityLabel="Resize the pane"
       >
-        <ResizablePanel size={240} minSize={200} maxSize={420} fixed>
+        <ResizablePanel
+          size={layout().sidebarWidth}
+          minSize={180}
+          maxSize={420}
+          fixed
+          onResize={({ size }) => Layout.setSidebarWidth(size)}
+        >
           <Sidebar />
         </ResizablePanel>
         <ResizablePanel minSize={360}>
@@ -46,7 +67,14 @@ export function Shell() {
             }}
           </View>
         </ResizablePanel>
-        <ResizablePanel size={336} minSize={280} maxSize={520} fixed visible={details() && selected() !== null}>
+        <ResizablePanel
+          size={layout().detailsWidth}
+          minSize={280}
+          maxSize={560}
+          fixed
+          visible={details() && selected() !== null}
+          onResize={({ size }) => Layout.setDetailsWidth(size)}
+        >
           <View class="flex-1">
             {() => {
               const bot = selected();
