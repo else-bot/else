@@ -60,7 +60,7 @@ export function Conversation(props: { bot: string }) {
     <View class="flex-1 bg-background">
       <View class="h-14 flex-row items-center gap-2.5 border-b border-border pr-3 pl-5">
         <If when={record()}>
-          {(bot) => <BotAvatar shape={bot().avatarShape} color={bot().avatarColor} size={28} />}
+          {(bot) => <BotAvatar shape={bot().avatarShape} color={bot().avatarColor} size={28} live working={bot().working} />}
         </If>
         <View class="flex-1">
           <Text role="header" class="line-clamp-1 text-[15px] font-semibold text-foreground">

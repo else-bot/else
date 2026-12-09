@@ -137,7 +137,7 @@ function BotRow(props: { bot: BotItem }) {
       } ${bot().muted && !isSelected() ? "opacity-60" : ""}`}
     >
       <View class="size-[30px] items-center justify-center">
-        <BotAvatar shape={bot().avatarShape} color={bot().avatarColor} size={26} />
+        <BotAvatar shape={bot().avatarShape} color={bot().avatarColor} size={26} live working={bot().working} />
         <If when={bot().main}>
           <View
             accessibilityLabel="Main bot"
