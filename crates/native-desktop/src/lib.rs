@@ -58,11 +58,10 @@ impl Desktop {
         std::future::pending().await
     }
 
-    /// A server icon's picture from the image file at `path`: a 128-pixel
+    /// A server icon's picture from an image file's bytes: a 128-pixel
     /// square PNG, cropped around the centre.
-    pub async fn square_picture(path: String) -> Result<Vec<u8>, String> {
-        let path = std::path::PathBuf::from(path);
-        blocking(move || picture::square(&path))
+    pub async fn square_picture(image: Vec<u8>) -> Result<Vec<u8>, String> {
+        blocking(move || picture::square(&image))
             .await
             .map_err(|err| err.to_string())?
     }

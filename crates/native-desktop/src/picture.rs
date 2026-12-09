@@ -9,17 +9,12 @@ const SIDE: u32 = 128;
 /// The largest image file accepted before scaling it down.
 const MAX_SOURCE_BYTES: u64 = 32 * 1024 * 1024;
 
-/// The picture made from the image file at `path`.
-pub fn square(path: &std::path::Path) -> Result<Vec<u8>, String> {
-    let size = std::fs::metadata(path)
-        .map_err(|err| format!("Cannot read {}: {err}", path.display()))?
-        .len();
-    if size > MAX_SOURCE_BYTES {
+/// The picture made from an image file's bytes.
+pub fn square(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    if bytes.len() as u64 > MAX_SOURCE_BYTES {
         return Err("This image is too large. Pick one under 32 MB.".into());
     }
-    let bytes =
-        std::fs::read(path).map_err(|err| format!("Cannot read {}: {err}", path.display()))?;
-    from_bytes(&bytes)
+    from_bytes(bytes)
 }
 
 fn from_bytes(bytes: &[u8]) -> Result<Vec<u8>, String> {

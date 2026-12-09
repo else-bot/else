@@ -1146,17 +1146,17 @@ impl Servers {
     }
 
     /// The colours the icon editor offers besides the name's, as hues.
-    pub fn hues(_cx: &mut ModuleCx) -> Vec<u32> {
+    pub fn hues() -> Vec<u32> {
         icons::HUES.iter().map(|h| u32::from(*h)).collect()
     }
 
     /// A hue's colour as the icon editor's swatch shows it.
-    pub fn swatch(hue: u32, _cx: &mut ModuleCx) -> String {
+    pub fn swatch(hue: u32) -> String {
         icons::hsla((hue % 360) as u16, 0.68, 0.58, 1.)
     }
 
     /// The emoji the icon editor offers.
-    pub fn emoji(_cx: &mut ModuleCx) -> Vec<String> {
+    pub fn emoji() -> Vec<String> {
         icons::EMOJI.iter().map(|e| (*e).to_owned()).collect()
     }
 
@@ -1175,7 +1175,7 @@ impl Servers {
 
     /// Calls `listener` with each notification to show or take down, for
     /// new replies and asks on every saved server.
-    pub fn on_alert(#[args(event)] listener: Callback<AlertEvent>, _cx: &mut ModuleCx) -> Stop {
+    pub fn on_alert(#[args(event)] listener: Callback<AlertEvent>) -> Stop {
         let id = NEXT_LISTENER.with(|n| {
             n.set(n.get() + 1);
             n.get()
@@ -1185,7 +1185,7 @@ impl Servers {
     }
 
     /// The server and bot a notification's tag names, as `[server, bot]`.
-    pub fn parse_tag(tag: String, _cx: &mut ModuleCx) -> Option<Vec<String>> {
+    pub fn parse_tag(tag: String) -> Option<Vec<String>> {
         alerts::parse_tag(&tag).map(|(s, b)| vec![s.to_string(), b.to_string()])
     }
 
