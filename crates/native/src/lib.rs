@@ -26,13 +26,13 @@ fn native(registry: &mut nsh_core::prelude::Registry) {
     registry
         .register::<avatar::BotAvatar>()
         .module::<tsx::Session>()
-        .module::<tsx::Chats>()
+        .module::<room::Chats>()
+        .module::<room::Cards>()
         .module::<bot_forms::BotForms>()
         .module::<categories::Categories>()
         .module::<screens::search::Search>()
         .module::<screens::mail::Mail>()
         .module::<screens::waits::Waits>()
-        .module::<asks::Asks>()
         .register::<asks::social::QrCode>()
         .module::<screens::Details>()
         .module::<screens::BotModel>();

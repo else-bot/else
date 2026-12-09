@@ -20,12 +20,14 @@ use crate::session::{self, Chat};
 
 mod cards;
 mod composer;
+mod tsx;
 mod turns;
 mod view;
-pub use cards::{AskItem, SkillFiles};
-pub use composer::{attach, edited, remove_file, reply_to, retry_upload, send};
-pub use turns::{load_older, local_file, react, retry, stop};
-pub use view::{ChatState, FileItem, state};
+pub use tsx::{Cards, Chats};
+pub(crate) use view::FileItem;
+
+use cards::{AskItem, SkillFiles};
+use view::ChatState;
 
 use composer::{Outgoing, Pending, Quote};
 use turns::RetryRequest;

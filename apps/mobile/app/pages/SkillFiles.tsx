@@ -2,7 +2,7 @@
 // them from the source: a list to open each one from, and each file's text.
 import { Image, Scroll, signal, Text, token, View } from "nsh";
 import { Button, NavPage } from "nsh/base";
-import { Asks, type SkillFileItem, type SkillFiles as Files } from "else-native";
+import { Cards, type SkillFileItem, type SkillFiles as Files } from "else-native";
 import chevronRight from "../../assets/chevron-right.svg";
 import { nav } from "../nav";
 
@@ -10,7 +10,7 @@ type Load = { kind: "loading" } | { kind: "failed"; message: string } | { kind: 
 
 export function SkillFiles(props: { bot: string; askKey: string; title: string }) {
   const load = signal<Load>({ kind: "loading" });
-  Asks.skillFiles(props.bot, props.askKey).then(
+  Cards.skillFiles(props.bot, props.askKey).then(
     (files) => load.set({ kind: "loaded", files }),
     (error) => load.set({ kind: "failed", message: error instanceof Error ? error.message : String(error) }),
   );

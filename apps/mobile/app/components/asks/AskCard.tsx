@@ -1,10 +1,10 @@
 // The cards a bot waits on the owner with: a question, a draft, a secret, a
 // notice, a skill, a connection. Each reflects the server: once settled, its
 // turn's update replaces it with a receipt. Their requests are Rust's
-// (`Chats`), so a resend after a lost answer repeats the same request.
+// (`Cards`), so a resend after a lost answer repeats the same request.
 import { computed, signal, Text, untracked, View } from "nsh";
 import { AlertDialog, Button, Input } from "nsh/base";
-import { type AskItem, Chats } from "else-native";
+import { type AskItem, Cards } from "else-native";
 import { showError } from "../../pages/Chat";
 import { ConnectionCard } from "./ConnectionCard";
 import { SkillCard } from "./SkillCard";
@@ -87,7 +87,7 @@ function QuestionCard(props: { bot: string; ask: AskItem }) {
   const question = () => ask().question!;
   const picked = signal<string[]>([]);
   const idle = () => !ask().busy;
-  const answer = (choices: string[]) => Chats.answerQuestion(props.bot, ask().key, choices);
+  const answer = (choices: string[]) => Cards.answerQuestion(props.bot, ask().key, choices);
   const toggle = (id: string) =>
     picked.set(picked().includes(id) ? picked().filter((p) => p !== id) : [...picked(), id]);
   return (
@@ -144,7 +144,7 @@ function DraftCard(props: { bot: string; ask: AskItem }) {
     if (!idle()) return;
     // A new edit starts afresh; it closes once a save beyond this count
     // was taken.
-    Chats.resetCard(props.bot, ask().key);
+    Cards.resetCard(props.bot, ask().key);
     savesAtEdit.set(ask().saves);
     editVersion.set(draft().version);
     subject.set(draft().editSubject);
@@ -152,7 +152,7 @@ function DraftCard(props: { bot: string; ask: AskItem }) {
     editing.set(true);
   };
   const save = async () => {
-    const sent = await Chats.editDraft(
+    const sent = await Cards.editDraft(
       props.bot,
       ask().key,
       editVersion(),
@@ -167,7 +167,7 @@ function DraftCard(props: { bot: string; ask: AskItem }) {
     if (!sent) editing.set(false);
   };
   const cancel = () => {
-    Chats.resetCard(props.bot, ask().key);
+    Cards.resetCard(props.bot, ask().key);
     editing.set(false);
   };
   const send = async () => {
@@ -182,7 +182,7 @@ function DraftCard(props: { bot: string; ask: AskItem }) {
         { id: "send", label: "Send" },
       ],
     });
-    if (action === "send") Chats.sendDraft(props.bot, ask().key, version).catch(showError("Couldn't send the draft"));
+    if (action === "send") Cards.sendDraft(props.bot, ask().key, version).catch(showError("Couldn't send the draft"));
   };
   // A saved edit closes the editor: the card's count of saves grew since
   // it opened.
@@ -219,7 +219,7 @@ function DraftCard(props: { bot: string; ask: AskItem }) {
               label="Discard"
               fill="plain-destructive"
               enabled={idle()}
-              onPress={() => Chats.discardDraft(props.bot, ask().key)}
+              onPress={() => Cards.discardDraft(props.bot, ask().key)}
             />
             <CardButton label="Send" fill="prominent" enabled={idle()} onPress={send} />
           </View>
@@ -279,7 +279,7 @@ function SecretCard(props: { bot: string; ask: AskItem }) {
     // The values leave the fields with the request: a lost response never
     // leaves them on screen.
     values.set({});
-    Chats.answerSecret(props.bot, ask().key, entered);
+    Cards.answerSecret(props.bot, ask().key, entered);
   };
   return (
     <Frame>
@@ -329,7 +329,7 @@ function NoticeCard(props: { bot: string; ask: AskItem }) {
   const idle = () => !ask().busy;
   const reply = () => {
     const sent = words();
-    return Chats.replyNotice(props.bot, ask().key, sent)
+    return Cards.replyNotice(props.bot, ask().key, sent)
       // Only once the server took it, and only the words it carried: a
       // refused reply keeps its words, and words typed meanwhile stay.
       .then((taken) => taken && words() === sent && words.set(""))
@@ -350,7 +350,7 @@ function NoticeCard(props: { bot: string; ask: AskItem }) {
               label="Mark handled"
               fill="plain"
               enabled={idle()}
-              onPress={() => Chats.dismissNotice(props.bot, ask().key)}
+              onPress={() => Cards.dismissNotice(props.bot, ask().key)}
             />
             <CardButton label="Reply" fill="prominent" enabled={idle()} onPress={() => replying.set(true)} />
           </View>

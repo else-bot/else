@@ -1,10 +1,10 @@
 // A bot's request to install a skill: what it is and where it comes from,
 // its files to review, who may use it, the keys it needs, then Install or
-// Decline. The request and its wording are Rust's (`Asks`).
+// Decline. The request and its wording are Rust's (`Cards`).
 import { Image, signal, Text, token, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { Haptics } from "nsh/mobile";
-import { type AskItem, Asks } from "else-native";
+import { type AskItem, Cards } from "else-native";
 import checkmark from "../../../assets/checkmark.svg";
 import { nav } from "../../nav";
 import { CardButton, Eyebrow, Failure, Frame, Title } from "./AskCard";
@@ -19,15 +19,15 @@ export function SkillCard(props: { bot: string; ask: AskItem }) {
   const install = async () => {
     const keys = skill().keys.map((name) => ({ name, value: typed()[name] ?? "" }));
     // Keys filled in only partly stay, and the card says why.
-    if (await Asks.installSkill(props.bot, ask().key, keys)) typed.set({});
+    if (await Cards.installSkill(props.bot, ask().key, keys)) typed.set({});
   };
   const decline = () => {
     typed.set({});
-    Asks.declineSkill(props.bot, ask().key);
+    Cards.declineSkill(props.bot, ask().key);
   };
   const pick = (scope: "all" | "bot") => {
     Haptics.selection();
-    if (idle()) Asks.setSkillScope(props.bot, ask().key, scope);
+    if (idle()) Cards.setSkillScope(props.bot, ask().key, scope);
   };
   return (
     <Frame>

@@ -2,10 +2,10 @@
 // and Discord take a bot token; WhatsApp links the owner's account as a
 // device through a code scanned in WhatsApp. A connection the server
 // already has can be used instead. The requests and the pairing are Rust's
-// (`Asks`).
+// (`Cards`).
 import { openUrl, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
-import { type AskItem, Asks, type PairingItem, QrCode } from "else-native";
+import { type AskItem, Cards, type PairingItem, QrCode } from "else-native";
 import { CardButton, Eyebrow, Failure, Frame, Title } from "./AskCard";
 
 export function SocialCard(props: { bot: string; ask: AskItem }) {
@@ -17,9 +17,9 @@ export function SocialCard(props: { bot: string; ask: AskItem }) {
   const connect = () => {
     const typed = token().trim();
     token.set("");
-    Asks.connectSocial(props.bot, ask().key, typed);
+    Cards.connectSocial(props.bot, ask().key, typed);
   };
-  const decline = () => Asks.declineSocial(props.bot, ask().key);
+  const decline = () => Cards.declineSocial(props.bot, ask().key);
   return (
     <Frame>
       <Eyebrow label={ask().eyebrow} />
@@ -77,7 +77,7 @@ export function SocialCard(props: { bot: string; ask: AskItem }) {
                 label={connection.label}
                 fill="plain"
                 enabled={idle()}
-                onPress={() => Asks.useConnection(props.bot, ask().key, connection.id)}
+                onPress={() => Cards.useConnection(props.bot, ask().key, connection.id)}
               />
             </View>
           ))}
@@ -96,7 +96,7 @@ export function SocialCard(props: { bot: string; ask: AskItem }) {
 function Pairing(props: { bot: string; ask: AskItem; pairing: PairingItem }) {
   const pairing = () => props.pairing;
   const idle = () => !props.ask.busy;
-  const again = () => Asks.newPairing(props.bot, props.ask.key);
+  const again = () => Cards.newPairing(props.bot, props.ask.key);
   return (
     <View class="gap-2">
       <View>
@@ -122,7 +122,7 @@ function Pairing(props: { bot: string; ask: AskItem; pairing: PairingItem }) {
                       label="Finish"
                       fill="prominent"
                       enabled={idle()}
-                      onPress={() => Asks.useConnection(props.bot, props.ask.key, pairing().connection ?? "")}
+                      onPress={() => Cards.useConnection(props.bot, props.ask.key, pairing().connection ?? "")}
                     />
                   </View>
                 </View>
@@ -160,7 +160,7 @@ function Pairing(props: { bot: string; ask: AskItem; pairing: PairingItem }) {
           label="Decline"
           fill="plain-destructive"
           enabled={idle()}
-          onPress={() => Asks.declineSocial(props.bot, props.ask.key)}
+          onPress={() => Cards.declineSocial(props.bot, props.ask.key)}
         />
       </View>
     </View>

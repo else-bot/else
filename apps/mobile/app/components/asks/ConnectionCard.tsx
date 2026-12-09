@@ -1,9 +1,9 @@
 // A bot asking to connect an account: an MCP server's sign-in or an inbox.
-// The sign-in runs in Rust (`Asks`): the provider's page opens in an iOS
+// The sign-in runs in Rust (`Cards`): the provider's page opens in an iOS
 // sign-in sheet, and the card follows where it is.
 import { signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
-import { type AskItem, Asks } from "else-native";
+import { type AskItem, Cards } from "else-native";
 import { CardButton, Eyebrow, Frame, Title } from "./AskCard";
 
 export function ConnectionCard(props: { bot: string; ask: AskItem }) {
@@ -14,7 +14,7 @@ export function ConnectionCard(props: { bot: string; ask: AskItem }) {
   const press = () => {
     const typed = card()?.password ? password() : "";
     password.set("");
-    Asks.connectionPress(props.bot, ask().key, typed);
+    Cards.connectionPress(props.bot, ask().key, typed);
   };
   return (
     <Frame>
@@ -49,7 +49,7 @@ export function ConnectionCard(props: { bot: string; ask: AskItem }) {
                 <CardButton
                   label="Decline"
                   fill="plain-destructive"
-                  onPress={() => Asks.declineConnection(props.bot, ask().key)}
+                  onPress={() => Cards.declineConnection(props.bot, ask().key)}
                 />
               </If>
               <CardButton label={label()} fill="prominent" onPress={press} />

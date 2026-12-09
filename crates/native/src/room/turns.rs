@@ -10,7 +10,7 @@ use else_wire::items::{Reaction, ReactionKind};
 use nsh_core::prelude::*;
 use uuid::Uuid;
 
-use super::room;
+use super::Room;
 use crate::api::Message;
 use crate::conversation::{self, Row};
 use crate::session;
@@ -32,119 +32,118 @@ pub(super) fn forget_reactions() {
 /// A retry of one attempt of a turn.
 pub(super) type RetryRequest = Signal<Request<i64>>;
 
-/// Stops the turn at work.
-pub async fn stop(bot: Uuid) -> Result<(), String> {
-    let room = room(bot)?;
-    let Some(request) = room
-        .chat
-        .with_untracked(|c| c.conversation().and_then(conversation::active_request))
-    else {
-        return Ok(());
-    };
-    let server = session::current()?;
-    server
-        .client
-        .clone()
-        .cancel(bot, request)
-        .await
-        .map(drop)
-        .map_err(|err| session::redact_keys(err.to_string()))
-}
-
-/// Reacts to a bot's message: a message carrying the reaction, which the
-/// chat shows as the mark on that message.
-pub async fn react(bot: Uuid, item: Uuid, up: bool) -> Result<(), String> {
-    let room = room(bot)?;
-    let text = room
-        .find_row(|row| match row {
-            Row::Bot { id, text, .. } if id == item => Some(text),
-            _ => None,
-        })
-        .ok_or("This message is no longer in the chat.")?;
-    let kind = if up {
-        ReactionKind::ThumbsUp
-    } else {
-        ReactionKind::ThumbsDown
-    };
-    let key = (bot, item, up);
-    let request_id = REACTIONS.with(|r| *r.borrow_mut().entry(key).or_insert_with(Uuid::new_v4));
-    let message = Message {
-        text: else_client::reply::reaction(kind, "your earlier message", &text),
-        files: Vec::new(),
-        draft: None,
-        answers_notice: None,
-        reaction: Some(Reaction {
-            item_id: item,
-            kind,
-        }),
-    };
-    let server = session::current()?;
-    match server
-        .client
-        .clone()
-        .send(bot, message.request(request_id))
-        .await
-    {
-        Ok(sent) => {
-            // Only the ID this send used: a newer one recorded meanwhile
-            // (after another tap's success cleared this) stays.
-            REACTIONS.with(|r| {
-                let mut r = r.borrow_mut();
-                if r.get(&key) == Some(&request_id) {
-                    r.remove(&key);
-                }
-            });
-            session::try_update(room.chat, |c| {
-                if let Some(conversation) = c.conversation_mut() {
-                    conversation.insert_item(sent.item);
-                    conversation.insert_turn(sent.turn);
-                }
-            });
-            Ok(())
-        }
-        Err(err) => Err(format!(
-            "{} It may have been sent. Choosing it again can't send it twice.",
-            session::redact_keys(err.to_string())
-        )),
+impl Room {
+    /// Stops the turn at work.
+    pub async fn stop(&self) -> Result<(), String> {
+        let Some(request) = self
+            .chat
+            .with_untracked(|c| c.conversation().and_then(conversation::active_request))
+        else {
+            return Ok(());
+        };
+        let server = session::current()?;
+        server
+            .client
+            .clone()
+            .cancel(self.bot, request)
+            .await
+            .map(drop)
+            .map_err(|err| session::redact_keys(err.to_string()))
     }
-}
 
-/// Runs a failed turn again: `attempt` is the attempt that failed, so a
-/// repeat queues one new attempt. Each attempt has its own request: a turn
-/// that fails again can be retried again.
-pub fn retry(bot: Uuid, turn: Uuid, attempt: i64) -> Result<(), String> {
-    let room = room(bot)?;
-    let client = session::current()?.client.clone();
-    let request = room.retry_request(turn, attempt);
-    room.owner.run(|| {
-        session::submit(
-            request,
-            attempt,
-            move |attempt| client.retry_turn(bot, turn, attempt),
-            |_| {},
-        );
-    });
-    Ok(())
-}
+    /// Reacts to a bot's message: a message carrying the reaction, which the
+    /// chat shows as the mark on that message.
+    pub async fn react(&self, item: Uuid, up: bool) -> Result<(), String> {
+        let bot = self.bot;
+        let text = self
+            .find_row(|row| match row {
+                Row::Bot { id, text, .. } if id == item => Some(text),
+                _ => None,
+            })
+            .ok_or("This message is no longer in the chat.")?;
+        let kind = if up {
+            ReactionKind::ThumbsUp
+        } else {
+            ReactionKind::ThumbsDown
+        };
+        let key = (bot, item, up);
+        let request_id =
+            REACTIONS.with(|r| *r.borrow_mut().entry(key).or_insert_with(Uuid::new_v4));
+        let message = Message {
+            text: else_client::reply::reaction(kind, "your earlier message", &text),
+            files: Vec::new(),
+            draft: None,
+            answers_notice: None,
+            reaction: Some(Reaction {
+                item_id: item,
+                kind,
+            }),
+        };
+        let server = session::current()?;
+        match server
+            .client
+            .clone()
+            .send(bot, message.request(request_id))
+            .await
+        {
+            Ok(sent) => {
+                // Only the ID this send used: a newer one recorded meanwhile
+                // (after another tap's success cleared this) stays.
+                REACTIONS.with(|r| {
+                    let mut r = r.borrow_mut();
+                    if r.get(&key) == Some(&request_id) {
+                        r.remove(&key);
+                    }
+                });
+                session::try_update(self.chat, |c| {
+                    if let Some(conversation) = c.conversation_mut() {
+                        conversation.insert_item(sent.item);
+                        conversation.insert_turn(sent.turn);
+                    }
+                });
+                Ok(())
+            }
+            Err(err) => Err(format!(
+                "{} It may have been sent. Choosing it again can't send it twice.",
+                session::redact_keys(err.to_string())
+            )),
+        }
+    }
 
-/// Loads the page before the oldest loaded message.
-pub fn load_older(bot: Uuid) -> Result<(), String> {
-    let room = room(bot)?;
-    room.owner.run(|| session::load_older(bot, room.chat));
-    Ok(())
-}
+    /// Runs a failed turn again: `attempt` is the attempt that failed, so a
+    /// repeat queues one new attempt. Each attempt has its own request: a turn
+    /// that fails again can be retried again.
+    pub fn retry(&self, turn: Uuid, attempt: i64) -> Result<(), String> {
+        let bot = self.bot;
+        let client = session::current()?.client.clone();
+        let request = self.retry_request(turn, attempt);
+        self.owner.run(|| {
+            session::submit(
+                request,
+                attempt,
+                move |attempt| client.retry_turn(bot, turn, attempt),
+                |_| {},
+            );
+        });
+        Ok(())
+    }
 
-/// Where a file of `bot`'s chat is kept on the device, fetching it first:
-/// for a thumbnail or the share sheet.
-pub async fn local_file(bot: Uuid, file: Uuid) -> Result<String, String> {
-    let room = room(bot)?;
-    let attachment = room
-        .find_row(|row| match row {
-            Row::Owner { files, .. } => files.into_iter().find(|f| f.id == file),
-            _ => None,
-        })
-        .ok_or("This file is no longer in the chat.")?;
-    crate::files::fetch(bot, &attachment)
-        .await
-        .map(|path| path.to_string_lossy().into_owned())
+    /// Loads the page before the oldest loaded message.
+    pub fn load_older(&self) {
+        self.owner.run(|| session::load_older(self.bot, self.chat));
+    }
+
+    /// Where a file of the chat is kept on the device, fetching it first:
+    /// for a thumbnail or the share sheet.
+    pub async fn local_file(&self, file: Uuid) -> Result<String, String> {
+        let attachment = self
+            .find_row(|row| match row {
+                Row::Owner { files, .. } => files.into_iter().find(|f| f.id == file),
+                _ => None,
+            })
+            .ok_or("This file is no longer in the chat.")?;
+        crate::files::fetch(self.bot, &attachment)
+            .await
+            .map(|path| path.to_string_lossy().into_owned())
+    }
 }

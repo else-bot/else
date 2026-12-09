@@ -1,13 +1,14 @@
 //! What TSX reads of an open chat: its transcript, cards and composer, as
 //! one `ChatState` computed from the room.
 
+use std::rc::Rc;
+
 use else_client::request::Request;
 use else_wire::items::ReactionKind;
 use nsh_core::prelude::*;
-use uuid::Uuid;
 
 use super::composer::Upload;
-use super::{AskItem, Room, room};
+use super::{AskItem, Room};
 use crate::conversation::{self, Outcome, Row};
 use crate::files;
 use crate::session::{self, Chat};
@@ -324,54 +325,55 @@ fn registry() -> else_client::mention::Registry {
     session::bots().with(|b| else_client::mention::Registry::new(&b.list))
 }
 
-/// The chat's state, live; its memo ends with the room.
-pub fn state(bot: Uuid) -> Result<Memo<ChatState>, String> {
-    let room = room(bot)?;
-    let owner = room.owner;
-    Ok(owner.run(move || {
-        computed(move || {
-            let registry = registry();
-            room.chat.with(|chat| {
-                let (status, problem) = match chat {
-                    Chat::Loading => ("loading", None),
-                    Chat::Failed(message) => ("failed", Some(message.clone())),
-                    Chat::Ready(_) | Chat::Recovering(_) => ("ready", None),
-                };
-                let mut lines = Vec::new();
-                let mut busy = false;
-                if let Some(conversation) = chat.conversation() {
-                    lines.extend(
-                        conversation::rows(conversation)
-                            .iter()
-                            .map(|row| line(row, &registry, &room)),
-                    );
-                    let asks = conversation::asks(conversation);
-                    let waiting = !asks.is_empty();
-                    lines.extend(asks.iter().map(|ask| ChatLine {
-                        key: ask.key().to_string(),
-                        kind: "ask".into(),
-                        ask: Some(room.card_item(ask)),
-                        ..ChatLine::default()
-                    }));
-                    if conversation::thinking(conversation) && !waiting {
-                        lines.push(ChatLine {
-                            key: "typing".into(),
-                            kind: "typing".into(),
+impl Room {
+    /// The chat's state, live; its memo ends with the room.
+    pub fn state(self: &Rc<Self>) -> Memo<ChatState> {
+        let room = Rc::clone(self);
+        self.owner.run(move || {
+            computed(move || {
+                let registry = registry();
+                room.chat.with(|chat| {
+                    let (status, problem) = match chat {
+                        Chat::Loading => ("loading", None),
+                        Chat::Failed(message) => ("failed", Some(message.clone())),
+                        Chat::Ready(_) | Chat::Recovering(_) => ("ready", None),
+                    };
+                    let mut lines = Vec::new();
+                    let mut busy = false;
+                    if let Some(conversation) = chat.conversation() {
+                        lines.extend(
+                            conversation::rows(conversation)
+                                .iter()
+                                .map(|row| line(row, &registry, &room)),
+                        );
+                        let asks = conversation::asks(conversation);
+                        let waiting = !asks.is_empty();
+                        lines.extend(asks.iter().map(|ask| ChatLine {
+                            key: ask.key().to_string(),
+                            kind: "ask".into(),
+                            ask: Some(room.card_item(ask)),
                             ..ChatLine::default()
-                        });
+                        }));
+                        if conversation::thinking(conversation) && !waiting {
+                            lines.push(ChatLine {
+                                key: "typing".into(),
+                                kind: "typing".into(),
+                                ..ChatLine::default()
+                            });
+                        }
+                        busy = conversation::active_request(conversation).is_some();
                     }
-                    busy = conversation::active_request(conversation).is_some();
-                }
-                ChatState {
-                    status: status.to_owned(),
-                    problem,
-                    lines,
-                    busy,
-                    composer: composer_item(&room),
-                }
+                    ChatState {
+                        status: status.to_owned(),
+                        problem,
+                        lines,
+                        busy,
+                        composer: composer_item(&room),
+                    }
+                })
             })
         })
-    }))
+    }
 }
 
 fn composer_item(room: &Room) -> ComposerItem {
