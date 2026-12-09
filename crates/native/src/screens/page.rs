@@ -4,7 +4,6 @@
 //! opened while a page of the bot shows and counted like a chat's room;
 //! TSX reads display-ready state and calls the actions.
 
-use std::any::Any;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -218,7 +217,9 @@ pub struct RoutineState {
 /// Requests by what they act on.
 type Requests<K, Op> = RefCell<HashMap<K, Signal<Request<Op>>>>;
 
-/// A bot's details while a page of it shows.
+/// A bot's details while a page of it shows. Each state handed to TSX is
+/// a memo made per call under the page's owner, as forms and searches
+/// make theirs, and goes with the page.
 struct Page {
     /// The room's owner, live until every room closes (a server switch).
     room: Owner,
@@ -232,9 +233,6 @@ struct Page {
     delete: Signal<Request<()>>,
     restores: Requests<i64, (i64, i64)>,
     changes: Requests<Uuid, Change>,
-    /// The memos handed to TSX, by what they show, so a page shown again
-    /// reads the same one.
-    memos: RefCell<HashMap<String, Box<dyn Any>>>,
 }
 
 thread_local! {
@@ -253,25 +251,6 @@ impl Page {
 }
 
 impl Scope<Page> {
-    /// The memo for `key`, made once under the page.
-    fn memo<T: Clone + PartialEq + 'static>(
-        &self,
-        key: String,
-        make: impl FnOnce() -> Memo<T>,
-    ) -> Memo<T> {
-        if let Some(memo) = self
-            .memos
-            .borrow()
-            .get(&key)
-            .and_then(|m| m.downcast_ref::<Memo<T>>())
-        {
-            return *memo;
-        }
-        let memo = self.owner().run(make);
-        self.memos.borrow_mut().insert(key, Box::new(memo));
-        memo
-    }
-
     fn request<K: std::hash::Hash + Eq, Op: Clone + PartialEq + 'static>(
         &self,
         map: &Requests<K, Op>,
@@ -351,7 +330,6 @@ fn make_page(bot: Uuid, room: Owner, chat: Signal<Chat>) -> Page {
         delete: signal(Request::Idle),
         restores: RefCell::default(),
         changes: RefCell::default(),
-        memos: RefCell::default(),
     }
 }
 
@@ -726,9 +704,9 @@ impl Details {
     pub fn state(bot: String, _cx: &mut ModuleCx) -> Result<Memo<DetailsState>, String> {
         let bot = parse_id(&bot, "bot")?;
         let page = page(bot)?;
-        // Weak: the memo is kept in the page it reads.
+        // Weak: the memo lives under the page it reads.
         let held = Rc::downgrade(&page);
-        Ok(page.memo("details".into(), move || {
+        Ok(page.owner().run(move || {
             computed(move || {
                 held.upgrade()
                     .map(|page| details_state(bot, &page))
@@ -779,9 +757,9 @@ impl Details {
         let bot = parse_id(&bot, "bot")?;
         let page = page(bot)?;
         let rules = page.rules;
-        Ok(page.memo("rules".into(), move || {
-            computed(move || rules.with(|file| rules_state(bot, file)))
-        }))
+        Ok(page
+            .owner()
+            .run(move || computed(move || rules.with(|file| rules_state(bot, file)))))
     }
 
     /// Version `version` of the rules, with Undo or Restore.
@@ -795,7 +773,7 @@ impl Details {
         let page = page(bot)?;
         let rules = page.rules;
         let request = page.request(&page.restores, number);
-        Ok(page.memo(format!("version-{number}"), move || {
+        Ok(page.owner().run(move || {
             computed(move || {
                 let mut state = rules.with(|file| version_state(bot, number, file));
                 request.with(|r| {
@@ -859,7 +837,7 @@ impl Details {
         let page = page(bot)?;
         let request = page.request(&page.changes, id);
         let held = Rc::downgrade(&page);
-        Ok(page.memo(format!("routine-{id}"), move || {
+        Ok(page.owner().run(move || {
             computed(move || {
                 let Some(held) = held.upgrade() else {
                     return RoutineState::default();
