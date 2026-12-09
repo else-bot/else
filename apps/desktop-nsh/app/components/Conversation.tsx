@@ -28,6 +28,7 @@ const EMPTY: ChatState = {
     attachNotice: null,
     files: [],
     uploaded: true,
+    removed: null,
     quoteTitle: null,
     quotePreview: null,
   },
