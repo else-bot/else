@@ -56,6 +56,13 @@ impl Chats {
         super::open_read_when_seen(parse_id(&bot, "bot")?)
     }
 
+    /// Keeps `bot`'s chat open after its page goes, as the most recently
+    /// used of the few kept warm, so showing it again draws it at once;
+    /// also for the bot the pointer rests on.
+    pub fn keep_warm(bot: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        super::warm::keep_warm(parse_id(&bot, "bot")?)
+    }
+
     /// Whether the transcript's `"end"` line, after the latest reply, is
     /// in view.
     pub fn seeing(bot: String, shown: bool, _cx: &mut ModuleCx) -> Result<(), String> {
