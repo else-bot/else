@@ -52,10 +52,12 @@ anchor='    run_id = time.strftime('
 if source.count(anchor)!=1: raise SystemExit('dev.py run layout changed; update the harness mirror adapter')
 runner.write_text(source.replace(anchor,'    mounts.add(str(SCRIPT.parent))\n'+anchor,1))
 api=Path(os.environ.get('API_BINARY',str(root/'.else-dev/.build/debug/else-api'))).resolve()
-desktop=Path(os.environ.get('DESKTOP_BINARY',str(root/'.else-dev/.build/debug/else-desktop'))).resolve()
+# The NSH app's packaged runner reads nsh/ beside it; dev.py mounts its whole directory.
+desktop=Path(os.environ.get('DESKTOP_BINARY',str(S/'package/else.bot/elsebot'))).resolve()
 for binary in [api,desktop]:
     if not binary.is_file():
-        raise SystemExit(f'Missing prebuilt executable: {binary}. Set API_BINARY and DESKTOP_BINARY.')
+        raise SystemExit(f'Missing prebuilt executable: {binary}. Set API_BINARY and DESKTOP_BINARY, '
+                         f'or package the desktop with scripts/package-desktop.sh {S / "package"}.')
 # Monitor the evidence directory, using inotify instead of a polling sleep.
 import ctypes
 libc=ctypes.CDLL(None,use_errno=True)

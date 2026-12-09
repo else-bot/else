@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run from the repo root. Optional API_BINARY and DESKTOP_BINARY use prebuilt executables.
+# Run from the repo root. Optional API_BINARY and DESKTOP_BINARY (the packaged NSH runner) use prebuilt executables.
 # Creates a fresh box only when this harness does not already own a live run.
 set -euo pipefail
 H=$(dirname "$(readlink -f "$0")")
