@@ -12,16 +12,23 @@ import { colorScheme, signal, token, View, WebView } from "nsh";
 import { type Page, type PageTheme, Pages } from "else-native";
 
 /** The script the web view runs in every page (the app's, not the page's,
- * so the page's policy does not stop it): a press on a link posts
- * `{"link": url}` instead of following it, and the page posts
+ * so the page's policy does not stop it): a press on a link (`<a>`,
+ * an image map's `<area>`, an SVG link) posts `{"link": url}` instead of
+ * following it, for Rust to open only web and mail links, and the page posts
  * `{"height": px}` whenever its content's height changes. */
 const SCRIPT = `(function () {
   var post = function (message) { window.nsh.postMessage(JSON.stringify(message)); };
+  var XLINK = "http://www.w3.org/1999/xlink";
   document.addEventListener("click", function (event) {
-    var link = event.target && event.target.closest ? event.target.closest("a[href]") : null;
+    var target = event.target && event.target.closest ? event.target : null;
+    var link = target ? target.closest("a[href], area[href], a[*|href]") : null;
     if (!link) return;
     event.preventDefault();
-    post({ link: link.href });
+    // An SVG link's href is not a string, and may be xlink:href.
+    var raw = link.getAttribute("href") || link.getAttributeNS(XLINK, "href") || "";
+    var url;
+    try { url = new URL(raw, document.baseURI).href; } catch (e) { return; }
+    post({ link: url });
   }, true);
   var last = 0;
   var size = function () {
