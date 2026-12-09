@@ -1,0 +1,14 @@
+[package]
+name = "else-native-desktop"
+version = "0.0.30"
+edition = "2024"
+publish = false
+description = "else.bot's desktop-only OS glue for the NSH desktop app: what macOS and Linux offer that the phone has no use for."
+keywords = ["nshm"]
+
+# Built by NSH for the desktop app, as crates/native is, so it stays out of
+# the root workspace.
+[workspace]
+
+[dependencies]
+nsh-core = "0.8.1"
