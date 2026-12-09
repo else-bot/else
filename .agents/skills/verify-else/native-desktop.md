@@ -1,7 +1,12 @@
 # Verify the native desktop
 
-Build both native binaries with `cargo build --workspace --locked --bins`.
-Use the actual executable paths when selecting a different Cargo cache.
+Build the API with `cargo build --workspace --locked --bins`, and the desktop
+app with `nsh package --target macos` (or `linux`) in `apps/desktop`. Pass
+`--desktop-binary` the packaged runner, which reads `nsh/` beside it:
+`.nsh/out/else.bot.app/Contents/MacOS/elsebot` or `.nsh/out/else.bot/elsebot`.
+The examples below still name the GPUI app's single `else-desktop`
+executable; the Lume workflow copies only that file into the guest and needs
+updating before it can run the NSH app.
 
 ## macOS arm64
 

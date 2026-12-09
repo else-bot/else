@@ -7,20 +7,21 @@ Install current stable Rust with Cargo, rustfmt, and Clippy, plus Python 3.11 or
 On Debian or Ubuntu, install the build and desktop dependencies:
 
 ```sh
-sudo apt-get install build-essential pkg-config git curl ca-certificates jq sqlite3 \
-  libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev \
-  libx11-xcb-dev libx11-dev libfontconfig-dev libfreetype-dev libvulkan1 libzstd-dev
+sudo apt-get install build-essential pkg-config git curl ca-certificates jq sqlite3 libzstd-dev \
+  clang libgtk-4-dev libwebkitgtk-6.0-dev
 ```
 
 On Arch Linux / Omarchy:
 
 ```sh
-sudo pacman -S --needed base-devel pkgconf git curl ca-certificates jq sqlite \
-  libxkbcommon libxkbcommon-x11 wayland libxcb libx11 fontconfig freetype2 \
-  vulkan-icd-loader zstd
+sudo pacman -S --needed base-devel pkgconf git curl ca-certificates jq sqlite zstd \
+  clang gtk4 webkitgtk-6.0
 ```
 
-The Linux desktop needs a working Vulkan driver. On macOS, install Xcode with the Metal compiler for the desktop. The API alone needs only the Command Line Tools.
+The desktop app (`apps/desktop`) is TSX on [NSH](https://nsh.dev) 0.8.1: install that CLI
+([installation](https://nsh.dev/docs/installation)) to run or package it. On Linux it needs GTK 4.14
+or later and WebKitGTK 6.0 (Debian 13, Ubuntu 24.04 or newer); the GTK packages above are only for
+the desktop. On macOS the Command Line Tools are enough for the API and the app.
 
 ```sh
 git clone https://github.com/else-bot/else.git
@@ -63,11 +64,11 @@ scripts/dev.py api
 scripts/dev.py desktop
 ```
 
-The launcher builds each binary and gives this checkout its own database, credentials, bot projects, and API port. State lives in `.else-dev/default`; builds live in `.else-dev/.build`. It supplies configuration itself and ignores the checkout's `.env`.
+The launcher builds the API and gives this checkout its own database, credentials, bot projects, and API port, and runs the desktop app with `nsh run` (set `NSH` to the CLI's path when `nsh` on `PATH` is another version). State lives in `.else-dev/default`; builds live in `.else-dev/.build`. It supplies configuration itself and ignores the checkout's `.env`.
 
 The Synthetic provider is enabled for local checks without a provider login. Set `ELSE_SYNTHETIC_PROVIDER=0` before starting the API to disable it. Real provider CLIs use your host login and run with your user account's permissions.
 
-To run another session, pass the same `--session NAME` to both commands. After restarting the API, relaunch the desktop so it picks up the new port. On macOS the launcher creates a separate app bundle for each session.
+To run another session, pass the same `--session NAME` to both commands. After restarting the API, relaunch the desktop so it picks up the new port. Each session's desktop keeps its own profile under the session's state.
 
 | Command | Action |
 | --- | --- |
@@ -79,7 +80,7 @@ To run another session, pass the same `--session NAME` to both commands. After r
 
 Stop the API with Ctrl+C. `reset` and `drop` refuse a running session. To keep conversations between runs, restart the API without resetting it.
 
-On Linux, agents checking the UI use `scripts/dev.py run`. It creates an isolated omabox with its own API and Synthetic provider, prints the box and window identifiers, and removes the box on Ctrl+C. Read the installed omabox skill before running GUI commands. Host desktop launches belong in your own terminal. For macOS UI checks, use the repository's [Lume workflow](.agents/skills/verify-else/lume.md).
+On Linux, agents checking the UI use `scripts/dev.py run --desktop-binary PATH`, with the `elsebot` runner of an `nsh package --target linux` build of `apps/desktop`. It creates an isolated omabox with its own API and Synthetic provider, prints the box and window identifiers, and removes the box on Ctrl+C. Read the installed omabox skill before running GUI commands. Host desktop launches belong in your own terminal. For macOS UI checks, use the repository's [Lume workflow](.agents/skills/verify-else/lume.md).
 
 ## Repository layout
 
@@ -88,12 +89,15 @@ On Linux, agents checking the UI use `scripts/dev.py run`. It creates an isolate
 | `apps/api/src` | Axum API, scheduler, provider adapters, bot computers, backups, and connectors |
 | `apps/api/migrations` | Versioned SQLite migrations |
 | `apps/api/tests` | API integration tests and gated live-provider/VM tests |
-| `apps/desktop/src` | GPUI app and API client |
+| `apps/desktop` | Desktop app in TSX on NSH ([README](apps/desktop/README.md)) |
+| `apps/mobile` | iOS app in TSX on NSH |
+| `crates/client` | API client, saved servers and profile shared by the apps |
+| `crates/native`, `crates/native-desktop` | The apps' Rust modules: shared client state, and desktop OS glue |
 | `infra/guest` | Bot computer image, desktop helpers, and browser tools |
 | `scripts` | Development launcher, installer checks, and release tools |
 | `.github/workflows` | Guest image builds, native release binaries, and release gates |
 
-Both binaries use the workspace version in `Cargo.toml`. The workspace pins `gpui-base` to the else-bot fork for native link previews. Checkout builds omit debug information by default; use `CARGO_PROFILE_DEV_DEBUG=2` when debugging needs source lines and variables.
+The API and the desktop app use the workspace version in `Cargo.toml`; the release commit also writes it into `apps/desktop/nsh.json`. Checkout builds omit debug information by default; use `CARGO_PROFILE_DEV_DEBUG=2` when debugging needs source lines and variables.
 
 ## Reuse compiled dependencies across worktrees
 
@@ -132,7 +136,7 @@ Fix every finding before opening a PR, including findings in untouched files. Fi
 
 On Linux, read the installed omabox skill before running tests. `scripts/dev.py test`
 requires omabox. It builds the workspace test binaries on the host, then runs them in a new
-network-isolated omabox. Cargo registry sources and GPUI debug assets are
+network-isolated omabox. Cargo registry sources are
 mounted read-only. Tests use writable scratch storage in the box's private
 runtime directory instead of host `/tmp`. The runtime PATH excludes mise shims.
 
@@ -298,7 +302,7 @@ scripts/release.sh patch
 
 Use `minor` or `major` for a larger bump, `--sha SHA` to release an earlier commit on `main`, and `--wait` to follow the run until it finishes. The script only starts the `release` workflow and prints its run; you can also start it from the Actions tab. Nothing needs a pull request, a rebase, an approval, or a merge, so pull requests keep merging while a release runs. Releases run one at a time. If several wait, GitHub starts only the newest and cancels the others.
 
-The workflow takes the next version from the newest release tag. It reuses the guest image already published for the commit's guest inputs, or builds one, tests its keymap and VNC behavior, and publishes it. It then pushes one release commit on top of the chosen commit to `release/vX.Y.Z`. That commit only bumps the workspace version in `Cargo.toml` and `Cargo.lock` and pins the image digest in `infra/guest-image.json`. `cargo-test`, `release-ready`, and the native builds run on it in parallel. Linux AMD64 and ARM64 build in Debian 12 containers to support Debian 12+, Ubuntu 24.04+, and Arch Linux. macOS ARM64 builds on a `macos-15` Apple silicon runner with Xcode and Metal. Windows is unsupported.
+The workflow takes the next version from the newest release tag. It reuses the guest image already published for the commit's guest inputs, or builds one, tests its keymap and VNC behavior, and publishes it. It then pushes one release commit on top of the chosen commit to `release/vX.Y.Z`. That commit only bumps the workspace version in `Cargo.toml`, `Cargo.lock` and `apps/desktop/nsh.json` and pins the image digest in `infra/guest-image.json`. `cargo-test`, `release-ready`, and the native builds run on it in parallel. The API builds for Linux AMD64 and ARM64 in Debian 12 containers to support Debian 12+, Ubuntu 24.04+, and Arch Linux. The desktop app is packaged with the pinned NSH CLI (`nsh package`): on Ubuntu 24.04 runners for Linux, since it needs GTK 4.14 (Debian 13+, Ubuntu 24.04+, Arch Linux), and on a `macos-15` Apple silicon runner for macOS. Windows is unsupported.
 
 Once everything passes, the workflow verifies the guest image again, tags the release commit, tags the commit on `main` it was cut from as `main/vX.Y.Z`, publishes the GitHub release, and deletes the `release/vX.Y.Z` branch. It refuses to tag or resume a commit that is neither on `main` nor a release commit on top of `main` whose Cargo files differ only by the version bump and whose only other change is the guest pin, so a release only ships reviewed code. Release jobs run the release helpers from the workflow's own revision against the selected commit. The version and guest pin in `main`'s files stay at their last merged values; tagged commits carry the released ones. `git pull` fetches the `main/vX.Y.Z` tags, since they point into `main`'s history, and the API and desktop build scripts report the highest one in a checkout's history, so local builds from `main` report the newest release they contain. The scripts rerun when tags change, the branch changes, or a pull, merge, rebase, or reset moves it, but not on plain commits. Without Git or tags, a build reports the workspace version.
 
@@ -306,7 +310,7 @@ Once everything passes, the workflow verifies the guest image again, tags the re
 
 Images published before release orchestration was excluded from the fingerprint need one rebuild to adopt the new fingerprint. Later releases reuse that image until its build inputs change.
 
-All three builds must pass their binary version checks before the release commit is tagged. The GitHub release stays a draft until all six archives and `SHA256SUMS` are uploaded. Assets are named `else-api-vX.Y.Z-<platform>.tar.gz` and `else-desktop-vX.Y.Z-<platform>.tar.gz`, where `<platform>` is `linux-amd64`, `linux-arm64`, or `macos-arm64`. The macOS desktop archive contains `else.bot.app`; other archives contain the named executable. The app is not notarized. Linux desktops still need the runtime libraries and a Vulkan driver listed above.
+Every build must report the release version before the release commit is tagged: the API with `--version`, the app in its `Info.plist` or `nsh/app.json`. The GitHub release stays a draft until all six archives and `SHA256SUMS` are uploaded. Assets are named `else-api-vX.Y.Z-<platform>.tar.gz` and `else-desktop-vX.Y.Z-<platform>.tar.gz`, where `<platform>` is `linux-amd64`, `linux-arm64`, or `macos-arm64`. The API archives contain `else-api`. The macOS desktop archive contains `else.bot.app`, signed ad hoc and not notarized; the Linux ones contain the `else.bot` directory `nsh package` writes. Linux desktops need GTK 4.14 and WebKitGTK 6.0 (`libgtk-4-1 libwebkitgtk-6.0-4`), which the installer adds.
 
 Rerun the failed jobs of a release run to retry it. A run that fails before tagging leaves nothing behind but its `release/vX.Y.Z` branch, and the next run replaces it. If the newest tag's binaries were never fully published, the next run finishes that release instead of cutting a new one; run it again afterwards. The workflow tags only after every build passes, so a new tag normally has its binaries within minutes and installers rarely fall back to a source build. The installer installs the newest `vX.Y.Z` tag. It downloads only the selected components from that version's release, verifies the checksums and executable versions, and keeps the existing backup and rollback flow. When that release has no `SHA256SUMS` or a selected archive yet, it builds the tag from source with a private Rust toolchain. `--from-source` always does that; use it for older releases without binary assets. `ELSE_RELEASES_URL` overrides the repository's GitHub releases URL for local fixtures or another release server.
 
