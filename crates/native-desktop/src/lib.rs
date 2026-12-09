@@ -8,7 +8,9 @@
 //! - [`local`]: the welcome screen's attempt to connect to or start it.
 //! - [`updates`]: the app's, the local server's and a remote server's
 //!   updates, each owned by a bounded actor.
-//! - `tsx`: what TSX sees of them (`Local`, `Updates`).
+//! - [`window_frame`]: the main window's frame on macOS, in the GPUI
+//!   app's `desktop.window.json`.
+//! - `tsx`: what TSX sees of them (`Local`, `Updates`, `WindowFrame`).
 
 use nsh_core::prelude::*;
 
@@ -17,6 +19,7 @@ pub mod local;
 mod runtime;
 mod tsx;
 pub mod updates;
+pub mod window_frame;
 
 /// The desktop app itself.
 #[module]
@@ -36,5 +39,6 @@ fn native(registry: &mut Registry) {
     registry
         .module::<Desktop>()
         .module::<tsx::Local>()
-        .module::<tsx::Updates>();
+        .module::<tsx::Updates>()
+        .module::<tsx::WindowFrame>();
 }
