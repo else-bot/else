@@ -18,6 +18,7 @@
 
 pub mod capture;
 pub mod chunks;
+pub mod export;
 mod manifest;
 pub mod mcp;
 pub mod projects;

@@ -111,22 +111,24 @@ impl Source for ProcessEnv {
 impl Config {
     pub fn load(source: &dyn Source) -> Result<Self, ConfigError> {
         let bind = parse_bind(source.get("ELSE_API_BIND").as_deref())?;
+        let home = source.get("HOME").filter(|v| !v.is_empty());
+        let resolve = |name: &'static str, value| absolute_path(name, value, home.as_deref());
         let data_dir = match source.get("ELSE_DATA_DIR") {
-            Some(dir) => absolute_path("ELSE_DATA_DIR", dir)?,
+            Some(dir) => resolve("ELSE_DATA_DIR", dir)?,
             None => default_data_dir(source)?,
         };
         let bots_dir = match source.get("ELSE_BOTS_DIR") {
-            Some(dir) => absolute_path("ELSE_BOTS_DIR", dir)?,
+            Some(dir) => resolve("ELSE_BOTS_DIR", dir)?,
             None => data_dir.join("projects"),
         };
         let owner_token_file = match source.get("OWNER_TOKEN_FILE") {
-            Some(path) => absolute_path("OWNER_TOKEN_FILE", path)?,
+            Some(path) => resolve("OWNER_TOKEN_FILE", path)?,
             None => data_dir.join("owner-token"),
         };
         let secret_key = match source.get("SECRET_KEY") {
             Some(value) => SecretKeySource::Env(value),
             None => SecretKeySource::File(match source.get("SECRET_KEY_FILE") {
-                Some(path) => absolute_path("SECRET_KEY_FILE", path)?,
+                Some(path) => resolve("SECRET_KEY_FILE", path)?,
                 None => data_dir.join("secret-key"),
             }),
         };
@@ -147,33 +149,33 @@ impl Config {
         let synthetic_provider = parse_bool(source, "ELSE_SYNTHETIC_PROVIDER")?;
         let max_active_turns = parse_number(source, "ELSE_MAX_ACTIVE_TURNS", 3, 1, 32)? as usize;
         let codex_bin = match source.get("ELSE_CODEX_BIN") {
-            Some(path) => Some(absolute_path("ELSE_CODEX_BIN", path)?),
+            Some(path) => Some(resolve("ELSE_CODEX_BIN", path)?),
             None => None,
         };
         let claude_bin = match source.get("ELSE_CLAUDE_BIN") {
-            Some(path) => Some(absolute_path("ELSE_CLAUDE_BIN", path)?),
+            Some(path) => Some(resolve("ELSE_CLAUDE_BIN", path)?),
             None => None,
         };
         let grok_bin = match source.get("ELSE_GROK_BIN") {
-            Some(path) => Some(absolute_path("ELSE_GROK_BIN", path)?),
+            Some(path) => Some(resolve("ELSE_GROK_BIN", path)?),
             None => None,
         };
         let cursor_bin = match source.get("ELSE_CURSOR_BIN") {
-            Some(path) => Some(absolute_path("ELSE_CURSOR_BIN", path)?),
+            Some(path) => Some(resolve("ELSE_CURSOR_BIN", path)?),
             None => None,
         };
         let antigravity_bin = match source.get("ELSE_ANTIGRAVITY_BIN") {
-            Some(path) => Some(absolute_path("ELSE_ANTIGRAVITY_BIN", path)?),
+            Some(path) => Some(resolve("ELSE_ANTIGRAVITY_BIN", path)?),
             None => None,
         };
         let msb_bin = match source.get("ELSE_MSB_BIN") {
-            Some(path) => Some(absolute_path("ELSE_MSB_BIN", path)?),
+            Some(path) => Some(resolve("ELSE_MSB_BIN", path)?),
             None => None,
         };
         let github_oauth = github_oauth(source, GITHUB_OAUTH)?;
         let backup = crate::backup::capture::BackupConfig {
             dir: match source.get("ELSE_BACKUP_DIR") {
-                Some(path) => absolute_path("ELSE_BACKUP_DIR", path)?,
+                Some(path) => resolve("ELSE_BACKUP_DIR", path)?,
                 None => data_dir.join("backups"),
             },
             keep: parse_number(source, "ELSE_BACKUP_KEEP", 7, 1, 1000)? as usize,
@@ -364,13 +366,26 @@ fn database_url(
     Ok(DatabaseUrl(url))
 }
 
-fn absolute_path(name: &'static str, value: String) -> Result<PathBuf, ConfigError> {
+/// A path setting, with a leading `~/` read as the home directory (a `.env`
+/// file gets no shell expansion) and a relative one resolved against the
+/// working directory, which is the configuration directory under `elsebot`.
+fn absolute_path(
+    name: &'static str,
+    value: String,
+    home: Option<&str>,
+) -> Result<PathBuf, ConfigError> {
+    let value = match (value.strip_prefix("~/"), home) {
+        (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
+        (Some(_), None) => return Err(invalid(name, "starts with ~/ but HOME is not set")),
+        (None, _) if value == "~" => return Err(invalid(name, "names the home directory")),
+        (None, _) => PathBuf::from(value),
+    };
     std::path::absolute(&value).map_err(|err| invalid(name, err.to_string()))
 }
 
 fn default_data_dir(source: &dyn Source) -> Result<PathBuf, ConfigError> {
     match source.get("HOME").filter(|v| !v.is_empty()) {
-        Some(home) => Ok(absolute_path("HOME", home)?.join(".else")),
+        Some(home) => Ok(absolute_path("HOME", home, None)?.join(".else")),
         None => Err(invalid("ELSE_DATA_DIR", "not set, and HOME is unavailable")),
     }
 }
@@ -609,6 +624,27 @@ pub mod tests {
         let config =
             Config::load(&MapSource::new(&[("HOME", "/h"), ("XDG_DATA_HOME", "")])).unwrap();
         assert_eq!(config.data_dir, PathBuf::from("/h/.else"));
+    }
+
+    #[test]
+    fn path_settings_expand_a_leading_tilde() {
+        let config = Config::load(&MapSource::new(&[
+            ("HOME", "/home/owner"),
+            ("SECRET_KEY_FILE", "~/old-host/secret-key"),
+            ("ELSE_DATA_DIR", "~/.else/data"),
+        ]))
+        .unwrap();
+        let SecretKeySource::File(key) = &config.secret_key else {
+            unreachable!()
+        };
+        assert_eq!(key, &PathBuf::from("/home/owner/old-host/secret-key"));
+        assert_eq!(config.data_dir, PathBuf::from("/home/owner/.else/data"));
+        let err = Config::load(&MapSource::new(&[
+            ("ELSE_DATA_DIR", "/srv/else"),
+            ("SECRET_KEY_FILE", "~/secret-key"),
+        ]))
+        .unwrap_err();
+        assert!(err.to_string().contains("HOME is not set"), "{err}");
     }
 
     #[test]

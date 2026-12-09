@@ -12,6 +12,8 @@
 | `elsebot logs` | Follow server logs |
 | `elsebot paths` | Show installation paths |
 | `elsebot db` | Open the database for read-only SQL |
+| `elsebot migrate --to HOST` | Move this server to another machine |
+| `elsebot restore SET_DIR` | Restore a backup set and switch the server to it |
 | `elsebot reset` | Erase local data and return to first-run setup |
 | `elsebot remove` | Uninstall everything on this machine |
 
@@ -46,7 +48,31 @@ elsebot api backup
 elsebot start
 ```
 
-Restoring needs `~/.else/data/secret-key`. Keep a copy of it somewhere safe, apart from the backups, and copy finished backups off the machine. Run `elsebot api --help` for the restore commands.
+Restoring needs `~/.else/data/secret-key`. Keep a copy of it somewhere safe, apart from the backups, and copy finished backups off the machine.
+
+To restore a set and switch to it:
+
+```sh
+elsebot restore ~/.else/data/backups/SET_ID --secret-key /path/to/old/secret-key
+```
+
+The set is restored into `~/.else/data-SET_ID`, `config/.env` is pointed at it, and the server restarts. Without `--secret-key`, the restore uses the `secret-key` two levels above the set, then this server's own key. The previous data directory and `config/.env.before-SET_ID` are kept. If the server does not start on the restored data, `config/.env` is put back and the server starts on its previous data.
+
+## Move to another machine
+
+Install else.bot on the new machine first, then run this on the old one:
+
+```sh
+elsebot migrate --to user@new-host
+```
+
+The old server stops and takes a backup. The set, only the chunks it uses, and the secret key go to the new machine over ssh, which restores them as `elsebot restore` does and starts its server. The old server stays stopped so the bots do not run twice: autostart is turned off and `elsebot start` refuses to run it until you delete `~/.else/config/moved`. This holds even when the connection drops after the new machine has switched, so check the new machine with `elsebot status` before you start the old one again. Remove the old server with `elsebot remove` once the new one works. The new machine needs else.bot in `~/.else`.
+
+When the new machine has another CPU architecture, the restore prints a warning for each bot computer built for the old one. On the new machine, run `elsebot stop`, then `elsebot api upgrade-computer --from-disk <bot-id>` for each bot it names, then `elsebot start`.
+
+Provider logins stay on the old machine. Sign in to each provider on the new one.
+
+Path settings in `config/.env`, such as `SECRET_KEY_FILE`, may start with `~/`.
 
 Bot computers only run on the CPU architecture they were built for. If you restore onto a different one, such as from an arm64 Mac onto an x86_64 server, restore prints a warning for each bot. Point the API at the restored database and directory, keep it stopped, and run `elsebot api upgrade-computer --from-disk <bot-id>` for each bot it names. This rebuilds the computer on the same image for this machine and keeps the bot's files. The old disk is only read, so you can run it again if it fails. Packages the bot installed with APT are installed again. Programs it built or downloaded for the old architecture won't run until it reinstalls them.
 

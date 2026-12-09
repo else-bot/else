@@ -46,6 +46,9 @@ enum Command {
         new_database_file: String,
         new_data_dir: Option<String>,
     },
+    /// Write a local set, only the chunks it uses, and its secret key to
+    /// stdout as a tar stream for `elsebot migrate`
+    ExportSet { set_dir: String },
     /// Download a completed set from the configured bucket, then restore it
     RestoreRemote {
         set_id: String,
@@ -169,6 +172,7 @@ fn main() -> ExitCode {
             new_database_file,
             new_data_dir,
         } => run_restore(&set_dir, &new_database_file, new_data_dir.as_deref()),
+        Command::ExportSet { set_dir } => run_export_set(&set_dir),
         Command::RestoreRemote {
             set_id,
             new_database_file,
@@ -421,6 +425,29 @@ fn run_restore_remote(
     let result = run_restore(&set_dir.display().to_string(), target, new_data_dir);
     let _ = std::fs::remove_dir_all(&set_dir);
     result
+}
+
+/// Stream a set for another machine; the API may keep running, since a
+/// completed set never changes.
+fn run_export_set(set_dir: &str) -> anyhow::Result<()> {
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::FileTypeExt;
+    let stdout = std::fs::File::from(std::io::stdout().as_fd().try_clone_to_owned()?);
+    let kind = stdout.metadata()?.file_type();
+    anyhow::ensure!(
+        kind.is_fifo() || kind.is_socket(),
+        "export-set writes the secret key with the set; pipe it to another program, such as ssh, \
+         since a terminal or a file could expose the key"
+    );
+    let config = load_config()?;
+    let (_, key) = backup_parts(&config)?;
+    let chunks = else_api::backup::export::export(
+        std::path::Path::new(set_dir),
+        &key,
+        std::io::BufWriter::new(std::io::stdout().lock()),
+    )?;
+    eprintln!("exported {set_dir} with {chunks} chunks");
+    Ok(())
 }
 
 /// Restore a verified set into a new database (and, for bot computers, a
