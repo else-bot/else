@@ -2,8 +2,16 @@
 //! (`apps/desktop-nsh`): what macOS and Linux offer that the phone has no
 //! use for. Client logic both apps share lives in `else-native`. TSX
 //! imports this crate as `else-native-desktop`.
+//!
+//! - [`launch`]: the installation on this machine, its local server, and
+//!   starting that server through its own `bin/elsebot start`.
+//! - [`updates`]: the app's, the local server's and a remote server's
+//!   updates, each owned by a bounded actor.
 
 use nsh_core::prelude::*;
+
+pub mod launch;
+pub mod updates;
 
 /// The desktop app itself.
 #[module]
