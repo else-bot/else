@@ -172,13 +172,13 @@ pub fn pick(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use else_wire::settings::{Catalog, ProviderState};
 
-    type Models<'a> = &'a [(&'a str, &'a [&'a str], &'a [&'a str])];
+    pub(crate) type Models<'a> = &'a [(&'a str, &'a [&'a str], &'a [&'a str])];
 
-    fn provider(id: &str, usable: bool, models: Models) -> ProviderInfo {
+    pub(crate) fn provider(id: &str, usable: bool, models: Models) -> ProviderInfo {
         ProviderInfo {
             state: ProviderState {
                 id: id.to_owned(),
@@ -207,7 +207,7 @@ mod tests {
         }
     }
 
-    fn choice(provider: &str, model: &str, effort: &str, tier: &str) -> ProfileChoice {
+    pub(crate) fn choice(provider: &str, model: &str, effort: &str, tier: &str) -> ProfileChoice {
         ProfileChoice {
             provider_id: provider.to_owned(),
             model: model.to_owned(),

@@ -11,6 +11,7 @@ pub mod categories;
 pub mod details;
 pub mod mail;
 pub mod model;
+mod new_bot;
 pub mod profile;
 pub mod routine;
 pub mod rules;
