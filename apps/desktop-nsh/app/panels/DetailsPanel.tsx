@@ -13,6 +13,7 @@ import { alertProblem, confirm } from "../ui/Dialog";
 import { Switch } from "../ui/Switch";
 import { Note, Problem } from "../ui/Text";
 import { modelRequest } from "../components/switchModel";
+import { ruleRequest } from "../components/viewRuleChange";
 import { ModelView } from "./ModelView";
 import { RoutineView } from "./RoutineView";
 import { RulesView, VersionView } from "./RulesView";
@@ -78,6 +79,11 @@ export function DetailsPanel(props: { bot: string }) {
   effect(() => {
     const asked = modelRequest();
     if (asked?.bot === bot && untracked(() => top().view) !== "model") untracked(() => push({ view: "model" }));
+  });
+  // "View" on a rule change in the transcript opens that version.
+  effect(() => {
+    const asked = ruleRequest();
+    if (asked?.bot === bot) untracked(() => push({ view: "version", version: asked.version }));
   });
   // Back on the details, the model and rules are read again.
   effect(() => {

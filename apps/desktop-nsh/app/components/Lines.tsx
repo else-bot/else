@@ -6,9 +6,10 @@
 import { Clipboard, computed, type JSX, signal, Text, View } from "nsh";
 import { Button as BaseButton, TextView } from "nsh/base";
 import { isAvailable, Menu, type MenuItem } from "nsh/desktop";
-import { type ChatLine, Chats, type ExchangeItem, Links, type MailItem, type OutcomeItem } from "else-native";
+import { BotAvatar, type ChatLine, Chats, type ExchangeItem, Links, type MailItem, type OutcomeItem } from "else-native";
 import { AskCard } from "../cards/AskCard";
 import { focusComposer, select } from "../store";
+import { bots } from "else-native/session";
 import { Button, IconButton } from "../ui/Button";
 import { alertProblem } from "../ui/Dialog";
 import { Icon } from "../ui/Icon";
@@ -16,6 +17,7 @@ import { Files } from "./Files";
 import { MailDialog } from "./MailDialog";
 import { flashed, revealMessage } from "./reveal";
 import { switchModel } from "./switchModel";
+import { viewRuleChange } from "./viewRuleChange";
 
 /** A message that shows its actions while the pointer is over it (a
  * native hover style: nothing to keep per cell as cells are reused). */
@@ -83,6 +85,8 @@ export function Line(props: { bot: string; line: ChatLine }) {
             );
           case "exchange":
             return <Exchange exchange={props.line.exchange!} />;
+          case "rule":
+            return <RuleChange bot={props.bot} line={props.line} />;
           case "mail":
             return <Mail mails={props.line.mails} />;
           case "ask":
@@ -303,54 +307,150 @@ function Typing() {
   );
 }
 
-/** Work handed between bots: its heading opens the other bot; a long answer folds. */
+/** Work handed between bots, as the GPUI app shows it: one line (who
+ * replies to whom, the task's title, the reply's start, where it stands)
+ * that opens to the block, and back. The task waits behind "Show task";
+ * another bot's long reply folds behind "Show more". This bot's own reply
+ * to a task it received follows as its own message. */
 function Exchange(props: { exchange: ExchangeItem }) {
   const exchange = () => props.exchange;
+  const open = signal(props.exchange.open);
+  const taskOpen = signal(false);
   const unfolded = signal(false);
-  const answered = () => exchange().status !== null;
-  return (
-    <View class="my-2 gap-2 rounded-(--radius-lg) border border-border bg-card p-4">
-      <BaseButton
-        onPress={() => select(exchange().peer)}
-        accessibilityLabel={`${exchange().heading}, open ${exchange().peerName}`}
-        class="cursor-pointer flex-row items-center gap-1.5 self-start"
-      >
-        <Text class="text-[11px] font-semibold tracking-wide text-primary">{exchange().heading.toUpperCase()}</Text>
-        <Icon name="chevron-right" tone="primary" size="xs" />
-      </BaseButton>
+  const received = () => exchange().status === null;
+  const speaker = () => bots().find((bot) => bot.id === exchange().speaker);
+  const statusTone = () =>
+    exchange().tone === "needs" ? "text-primary" : exchange().tone === "failed" ? "text-destructive" : "text-faint-foreground";
+  const header = (
+    <BaseButton
+      onPress={() => {
+        open.update((now) => !now);
+        if (!open()) {
+          taskOpen.set(false);
+          unfolded.set(false);
+        }
+      }}
+      accessibilityLabel={`${exchange().label}. ${open() ? "Hide reply" : `Show reply. ${exchange().preview}`}`}
+      class="min-h-7 cursor-pointer flex-row items-center gap-2 rounded-(--radius) px-1 hover:bg-hover"
+    >
+      <If when={speaker()}>
+        {(bot) => <BotAvatar shape={bot().avatarShape} color={bot().avatarColor} size={18} />}
+      </If>
+      <Text class="shrink-0 text-[13px] text-muted-foreground">{exchange().voice}</Text>
       <If when={exchange().title}>
-        {(title) => <Text class="text-sm font-semibold text-foreground">{title()}</Text>}
+        {(title) => <Text class="line-clamp-1 max-w-[40%] shrink text-[13px] font-medium text-foreground">{title()}</Text>}
       </If>
-      <If when={exchange().status}>
-        {(status) => (
-          <Text class={`text-xs ${exchange().failed ? "text-destructive" : "text-muted-foreground"}`}>{status()}</Text>
-        )}
-      </If>
-      <Text
-        class={`select-text text-[13px] leading-5 ${answered() ? "line-clamp-2 text-muted-foreground" : "line-clamp-12 text-foreground"}`}
-      >
-        {exchange().prompt}
-      </Text>
-      <If when={exchange().answer.trim() !== ""}>
-        <View class="gap-2 border-t border-border pt-2">
-          <TextView
-            markdown={!unfolded() && exchange().answerFolded ? exchange().answerFolded! : exchange().answer}
-            selectable
-            classes={replyClasses}
-            codeBlockActions={copyCode}
-        onLinkPress={openLink}
-            class="text-[13px] leading-5 text-foreground"
-          />
-          <If when={exchange().answerFolded}>
+      <Text class="line-clamp-1 flex-1 text-[13px] text-muted-foreground">{open() ? "" : exchange().preview}</Text>
+      <View class="flex-row items-center gap-1">
+        <If when={exchange().tone === "needs"}>
+          <View class="size-1.5 rounded-full bg-primary" />
+        </If>
+        <Text class={`text-xs ${statusTone()}`}>{exchange().statusLabel}</Text>
+      </View>
+      <Icon name={open() ? "chevron-down" : "chevron-right"} tone="faint" size="xs" />
+    </BaseButton>
+  );
+  return (
+    <View class="my-1 gap-1">
+      {header}
+      <If when={open()}>
+        <View class="gap-2 pb-2 pl-[30px]">
+          <View class="flex-row gap-1">
             <Button
-              label={unfolded() ? "Show less" : "Show more"}
+              label={taskOpen() ? "Hide task" : "Show task"}
+              accessibilityLabel={`${taskOpen() ? "Hide" : "Show"} the task ${
+                received() ? `from ${exchange().peerName}` : `sent to ${exchange().peerName}`
+              }`}
               size="sm"
               variant="ghost"
-              onPress={() => unfolded.update((open) => !open)}
+              onPress={() => taskOpen.update((now) => !now)}
             />
+            <Button
+              label="Open chat"
+              accessibilityLabel={`Open chat with ${exchange().peerName}`}
+              size="sm"
+              variant="ghost"
+              onPress={() => select(exchange().peer)}
+            />
+          </View>
+          <If when={taskOpen()}>
+            <View class="gap-1 border-l border-border pl-3">
+              <Text class="text-xs text-muted-foreground">{exchange().taskHeading}</Text>
+              <Text class="select-text text-sm leading-5 text-muted-foreground">{exchange().prompt}</Text>
+            </View>
+          </If>
+          <If when={exchange().reason}>
+            {(reason) => (
+              <Text class={`text-sm ${exchange().tone === "failed" ? "text-destructive" : "text-muted-foreground"}`}>
+                {reason()}
+              </Text>
+            )}
+          </If>
+          <If when={exchange().forYou}>
+            {(line) => <Text class="text-sm font-medium text-foreground">{line()}</Text>}
+          </If>
+          <If when={!received()}>
+            <View class="border-l-2 border-border pl-3">
+              <If when={exchange().answer.trim() === ""}>
+                <Text class="text-sm text-muted-foreground">{exchange().preview}</Text>
+              </If>
+              <If when={exchange().answer.trim() !== ""}>
+                <TextView
+                  markdown={!unfolded() && exchange().answerFolded ? exchange().answerFolded! : exchange().answer}
+                  selectable
+                  classes={replyClasses}
+                  codeBlockActions={copyCode}
+                  onLinkPress={openLink}
+                  class="text-[13px] leading-5 text-foreground"
+                />
+              </If>
+            </View>
+            <If when={exchange().answerFolded}>
+              <Button
+                label={unfolded() ? "Show less" : "Show more"}
+                accessibilityLabel={
+                  unfolded()
+                    ? `Show less of the reply from ${exchange().peerName}`
+                    : `Show the full reply from ${exchange().peerName}`
+                }
+                size="sm"
+                variant="ghost"
+                onPress={() => unfolded.update((now) => !now)}
+              />
+            </If>
           </If>
         </View>
       </If>
+    </View>
+  );
+}
+
+/** The bot changed a rule: one line, struck through once undone, with
+ * View, which opens that version of the rules (and its Undo). */
+function RuleChange(props: { bot: string; line: ChatLine }) {
+  const line = () => props.line;
+  const [verb, ...section] = line().text.split(" · ");
+  return (
+    <View class="min-h-7 flex-row items-center gap-2 px-1">
+      <Icon name="file-text" tone="faint" size="xs" />
+      <Text class={`shrink-0 text-[13px] text-muted-foreground ${line().undone ? "line-through" : ""}`}>{verb}</Text>
+      <Text
+        class={`line-clamp-1 flex-1 text-[13px] font-medium ${
+          line().undone ? "text-muted-foreground line-through" : "text-foreground"
+        }`}
+      >
+        {section.join(" · ")}
+      </Text>
+      <If when={line().meta}>
+        <Text class="text-[12.5px] text-faint-foreground">{line().meta}</Text>
+      </If>
+      <Button
+        label="View"
+        accessibilityLabel={`View the change to ${line().detail}`}
+        size="sm"
+        variant="ghost"
+        onPress={() => viewRuleChange(props.bot, line().version ?? 0)}
+      />
     </View>
   );
 }
