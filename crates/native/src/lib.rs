@@ -13,6 +13,7 @@ mod forms;
 mod ids;
 mod links;
 mod mentions;
+mod pages;
 mod pause;
 mod room;
 mod scopes;
@@ -40,5 +41,6 @@ fn native(registry: &mut nsh_core::prelude::Registry) {
         .module::<screens::routine::BotRoutines>()
         .module::<screens::bot_model::BotModel>()
         .module::<pause::ServerPauses>()
-        .module::<links::Links>();
+        .module::<links::Links>()
+        .module::<pages::Pages>();
 }
