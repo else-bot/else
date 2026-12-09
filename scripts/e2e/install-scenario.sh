@@ -51,15 +51,18 @@ if [ "$(uname -s)" != Darwin ]; then
         [ ! -e "$outside" ] || fail "$outside was created outside ~/.else"
     done
 fi
-for bin in else-api else-desktop; do
+runner="$H/current/app/else.bot/elsebot"
+[ "$(uname -s)" != Darwin ] || runner="$H/current/app/else.bot.app/Contents/MacOS/elsebot"
+for bin in "$H/current/bin/else-api" "$runner"; do
 	if [ "$(uname -s)" = Darwin ]; then
-        file "$H/current/bin/$bin" | grep -q arm64 || fail "$bin is not native arm64"
-        otool -L "$H/current/bin/$bin"
+        file "$bin" | grep -q arm64 || fail "$bin is not native arm64"
+        otool -L "$bin"
     else
-        file "$H/current/bin/$bin" | grep -q 'ARM aarch64' || fail "$bin is not native arm64"
-        if ldd "$H/current/bin/$bin" | grep -q 'not found'; then fail "$bin has unresolved libraries"; fi
+        file "$bin" | grep -q 'ARM aarch64' || fail "$bin is not native arm64"
+        if ldd "$bin" | grep -q 'not found'; then fail "$bin has unresolved libraries"; fi
     fi
 done
+[ "$("$H/current/bin/else-desktop" --version)" = "else-desktop 0.0.1" ] || fail "the app launcher does not report 0.0.1"
 wait_health 0.0.1
 "$cli" status | tee "$H-status"
 grep -q "running on" "$H-status" || fail "elsebot status"

@@ -11,7 +11,8 @@ exec 9>.else-dev/install-cache.lock
 flock -n 9 || { echo "another run in this checkout owns its install caches" >&2; exit 1; }
 
 DISTROS=("$@")
-[ ${#DISTROS[@]} -gt 0 ] || DISTROS=(debian-12 debian-13 ubuntu-24.04 ubuntu-26.04 arch)
+# The desktop app needs GTK 4.14, which Debian 12 lacks; the installer refuses it there.
+[ ${#DISTROS[@]} -gt 0 ] || DISTROS=(debian-13 ubuntu-24.04 ubuntu-26.04 arch)
 
 image_for() {
 	case "$1" in
@@ -116,8 +117,8 @@ done
 for outside in ~/.cargo ~/.rustup ~/.microsandbox ~/.config/else-bot ~/.local/share/else-bot; do
 	[ ! -e "$outside" ] || fail "$outside was created outside ~/.else"
 done
-for bin in else-api else-desktop; do
-	if ldd $H/current/bin/$bin | grep -q 'not found'; then fail "$bin has unresolved libraries"; fi
+for bin in $H/current/bin/else-api $H/current/app/else.bot/elsebot; do
+	if ldd $bin | grep -q 'not found'; then fail "$bin has unresolved libraries"; fi
 done
 wait_health 0.0.1
 ~/.local/bin/elsebot status | tee /tmp/status

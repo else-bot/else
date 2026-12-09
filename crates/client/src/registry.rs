@@ -734,13 +734,15 @@ mod tests {
         let app = dir.path().join("else bot.app/Contents");
         std::fs::create_dir_all(app.join("MacOS")).unwrap();
         std::fs::create_dir_all(app.join("Resources")).unwrap();
+        // The marker the installer writes beside the NSH app's runner, with
+        // the digest of the bundle it copied.
         std::fs::write(
             app.join("Resources/installation.json"),
-            r#"{"home":"/bundled"}"#,
+            r#"{"home":"/bundled","source":"0123abcd"}"#,
         )
         .unwrap();
         assert_eq!(
-            path(vec![("HOME", h)], Some(&app.join("MacOS/else-desktop"))).unwrap(),
+            path(vec![("HOME", h)], Some(&app.join("MacOS/elsebot"))).unwrap(),
             Path::new("/bundled/config/desktop.json")
         );
     }
