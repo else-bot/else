@@ -40,6 +40,9 @@ pub struct FileItem {
     pub detail: String,
     /// A picked file that failed to upload; a tap tries again.
     pub failed: bool,
+    /// It opens in its default app (`ChatFiles.open`): a document,
+    /// picture or media file, no program.
+    pub opens: bool,
 }
 
 /// What became of the reply to an owner's message, when it did not complete.

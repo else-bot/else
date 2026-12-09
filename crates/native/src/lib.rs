@@ -7,6 +7,7 @@ mod api;
 mod asks;
 mod avatar;
 mod bots;
+mod chat_files;
 mod conversation;
 mod files;
 mod forms;
@@ -42,5 +43,6 @@ fn native(registry: &mut nsh_core::prelude::Registry) {
         .module::<screens::bot_model::BotModel>()
         .module::<pause::ServerPauses>()
         .module::<links::Links>()
-        .module::<pages::Pages>();
+        .module::<pages::Pages>()
+        .module::<chat_files::ChatFiles>();
 }

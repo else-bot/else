@@ -28,6 +28,7 @@ pub(crate) fn item(file: &Attachment) -> FileItem {
         image: file.is_image(),
         detail: size_label(file.size),
         failed: false,
+        opens: crate::chat_files::opens(&file.name),
     }
 }
 
