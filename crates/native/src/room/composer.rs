@@ -97,6 +97,42 @@ pub(super) enum Upload {
     },
 }
 
+/// A file taken out of the next message, and where it was, so Undo puts
+/// it back as it was: uploaded, or with its bytes for a retry.
+#[derive(Clone, PartialEq)]
+pub(super) struct Removed {
+    at: usize,
+    item: Pending,
+}
+
+impl Removed {
+    /// The file's name, for "Removed report.pdf · Undo".
+    pub(super) fn name(&self) -> &str {
+        &self.item.file.name
+    }
+}
+
+/// Takes file `file` out of `pending`; what Undo needs to put it back.
+fn take(pending: &mut Vec<Pending>, file: Uuid) -> Option<Removed> {
+    let at = pending.iter().position(|item| item.file.id == file)?;
+    Some(Removed {
+        at,
+        item: pending.remove(at),
+    })
+}
+
+/// Puts `removed` back where it was, unless it is there already.
+fn put_back(pending: &mut Vec<Pending>, removed: Removed) {
+    if pending
+        .iter()
+        .any(|item| item.file.id == removed.item.file.id)
+    {
+        return;
+    }
+    let at = removed.at.min(pending.len());
+    pending.insert(at, removed.item);
+}
+
 impl PartialEq for Upload {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
@@ -148,6 +184,7 @@ impl Room {
         let client = session::current()?.client.clone();
         let outbox = self.outbox;
         let pending = self.pending;
+        let removed = self.removed;
         let quote = self.quote;
         let chat = self.chat;
         let sent = self.owner.run(|| {
@@ -165,6 +202,8 @@ impl Room {
                             quote.set(None);
                         }
                         pending.update(|p| p.retain(|item| !message.files.contains(&item.file)));
+                        // A file taken out before this send stays out.
+                        removed.set(None);
                         chat.update(|c| {
                             // A late answer can name a message older than the
                             // loaded page; inserting it would open a gap below.
@@ -343,16 +382,68 @@ impl Room {
         }
     }
 
-    /// Takes a picked file out of the next message.
+    /// Takes a picked file out of the next message; Undo puts it back.
     pub fn remove_file(&self, file: Uuid) {
-        self.pending
-            .update(|p| p.retain(|item| item.file.id != file));
+        let mut removed = None;
+        self.pending.update(|p| removed = take(p, file));
+        if removed.is_some() {
+            self.removed.set(removed);
+        }
+    }
+
+    /// Puts back the file last taken out of the next message.
+    pub fn undo_remove(&self) {
+        if let Some(removed) = self.removed.get_untracked() {
+            batch(|| {
+                self.removed.set(None);
+                self.pending.update(|p| put_back(p, removed));
+            });
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn picked(n: u128, name: &str) -> Pending {
+        Pending {
+            file: Attachment {
+                id: Uuid::from_u128(n),
+                name: name.into(),
+                media_type: "text/plain".into(),
+                size: 1,
+            },
+            upload: Upload::Done,
+        }
+    }
+
+    fn names(pending: &[Pending]) -> Vec<&str> {
+        pending.iter().map(|p| p.file.name.as_str()).collect()
+    }
+
+    #[test]
+    fn undo_puts_a_removed_file_back_where_it_was() {
+        let mut pending = vec![picked(1, "a.txt"), picked(2, "b.txt"), picked(3, "c.txt")];
+        let removed = take(&mut pending, Uuid::from_u128(2)).expect("it was picked");
+        assert_eq!(removed.name(), "b.txt");
+        assert_eq!(names(&pending), ["a.txt", "c.txt"]);
+        put_back(&mut pending, removed.clone());
+        assert_eq!(names(&pending), ["a.txt", "b.txt", "c.txt"]);
+        // Twice changes nothing; a file not picked is not taken.
+        put_back(&mut pending, removed);
+        assert_eq!(names(&pending), ["a.txt", "b.txt", "c.txt"]);
+        assert!(take(&mut pending, Uuid::from_u128(9)).is_none());
+    }
+
+    #[test]
+    fn undo_after_the_list_shrank_puts_the_file_last() {
+        let mut pending = vec![picked(1, "a.txt"), picked(2, "b.txt")];
+        let removed = take(&mut pending, Uuid::from_u128(2)).expect("it was picked");
+        take(&mut pending, Uuid::from_u128(1));
+        put_back(&mut pending, removed);
+        assert_eq!(names(&pending), ["b.txt"]);
+    }
 
     #[test]
     fn a_reply_quotes_the_selected_passage_or_the_whole_message() {

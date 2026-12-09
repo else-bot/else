@@ -177,10 +177,13 @@ export function NameField(props: {
   onChange: (value: string) => void;
   onSubmit: () => void;
   autoFocus?: boolean;
+  /** Shows the name but takes no typing. */
+  readonly?: boolean;
 }) {
   return (
     <Group>
       <Input
+        readonly={props.readonly}
         value={props.value}
         onChange={({ value }) => props.onChange(value)}
         onSubmit={props.onSubmit}

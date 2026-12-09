@@ -3,9 +3,10 @@
 //! server's defaults. The forms live in Rust ([`crate::forms`]); TSX shows
 //! their state and calls their actions.
 //!
-//! Creating a bot goes under a request ID: when its outcome is unknown,
-//! creating the same bot again resends it under that ID, which the server
-//! takes once. Saving the same name and avatar again leaves a bot as it
+//! Creating a bot goes under a request ID: while its outcome is unknown,
+//! the form is locked on what it sent, and Create resends exactly that
+//! request under that ID, which the server takes once, until the server
+//! takes or refuses it; only then can the owner make another bot. Saving the same name and avatar again leaves a bot as it
 //! is, so an edit's resend is safe.
 
 use else_client::request::Request;
@@ -14,7 +15,7 @@ use else_wire::settings::ProfileChoice;
 use nsh_core::prelude::*;
 use uuid::Uuid;
 
-use super::new_bot::{Providers, create_request, model_detail};
+use super::new_bot::{Providers, model_detail};
 use super::profile::{self, PickList, ProfileLists};
 use crate::api::CreateBotRequest;
 use crate::forms;
@@ -23,8 +24,11 @@ use crate::session;
 use crate::tsx::wire_name;
 
 /// What a New Bot sheet reopened on a create whose outcome is unknown says.
-const RESUMED: &str =
-    "The last Create Bot may not have reached the server. Create sends the same request again.";
+const RESUMED: &str = "The last Create Bot may have reached the server.";
+
+/// Why a locked New Bot refuses an edit.
+const LOCKED: &str =
+    "The bot may have been created. Create sends the same request again before you can change it.";
 
 /// Whether a create's answer settles it, so it is no longer resent: it
 /// applied, or the server handled and refused it. An unknown outcome, a
@@ -112,8 +116,54 @@ impl BotForm {
         }
     }
 
+    /// A create is out or its outcome is unknown: the form holds what it
+    /// sent, and refuses edits until the server takes or refuses it.
+    fn locked(&self) -> bool {
+        match self.kind {
+            Kind::New { request, .. } => request.with(|r| r.busy() || r.unconfirmed()),
+            Kind::Edit { .. } => false,
+        }
+    }
+
+    /// Refuses an edit while the form is locked.
+    fn editable(&self) -> Result<(), String> {
+        if untracked(|| self.locked()) {
+            Err(LOCKED.to_owned())
+        } else {
+            Ok(())
+        }
+    }
+
     fn ready(&self) -> bool {
-        !self.trimmed().is_empty() && self.changed() && !self.busy()
+        let resend = match self.kind {
+            Kind::New { request, .. } => request.with(Request::unconfirmed),
+            Kind::Edit { .. } => false,
+        };
+        resend || (!self.trimmed().is_empty() && self.changed() && !self.busy())
+    }
+
+    /// The create Create sends: the one whose outcome is unknown, exactly,
+    /// else a new request for what the form shows.
+    fn create_op(&self) -> Option<CreateBotRequest> {
+        let Kind::New {
+            request,
+            providers,
+            pick,
+            ..
+        } = self.kind
+        else {
+            return None;
+        };
+        if let Some(op) = request.with_untracked(|r| r.unconfirmed_op().cloned()) {
+            return Some(op);
+        }
+        Some(CreateBotRequest {
+            request_id: Uuid::new_v4(),
+            name: self.name.with_untracked(|n| n.trim().to_owned()),
+            profile: providers.with_untracked(|p| p.created_with(pick.get_untracked())),
+            category_id: None,
+            avatar: Some(untracked(|| self.avatar())),
+        })
     }
 
     fn closing(&self) -> Closing {
@@ -121,6 +171,8 @@ impl BotForm {
             return Closing::Saving;
         }
         let unsaved = match self.kind {
+            // An unconfirmed create stays on disk: New Bot opens on it again.
+            Kind::New { request, .. } if request.with(Request::unconfirmed) => false,
             Kind::New {
                 start,
                 providers,
@@ -146,7 +198,7 @@ impl BotForm {
         match self.kind {
             Kind::New { request, .. } => session::problem(
                 &request.get(),
-                "The bot may have been created. Creating it again unchanged cannot make two.",
+                "Create sends the same request again, so it cannot make two bots.",
             ),
             Kind::Edit { request, .. } => session::problem(
                 &request.get(),
@@ -202,6 +254,9 @@ pub struct BotFormState {
     pub action: String,
     /// The header's button can be pressed.
     pub ready: bool,
+    /// A create is out or unconfirmed: the name, avatar and model show
+    /// what it sent and cannot change.
+    pub locked: bool,
     /// What closing the sheet costs.
     pub closing: Closing,
     /// Why the last request did not go through.
@@ -348,6 +403,7 @@ impl BotForms {
                 color: wire_name(&avatar.color),
                 action: action.to_owned(),
                 ready: f.ready(),
+                locked: f.locked(),
                 closing: f.closing(),
                 problem: f.problem(),
                 shapes: AvatarShape::ALL
@@ -376,9 +432,11 @@ impl BotForms {
         })
     }
 
-    /// The owner typed in the name field. A failed create is forgotten.
+    /// The owner typed in the name field. A failed create is forgotten;
+    /// refused while a create is out or unconfirmed.
     pub fn set_name(form: u32, name: String, _cx: &mut ModuleCx) -> Result<(), String> {
         let f = forms::get::<BotForm>(form)?;
+        f.editable()?;
         f.name.set(name);
         if let Kind::New { request, .. } = f.kind
             && matches!(request.get_untracked(), Request::Failed(_))
@@ -390,13 +448,17 @@ impl BotForms {
 
     /// Picks the avatar's shape (an `AvatarChoice`'s id, such as `"star"`).
     pub fn set_shape(form: u32, shape: String, _cx: &mut ModuleCx) -> Result<(), String> {
-        forms::get::<BotForm>(form)?.shape.set(parse(&shape)?);
+        let f = forms::get::<BotForm>(form)?;
+        f.editable()?;
+        f.shape.set(parse(&shape)?);
         Ok(())
     }
 
     /// Picks the avatar's color (an `AvatarChoice`'s id, such as `"blue"`).
     pub fn set_color(form: u32, color: String, _cx: &mut ModuleCx) -> Result<(), String> {
-        forms::get::<BotForm>(form)?.color.set(parse(&color)?);
+        let f = forms::get::<BotForm>(form)?;
+        f.editable()?;
+        f.color.set(parse(&color)?);
         Ok(())
     }
 
@@ -422,6 +484,7 @@ impl BotForms {
         id: String,
         _cx: &mut ModuleCx,
     ) -> Result<(), String> {
+        forms::get::<BotForm>(form)?.editable()?;
         let (providers, pick) = new_parts(form)?;
         let next = providers.with_untracked(|providers| match providers {
             Providers::Loaded(loaded) => {
@@ -460,15 +523,10 @@ impl BotForms {
         let avatar = untracked(|| f.avatar());
         let done = f.done;
         match f.kind {
-            Kind::New {
-                request,
-                providers,
-                pick,
-                ..
-            } => {
-                let profile = providers.with_untracked(|p| p.created_with(pick.get_untracked()));
-                let op = request
-                    .with_untracked(|r| create_request(r.unconfirmed_op(), name, avatar, profile));
+            Kind::New { request, .. } => {
+                let Some(op) = f.create_op() else {
+                    return Ok(());
+                };
                 if request.with_untracked(Request::busy) {
                     return Ok(());
                 }
@@ -547,6 +605,88 @@ mod tests {
             message: String::new(),
             retryable: false,
         })
+    }
+
+    /// New Bot reopened on a create of "Ada" under request 7 whose outcome
+    /// is unknown, as after a restart.
+    fn resumed() -> (BotForm, CreateBotRequest) {
+        let avatar = Avatar {
+            shape: AvatarShape::ALL[2],
+            color: AvatarColor::ALL[3],
+        };
+        let op = CreateBotRequest {
+            request_id: Uuid::from_u128(7),
+            name: "Ada".into(),
+            profile: None,
+            category_id: None,
+            avatar: Some(avatar),
+        };
+        let form = BotForm {
+            kind: Kind::New {
+                start: avatar,
+                request: signal(Request::Unconfirmed {
+                    op: op.clone(),
+                    error: RESUMED.into(),
+                }),
+                providers: signal(Providers::Failed),
+                pick: signal(None),
+            },
+            name: signal("Ada".into()),
+            shape: signal(avatar.shape),
+            color: signal(avatar.color),
+            done: signal(None),
+        };
+        (form, op)
+    }
+
+    #[test]
+    fn a_resumed_create_is_locked_and_resends_the_saved_request() {
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let (form, op) = resumed();
+        assert!(form.locked());
+        assert!(form.ready(), "Create resends it");
+        assert_eq!(form.closing(), Closing::Clean, "it opens again on it");
+        assert_eq!(form.create_op(), Some(op.clone()));
+        // The resend goes under the same request ID, exactly as saved.
+        let request = match form.kind {
+            Kind::New { request, .. } => request,
+            Kind::Edit { .. } => unreachable!(),
+        };
+        let mut resent = None;
+        request.update(|r| resent = r.retry());
+        assert_eq!(resent.map(|(_, sent)| sent), Some(op));
+        assert!(form.locked(), "locked while it is out");
+        assert!(!form.ready());
+    }
+
+    #[test]
+    fn a_locked_create_refuses_an_edit() {
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let (form, _) = resumed();
+        assert_eq!(
+            form.editable(),
+            Err("The bot may have been created. Create sends the same request again before you can change it.".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_refused_create_unlocks_the_form_for_another_request() {
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let (form, op) = resumed();
+        let Kind::New { request, .. } = form.kind else {
+            unreachable!()
+        };
+        request.set(Request::Failed("That name is taken.".into()));
+        assert!(!form.locked());
+        assert_eq!(form.editable(), Ok(()));
+        form.name.set(" Bea ".into());
+        let next = form.create_op().expect("New Bot");
+        assert_ne!(next.request_id, Uuid::from_u128(7));
+        assert_eq!(next.name, "Bea");
+        assert_eq!(next.avatar, op.avatar);
     }
 
     #[test]
