@@ -1,7 +1,7 @@
 // The selected bot's conversation: its header (Find, the details toggle),
 // the transcript at reading width, streaming in, the waits tray and the
 // composer. The chat's state is Rust's (`Chats`); this pane shows it.
-import { type Accessor, computed, List, Text, View } from "nsh";
+import { type Accessor, computed, effect, List, type ListRef, Text, untracked, View } from "nsh";
 import { BotAvatar, type ChatLine, type ChatState, Chats } from "else-native";
 import { bots } from "else-native/session";
 import { useScope } from "else-native/scope";
@@ -10,6 +10,7 @@ import { IconButton } from "../ui/Button";
 import { Composer } from "./Composer";
 import { FindBar } from "./FindBar";
 import { Line } from "./Lines";
+import { flash, revealRequest } from "./reveal";
 import { WaitsTray } from "./Waits";
 
 const EMPTY: ChatState = {
@@ -17,6 +18,7 @@ const EMPTY: ChatState = {
   problem: null,
   lines: [],
   busy: false,
+  notice: null,
   composer: {
     sending: false,
     problem: null,
@@ -86,6 +88,13 @@ export function Conversation(props: { bot: string }) {
           <Transcript bot={props.bot} lines={chat().lines} />
         </If>
       </View>
+      <If when={chat().notice}>
+        {(notice) => (
+          <View class="items-center px-6 pb-1">
+            <Text class="text-center text-xs text-destructive">{notice()}</Text>
+          </View>
+        )}
+      </If>
       <WaitsTray bot={props.bot} name={name()} />
       <Composer bot={props.bot} state={chat()} />
     </View>
@@ -93,8 +102,22 @@ export function Conversation(props: { bot: string }) {
 }
 
 function Transcript(props: { bot: string; lines: ChatLine[] }) {
+  let list: ListRef | undefined;
+  // Find asked for a message Rust has made part of the transcript: bring it
+  // near the middle and flash it.
+  effect(() => {
+    const asked = revealRequest();
+    if (!asked || asked.bot !== props.bot) return;
+    const index = untracked(() => props.lines.findIndex((line) => line.id === asked.item));
+    if (index < 0 || !list) return;
+    list.scrollToIndex({ index, viewPosition: 0.4, animated: true });
+    flash(asked.item);
+  });
   return (
     <List
+      ref={(node: ListRef) => {
+        list = node;
+      }}
       each={props.lines}
       keyExtractor={(line) => line.key}
       estimatedItemSize={80}

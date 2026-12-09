@@ -9,10 +9,12 @@ use nsh_core::prelude::*;
 
 use super::composer::Upload;
 use super::reading::Reading;
+use super::window::GapLoad;
 use super::{AskItem, Room};
 use crate::conversation::{self, Outcome, Row};
 use crate::files;
 use crate::session::{self, Chat};
+use else_client::model::{Conversation, GapSize};
 
 /// A piece of an owner's message: a bot's name it mentions shows bold.
 #[derive(Debug, Clone, Default, PartialEq, JsObject)]
@@ -103,7 +105,9 @@ pub struct ChatLine {
     /// Unique in the chat.
     pub key: String,
     /// `"owner"`, `"bot"`, `"note"`, `"exchange"`, `"mail"`, `"ask"`,
-    /// `"typing"`, `"divider"` ("New messages", above the replies unread
+    /// `"typing"`, `"gap"` (messages not loaded: `Chats.loadGap` with its
+    /// `id`), `"quiet"` (no-news routine runs: `Chats.toggleQuiet` with its
+    /// `key`), `"divider"` ("New messages", above the replies unread
     /// when the chat opened) or `"end"` (a hairline after the latest
     /// reply: the page reports whether it is in view, `Chats.seeing`).
     pub kind: String,
@@ -133,6 +137,12 @@ pub struct ChatLine {
     pub mails: Vec<MailItem>,
     /// An ask line's card.
     pub ask: Option<AskItem>,
+    /// A quiet line's routine ("Inbox check").
+    pub detail: String,
+    /// A quiet line's end ("No news · 1 Dec, 09:00").
+    pub meta: String,
+    /// A quiet line's messages show below it.
+    pub open: bool,
 }
 
 /// The composer's state.
@@ -166,6 +176,8 @@ pub struct ChatState {
     pub lines: Vec<ChatLine>,
     /// A turn is at work: Stop stops it.
     pub busy: bool,
+    /// Why loading earlier messages failed.
+    pub notice: Option<String>,
     /// The composer.
     pub composer: ComposerItem,
 }
@@ -248,7 +260,50 @@ fn mail_items(mails: &[else_wire::email::TurnMail]) -> Vec<MailItem> {
         .collect()
 }
 
-fn line(row: &Row, registry: &else_client::mention::Registry, room: &Room) -> ChatLine {
+/// A time in the transcript: the day and time, the year too when it is
+/// not this year's.
+fn stamp(at: chrono::DateTime<chrono::Utc>) -> String {
+    stamp_in(at, chrono::Local::now())
+}
+
+fn stamp_in<Tz: chrono::TimeZone>(
+    at: chrono::DateTime<chrono::Utc>,
+    now: chrono::DateTime<Tz>,
+) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    use chrono::Datelike as _;
+    let at = at.with_timezone(&now.timezone());
+    if at.year() == now.year() {
+        at.format("%-d %b, %H:%M").to_string()
+    } else {
+        at.format("%-d %b %Y, %H:%M").to_string()
+    }
+}
+
+/// The line of no-news routine `runs`, oldest first.
+fn quiet_line(out: &mut ChatLine, runs: &[uuid::Uuid], conversation: &Conversation) {
+    let Some(run) = runs
+        .last()
+        .and_then(|turn| conversation.turn(*turn)?.routine.as_ref())
+    else {
+        return;
+    };
+    out.text = run.label().to_owned();
+    out.detail = run.name.clone();
+    out.meta = match runs.len() {
+        1 => format!("No news · {}", stamp(run.due_at)),
+        count => format!("No news × {count} · last {}", stamp(run.due_at)),
+    };
+}
+
+fn line(
+    row: &Row,
+    registry: &else_client::mention::Registry,
+    room: &Room,
+    conversation: &Conversation,
+) -> ChatLine {
     let mut out = ChatLine {
         key: row.key(),
         ..ChatLine::default()
@@ -306,6 +361,22 @@ fn line(row: &Row, registry: &else_client::mention::Registry, room: &Room) -> Ch
             out.kind = "mail".into();
             out.mails = mail_items(mails);
         }
+        Row::Gap { above, size } => {
+            out.kind = "gap".into();
+            out.id = above.to_string();
+            let loading = room.gap.with(|gap| *gap == GapLoad::Loading(*above));
+            out.text = match (loading, size) {
+                (true, _) => "Loading…".to_owned(),
+                (false, GapSize::Counted(1)) => "… 1 earlier message …".to_owned(),
+                (false, GapSize::Counted(count)) => format!("… {count} earlier messages …"),
+                (false, GapSize::Uncounted) => "… earlier messages …".to_owned(),
+            };
+        }
+        Row::Quiet { runs, open } => {
+            out.kind = "quiet".into();
+            out.open = *open;
+            quiet_line(&mut out, runs, conversation);
+        }
     }
     out
 }
@@ -345,8 +416,15 @@ impl Room {
                     let mut lines = Vec::new();
                     let mut busy = false;
                     if let Some(conversation) = chat.conversation() {
-                        let rows = conversation::rows(conversation);
-                        lines.extend(rows.iter().map(|row| line(row, &registry, &room)));
+                        let rows = conversation::fold::quiet(
+                            conversation::rows(conversation),
+                            conversation,
+                            &room.unfolded.get(),
+                        );
+                        lines.extend(
+                            rows.iter()
+                                .map(|row| line(row, &registry, &room, conversation)),
+                        );
                         mark_reading(&mut lines, &rows, conversation, room.reading.get());
                         let asks = conversation::asks(conversation);
                         let waiting = !asks.is_empty();
@@ -365,11 +443,16 @@ impl Room {
                         }
                         busy = conversation::active_request(conversation).is_some();
                     }
+                    let notice = room.gap.with(|gap| match gap {
+                        GapLoad::Failed(why) => Some(why.clone()),
+                        GapLoad::Idle | GapLoad::Loading(_) => None,
+                    });
                     ChatState {
                         status: status.to_owned(),
                         problem,
                         lines,
                         busy,
+                        notice,
                         composer: composer_item(&room),
                     }
                 })
@@ -383,7 +466,7 @@ impl Room {
 fn mark_reading(
     lines: &mut Vec<ChatLine>,
     rows: &[Row],
-    conversation: &else_client::model::Conversation,
+    conversation: &Conversation,
     reading: Reading,
 ) {
     if reading == Reading::WhileOpen {
@@ -527,6 +610,16 @@ mod tests {
                 "end",
             ]
         );
+    }
+
+    #[test]
+    fn a_stamp_names_the_year_only_when_it_is_another() {
+        use chrono::TimeZone as _;
+        let at = chrono::Utc.with_ymd_and_hms(2026, 12, 1, 9, 5, 0).unwrap();
+        let now = chrono::Utc.with_ymd_and_hms(2026, 12, 9, 12, 0, 0).unwrap();
+        assert_eq!(stamp_in(at, now), "1 Dec, 09:05");
+        let next_year = chrono::Utc.with_ymd_and_hms(2027, 1, 2, 12, 0, 0).unwrap();
+        assert_eq!(stamp_in(at, next_year), "1 Dec 2026, 09:05");
     }
 
     #[test]

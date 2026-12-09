@@ -124,6 +124,29 @@ impl Chats {
         Ok(())
     }
 
+    /// Loads the stretch of messages a `"gap"` line stands for: the
+    /// line's `id`.
+    pub fn load_gap(bot: String, above: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        let above = above
+            .parse()
+            .map_err(|_| format!("{above} is not a gap."))?;
+        room(parse_id(&bot, "bot")?)?.load_gap(above)
+    }
+
+    /// Opens or folds the `"quiet"` line with key `key`.
+    pub fn toggle_quiet(bot: String, key: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        room(parse_id(&bot, "bot")?)?.toggle_quiet(&key)
+    }
+
+    /// Makes message `item` (at `seq`) part of the transcript, loading the
+    /// messages around it when needed and opening the run it is in;
+    /// resolves once its line is in the transcript, keyed by `item`.
+    pub async fn reveal(bot: String, item: String, seq: f64) -> Result<(), String> {
+        let item = parse_id(&item, "message")?;
+        let room = room(parse_id(&bot, "bot")?)?;
+        room.reveal(item, seq as i64).await
+    }
+
     /// Picks photos (`"photos"`) or files (`"files"`) for the next message
     /// and uploads them at once.
     pub async fn attach(bot: String, from: String) -> Result<(), String> {
