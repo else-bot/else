@@ -429,10 +429,12 @@ pub struct SettingsSocials;
 
 #[module]
 impl SettingsSocials {
+    /// Opens the pane: it loads the connections, and reads them again while it shows.
     pub fn open(_cx: &mut ModuleCx) -> Lease {
         forms::open(Pane::new)
     }
 
+    /// The pane, live.
     pub fn state(pane: Lease, _cx: &mut ModuleCx) -> Result<Memo<SocialsState>, String> {
         forms::state(pane, Pane::state)
     }
@@ -450,7 +452,7 @@ impl SettingsSocials {
 
     /// Opens the token form for a new `provider` bot (`"telegram"`,
     /// `"discord"`).
-    pub fn add(pane: Lease, provider: String) -> Result<(), String> {
+    pub fn add(pane: Lease, provider: String, _cx: &mut ModuleCx) -> Result<(), String> {
         let pane = forms::get::<Pane>(pane)?;
         let provider = provider_of(&provider)?;
         pane.stop_pairing();
@@ -464,7 +466,7 @@ impl SettingsSocials {
     }
 
     /// Replaces connection `id`'s token, or pairs WhatsApp again.
-    pub fn replace(pane: Lease, id: String) -> Result<(), String> {
+    pub fn replace(pane: Lease, id: String, _cx: &mut ModuleCx) -> Result<(), String> {
         let pane = forms::get::<Pane>(pane)?;
         let id = Uuid::parse_str(&id).map_err(|_| "This connection is unknown.".to_owned())?;
         let connection = pane
@@ -496,7 +498,7 @@ impl SettingsSocials {
     }
 
     /// Shows a new code once the last one expired or failed.
-    pub fn new_code(pane: Lease) -> Result<(), String> {
+    pub fn new_code(pane: Lease, _cx: &mut ModuleCx) -> Result<(), String> {
         let pane = forms::get::<Pane>(pane)?;
         let Form::Pairing { connection, .. } = pane.form.get_untracked() else {
             return Ok(());
@@ -513,7 +515,7 @@ impl SettingsSocials {
     }
 
     /// Closes the form; a pairing under way stops.
-    pub fn cancel(pane: Lease) -> Result<(), String> {
+    pub fn cancel(pane: Lease, _cx: &mut ModuleCx) -> Result<(), String> {
         let pane = forms::get::<Pane>(pane)?;
         pane.stop_pairing();
         pane.form.set(Form::Closed);
@@ -630,7 +632,11 @@ impl SettingsSocials {
     }
 
     /// Asks to confirm disconnecting `id`, or stops asking with none.
-    pub fn confirm_disconnect(pane: Lease, id: Option<String>) -> Result<(), String> {
+    pub fn confirm_disconnect(
+        pane: Lease,
+        id: Option<String>,
+        _cx: &mut ModuleCx,
+    ) -> Result<(), String> {
         let pane = forms::get::<Pane>(pane)?;
         pane.confirming
             .set(id.and_then(|id| Uuid::parse_str(&id).ok()));
@@ -688,7 +694,7 @@ impl SettingsSocials {
     }
 
     /// Closes the pane; a pairing under way stops.
-    pub fn close(pane: Lease) {
+    pub fn close(pane: Lease, _cx: &mut ModuleCx) {
         if let Ok(form) = forms::get::<Pane>(pane) {
             form.stop_pairing();
         }

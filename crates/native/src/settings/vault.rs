@@ -466,17 +466,19 @@ pub struct SettingsVault;
 
 #[module]
 impl SettingsVault {
+    /// Opens the pane: it loads the entries, and reads them again while it shows.
     pub fn open(_cx: &mut ModuleCx) -> Lease {
         forms::open(Pane::new)
     }
 
+    /// The pane, live.
     pub fn state(pane: Lease, _cx: &mut ModuleCx) -> Result<Memo<VaultState>, String> {
         forms::state(pane, Pane::state)
     }
 
     /// Narrows the list to entries whose title, slug, website or a field
     /// name holds `query`.
-    pub fn set_query(pane: Lease, query: String) -> Result<(), String> {
+    pub fn set_query(pane: Lease, query: String, _cx: &mut ModuleCx) -> Result<(), String> {
         forms::get::<Pane>(pane)?.query.set(query);
         Ok(())
     }
@@ -494,7 +496,7 @@ impl SettingsVault {
     }
 
     /// Opens the editor for a new entry, or for entry `name`.
-    pub fn edit(pane: Lease, name: Option<String>) -> Result<(), String> {
+    pub fn edit(pane: Lease, name: Option<String>, _cx: &mut ModuleCx) -> Result<(), String> {
         let pane = forms::get::<Pane>(pane)?;
         let original = match name {
             Some(name) => Some(
@@ -513,7 +515,7 @@ impl SettingsVault {
     }
 
     /// Closes the editor without saving.
-    pub fn cancel(pane: Lease) -> Result<(), String> {
+    pub fn cancel(pane: Lease, _cx: &mut ModuleCx) -> Result<(), String> {
         let pane = forms::get::<Pane>(pane)?;
         if matches!(pane.phase.get_untracked(), Phase::Editing { .. }) {
             pane.phase.set(Phase::Browsing);
@@ -625,7 +627,7 @@ impl SettingsVault {
     }
 
     /// Hides revealed values.
-    pub fn hide(pane: Lease) -> Result<(), String> {
+    pub fn hide(pane: Lease, _cx: &mut ModuleCx) -> Result<(), String> {
         let pane = forms::get::<Pane>(pane)?;
         if matches!(pane.phase.get_untracked(), Phase::Revealed { .. }) {
             pane.phase.set(Phase::Browsing);
@@ -676,7 +678,7 @@ impl SettingsVault {
     }
 
     /// Closes the pane; revealed values go with it.
-    pub fn close(pane: Lease) {
+    pub fn close(pane: Lease, _cx: &mut ModuleCx) {
         forms::close(pane);
     }
 }
