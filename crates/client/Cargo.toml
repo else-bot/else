@@ -16,14 +16,17 @@ base64 = { workspace = true }
 chrono = { workspace = true, features = ["serde", "clock", "std"] }
 futures-util = { workspace = true }
 iana-time-zone = { workspace = true }
+libc = { workspace = true }
 markdown = { workspace = true }
 image = { workspace = true, features = ["png", "jpeg", "gif", "webp", "ico"] }
+rustix = { workspace = true, features = ["process", "std"] }
 reqwest = { workspace = true, features = ["stream", "json", "rustls"] }
 rustls = { workspace = true, features = ["aws-lc-rs", "std", "tls12"] }
 rustls-platform-verifier = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
+tempfile = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "time", "sync", "macros", "net", "io-util"] }
 tokio-tungstenite = { workspace = true, features = ["rustls-tls-native-roots"] }
