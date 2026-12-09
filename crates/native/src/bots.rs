@@ -12,12 +12,46 @@ use uuid::Uuid;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
     /// The bot waits on the owner: an answer, an approval, a key.
-    NeedsYou(String),
+    NeedsYou {
+        need: Need,
+        preview: String,
+    },
     Working,
     Problem(String),
     /// The newest reply's preview.
     Preview(String),
     Empty,
+}
+
+/// What a waiting bot asks of the owner, as the desktop's sidebar names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Need {
+    Answer,
+    Approval,
+    Takeover,
+    Credentials,
+}
+
+impl Need {
+    /// The sidebar's short label ("Needs approval").
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Answer => "Answer needed",
+            Self::Approval => "Needs approval",
+            Self::Takeover => "Needs your help",
+            Self::Credentials => "Needs credentials",
+        }
+    }
+
+    /// Its name for TSX (`"approval"`), which picks the icon.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Answer => "answer",
+            Self::Approval => "approval",
+            Self::Takeover => "takeover",
+            Self::Credentials => "credentials",
+        }
+    }
 }
 
 /// Where the owner is in reading a bot's chat, whether or not the list
@@ -41,6 +75,8 @@ pub struct BotRow {
     pub reading: Reading,
     pub muted: bool,
     pub last_message_at: Option<DateTime<Utc>>,
+    /// Since when it has waited on the owner, when the server says.
+    pub waiting_since: Option<DateTime<Utc>>,
 }
 
 impl BotRow {
@@ -48,11 +84,23 @@ impl BotRow {
         let status = match &bot.sidebar_status {
             Some(
                 SidebarStatus::WaitingForAnswer { preview, .. }
-                | SidebarStatus::NeedsApproval { preview, .. }
-                | SidebarStatus::NeedsTakeover { preview, .. }
-                | SidebarStatus::NeedsCredentials { preview, .. }
                 | SidebarStatus::NeedsYou { preview, .. },
-            ) => Status::NeedsYou(one_line(preview)),
+            ) => Status::NeedsYou {
+                need: Need::Answer,
+                preview: one_line(preview),
+            },
+            Some(SidebarStatus::NeedsApproval { preview, .. }) => Status::NeedsYou {
+                need: Need::Approval,
+                preview: one_line(preview),
+            },
+            Some(SidebarStatus::NeedsTakeover { preview, .. }) => Status::NeedsYou {
+                need: Need::Takeover,
+                preview: one_line(preview),
+            },
+            Some(SidebarStatus::NeedsCredentials { preview, .. }) => Status::NeedsYou {
+                need: Need::Credentials,
+                preview: one_line(preview),
+            },
             Some(SidebarStatus::Failed) => Status::Problem("The last reply failed".into()),
             Some(SidebarStatus::Uncertain) => {
                 Status::Problem("The last reply's outcome is unknown".into())
@@ -86,25 +134,34 @@ impl BotRow {
             reading,
             muted: bot.muted,
             last_message_at: bot.last_message_at,
+            waiting_since: bot.waiting().and_then(|waiting| waiting.since),
+        }
+    }
+
+    /// What it asks of the owner, while it waits on them.
+    pub fn need(&self) -> Option<Need> {
+        match self.status {
+            Status::NeedsYou { need, .. } => Some(need),
+            _ => None,
         }
     }
 
     pub fn needs_you(&self) -> bool {
-        matches!(self.status, Status::NeedsYou(_))
+        matches!(self.status, Status::NeedsYou { .. })
     }
 
     pub fn subtitle(&self) -> String {
         match &self.status {
-            Status::NeedsYou(text) => {
-                if text.is_empty() {
+            Status::NeedsYou { preview, .. } => {
+                if preview.is_empty() {
                     "Waiting for you".into()
                 } else {
-                    text.clone()
+                    preview.clone()
                 }
             }
             Status::Working => "Working…".into(),
             Status::Problem(text) | Status::Preview(text) => text.clone(),
-            Status::Empty => "No messages yet".into(),
+            Status::Empty => "No replies yet".into(),
         }
     }
 }
@@ -238,6 +295,18 @@ pub fn time_label(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
     }
 }
 
+/// How long a bot has waited on the owner, as the desktop's sidebar shows
+/// it at the end of its name's line: "now", "5m", "3h", "25d".
+pub fn waited(since: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    let minutes = (now - since).num_minutes().max(0);
+    match minutes {
+        0 => "now".to_owned(),
+        1..60 => format!("{minutes}m"),
+        60..1440 => format!("{}h", minutes / 60),
+        _ => format!("{}d", minutes / 1440),
+    }
+}
+
 /// The active bots whose name holds `query`, ignoring case, in the list's
 /// order (main first, then waiting and newest), without category headers.
 pub fn found(bots: &[Bot], main: Option<Uuid>, query: &str) -> Vec<Line> {
@@ -312,6 +381,40 @@ mod tests {
             panic!("a bot first")
         };
         assert_eq!(row.subtitle(), "Send the reply?");
+    }
+
+    #[test]
+    fn a_wait_reads_in_its_largest_whole_unit() {
+        let now: DateTime<Utc> = "2026-12-09T12:00:00Z".parse().unwrap();
+        for (since, label) in [
+            ("2026-12-09T12:00:30Z", "now"),
+            ("2026-12-09T11:59:30Z", "now"),
+            ("2026-12-09T11:55:00Z", "5m"),
+            ("2026-12-09T09:00:00Z", "3h"),
+            ("2026-11-14T12:00:00Z", "25d"),
+        ] {
+            assert_eq!(waited(since.parse().unwrap(), now), label, "{since}");
+        }
+    }
+
+    #[test]
+    fn a_waiting_bot_names_what_it_needs() {
+        for (kind, label) in [
+            ("waiting_for_answer", Some("Answer needed")),
+            ("needs_you", Some("Answer needed")),
+            ("needs_approval", Some("Needs approval")),
+            ("needs_takeover", Some("Needs your help")),
+            ("needs_credentials", Some("Needs credentials")),
+            ("failed", None),
+        ] {
+            let status = if kind == "failed" {
+                json!({ "kind": kind })
+            } else {
+                json!({ "kind": kind, "preview": "Which account?" })
+            };
+            let row = BotRow::of(&bot("Inbox", json!({ "sidebar_status": status })));
+            assert_eq!(row.need().map(Need::label), label, "{kind}");
+        }
     }
 
     #[test]
