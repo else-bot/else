@@ -23,10 +23,11 @@ use nsh_core::prelude::*;
 
 use crate::session;
 
-/// Closes every details page and search, as a switch of servers does: what
+/// Closes every details page, model picker and search, as a switch of servers does: what
 /// they hold belongs to the old server.
 pub(crate) fn close_all() {
     bot::close_all();
+    bot_model::close_all();
     search::close_all();
 }
 

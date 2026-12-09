@@ -23,19 +23,20 @@ const LOADING: ModelState = {
 
 export function Model(props: { bot: string }) {
   const bot = props.bot;
-  const form = useScope(
+  // The bot's other Model page, if one is stacked, shares the choice.
+  const picker = useScope(
     () => BotModel.open(bot),
-    (id) => BotModel.state(id),
-    (id) => BotModel.close(id),
+    (lease) => BotModel.state(lease),
+    (lease) => BotModel.close(lease),
     LOADING,
   );
   const state = () => {
-    const problem = form.failed();
-    return problem === null ? form.state() : { ...LOADING, status: "failed", problem };
+    const problem = picker.failed();
+    return problem === null ? picker.state() : { ...LOADING, status: "failed", problem };
   };
   const save = async () => {
-    const id = form.handle();
-    if (id === null || !(await BotModel.save(id).catch(() => false))) return;
+    const lease = picker.handle();
+    if (lease === null || !(await BotModel.save(lease).catch(() => false))) return;
     const page = nav()
       .routes()
       .find((r) => r.name === "model" && r.bot === bot);
@@ -49,7 +50,7 @@ export function Model(props: { bot: string }) {
           detail={item.detail}
           picked={item.picked}
           enabled={item.enabled}
-          onPress={() => form.act((id) => BotModel.pick(id, list, item.id))}
+          onPress={() => picker.act((lease) => BotModel.pick(lease, list, item.id))}
         />
       )),
     );

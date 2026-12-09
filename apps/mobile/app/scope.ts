@@ -61,7 +61,7 @@ export function useScope<H, S>(
   };
 }
 
-/** A form (`else-native`'s `BotForms`, `Categories`, `BotModel`): a scope
+/** A form (`else-native`'s `BotForms`, `Categories`): a scope
  * whose handle is the form's id. */
 export type Form<S> = Scope<number, S>;
 
