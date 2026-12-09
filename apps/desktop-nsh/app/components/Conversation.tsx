@@ -1,7 +1,7 @@
 // The selected bot's conversation: its header (Find, the details toggle),
 // the transcript at reading width, streaming in, the waits tray and the
 // composer. The chat's state is Rust's (`Chats`); this pane shows it.
-import { type Accessor, computed, effect, List, type ListRef, Text, untracked, View } from "nsh";
+import { type Accessor, cleanup, computed, effect, List, type ListRef, Text, untracked, View } from "nsh";
 import { BotAvatar, type ChatLine, type ChatState, Chats } from "else-native";
 import { bots } from "else-native/session";
 import { useScope } from "else-native/scope";
@@ -13,6 +13,7 @@ import { PauseStrip } from "./PauseStrip";
 import { Line } from "./Lines";
 import { flash, revealRequest } from "./reveal";
 import { WaitsTray } from "./Waits";
+import { keepWarm } from "./warm";
 
 const EMPTY: ChatState = {
   status: "loading",
@@ -48,6 +49,10 @@ export function useChat(bot: string): Accessor<ChatState> {
 
 export function Conversation(props: { bot: string }) {
   const chat = useChat(props.bot);
+  // The chat stays open after switching away, to show at once again; its
+  // transcript is no longer in view.
+  keepWarm(props.bot);
+  cleanup(() => Chats.seeing(props.bot, false).catch(() => {}));
   const record = computed(() => bots().find((b) => b.id === props.bot));
   const name = () => record()?.name ?? "";
   return (

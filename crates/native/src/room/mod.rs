@@ -27,6 +27,7 @@ mod reading;
 mod tsx;
 mod turns;
 mod view;
+mod warm;
 mod window;
 pub use tsx::{Cards, Chats};
 pub(crate) use view::FileItem;
@@ -197,6 +198,7 @@ pub fn close(lease: Lease) {
 pub fn close_all() {
     turns::forget_reactions();
     reading::forget();
+    warm::forget();
     ROOMS.close_all();
 }
 
