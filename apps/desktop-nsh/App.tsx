@@ -2,33 +2,45 @@
 // connect screen while no server is saved, else the sidebar, the
 // conversation and the details panel. The server's state is Rust's
 // (`else-native`); the desktop keeps its servers in the desktop registry
-// the GPUI app keeps them in, so an upgrade keeps them.
+// the GPUI app keeps them in, so an upgrade keeps them. When the saved
+// server is this computer's installed one, opening the app starts it again
+// (`app/local.ts`). On macOS closing the window hides the app, as the GPUI
+// app does; the Dock icon brings it back.
 import { computed, mount, platform, signal, View } from "nsh";
-import { isAvailable, Window } from "nsh/desktop";
+import { Application, isAvailable, Window } from "nsh/desktop";
 import { Session } from "else-native";
 import { link, ready } from "else-native/session";
 import { message } from "else-native/scope";
+import { launch } from "./app/local";
 import { ApplicationMenu } from "./app/menu";
 import { Connect } from "./app/pages/Connect";
 import { Shell } from "./app/pages/Shell";
 import { TitleBar } from "./app/components/TitleBar";
 
-/** How the start went: still going, done, or why the saved servers could
- * not be read (the connect screen says it). */
-type Start = { kind: "starting" } | { kind: "started" } | { kind: "failed"; problem: string };
+/** How the start went: still going, done, the saved server is this
+ * computer's installed one (the connect screen starts it), or why the
+ * saved servers could not be read (the connect screen says it). */
+type Start =
+  | { kind: "starting" }
+  | { kind: "started" }
+  | { kind: "local" }
+  | { kind: "failed"; problem: string };
 
 const start = signal<Start>({ kind: "starting" });
 
-async function open() {
+async function open(): Promise<Start> {
   // The desktop keeps its servers in the desktop registry, beside the
-  // installation's or the environment's profile.
-  if (platform.desktop) await Session.useRegistry(await Session.desktopProfile());
+  // installation's or the environment's profile (the launch's, which also
+  // reads a `.env` in the working directory, as the GPUI app does).
+  if (platform.desktop) await Session.useRegistry(launch.profile ?? (await Session.desktopProfile()));
   await ready;
+  if (launch.ownsSaved) return { kind: "local" };
   await Session.resume();
+  return { kind: "started" };
 }
 
 open().then(
-  () => start.set({ kind: "started" }),
+  (started) => start.set(started),
   (error) => start.set({ kind: "failed", problem: message(error) }),
 );
 
@@ -44,7 +56,7 @@ function App() {
           const now = start();
           if (now.kind === "starting") return null;
           if (session()) return <Shell />;
-          return <Connect problem={now.kind === "failed" ? now.problem : null} />;
+          return <Connect problem={now.kind === "failed" ? now.problem : null} autoStart={now.kind === "local"} />;
         }}
       </View>
       <If when={isAvailable}>
@@ -54,6 +66,11 @@ function App() {
   );
 }
 
+// macOS keeps the app running with its window hidden; the Dock icon, a
+// Finder reopen or a later launch shows it again.
+const hides = platform.os === "macos";
+if (isAvailable && hides) Application.on("reopen", () => Window.get("main")?.focus());
+
 mount(() => (
   <Window
     id="main"
@@ -61,6 +78,10 @@ mount(() => (
     defaultSize={{ width: 1100, height: 720 }}
     minSize={{ width: 640, height: 420 }}
     restoreBounds
+    closeOnPress={!hides}
+    onClosePress={() => {
+      if (hides) Window.get("main")?.hide();
+    }}
     titleBar={platform.os === "macos" ? { style: "hidden" } : undefined}
   >
     {App}
