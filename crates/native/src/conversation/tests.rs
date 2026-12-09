@@ -610,3 +610,25 @@ fn a_cancelling_turn_shows_stopping_and_an_idle_bot_no_stop() {
         StopButton::Hidden
     );
 }
+
+#[test]
+fn a_stop_sent_here_says_stopping_while_its_turn_is_at_work() {
+    let [sent, other] = [Uuid::from_u128(1), Uuid::from_u128(2)];
+    assert_eq!(
+        stop_with_sent(StopButton::Ready, Some(sent), Some(sent)),
+        StopButton::Stopping
+    );
+    // The turn ended, or another took its place: the stop is spent.
+    assert_eq!(
+        stop_with_sent(StopButton::Hidden, Some(sent), None),
+        StopButton::Hidden
+    );
+    assert_eq!(
+        stop_with_sent(StopButton::Ready, Some(sent), Some(other)),
+        StopButton::Ready
+    );
+    assert_eq!(
+        stop_with_sent(StopButton::Ready, None, Some(sent)),
+        StopButton::Ready
+    );
+}

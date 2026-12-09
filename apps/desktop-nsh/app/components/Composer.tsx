@@ -8,6 +8,7 @@ import { cleanup, computed, type InputRef, keymap, platform, signal, Text, View 
 import { Desktop } from "else-native-desktop";
 import { Button as BaseButton, Input } from "nsh/base";
 import { BotAvatar, type ChatState, Chats, type MentionOffer } from "else-native";
+import { bots } from "else-native/session";
 import { keptDraft } from "../drafts";
 import { focusSidebar, registerComposer } from "../store";
 import { Button, IconButton } from "../ui/Button";
@@ -31,6 +32,8 @@ export function Composer(props: { bot: string; state: ChatState }) {
   // something to send (as the GPUI app has them); a turn that waits is
   // stopped from the menu.
   const stop = computed(() => props.state.stop);
+  // GPUI names the field after the bot: "Message Ada".
+  const botName = computed(() => bots().find((bot) => bot.id === props.bot)?.name ?? null);
 
   const send = () => {
     if (!canSend()) return;
@@ -209,8 +212,8 @@ export function Composer(props: { bot: string; state: ChatState }) {
             onContentSizeChange={({ size }) => height.set(Math.min(Math.max(size.height, 20), 200))}
             onFocus={() => focused.set(true)}
             onBlur={() => focused.set(false)}
-            placeholder="Message"
-            accessibilityLabel="Message"
+            placeholder={botName() ? `Message ${botName()}…` : "Message…"}
+            accessibilityLabel={botName() ? `Message ${botName()}` : "Message"}
             class="text-sm leading-5 text-foreground"
             style={{ height: height() }}
           />
@@ -228,10 +231,10 @@ export function Composer(props: { bot: string; state: ChatState }) {
               <BaseButton
                 onPress={() => Chats.stop(props.bot).catch(alertProblem("Couldn't stop the work"))}
                 disabled={stop() === "stopping"}
-                accessibilityLabel={stop() === "stopping" ? "Stopping work" : "Stop work"}
+                accessibilityLabel={stop() === "stopping" ? "Stopping…" : "Stop work"}
                 class="size-8 cursor-pointer items-center justify-center rounded-full bg-foreground hover:opacity-85 disabled:opacity-50"
               >
-                <Icon name="square" tone="background" size="xs" />
+                <Icon name={stop() === "stopping" ? "loader-circle" : "square"} tone="background" size="xs" />
               </BaseButton>
             </If>
             <If when={stop() === "hidden" || !empty()}>

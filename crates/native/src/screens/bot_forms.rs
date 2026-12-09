@@ -15,6 +15,7 @@ use else_wire::settings::ProfileChoice;
 use nsh_core::prelude::*;
 use uuid::Uuid;
 
+use super::categories::CategoryOption;
 use super::new_bot::{Providers, model_detail};
 use super::profile::{self, PickList, ProfileLists};
 use crate::api::CreateBotRequest;
@@ -74,6 +75,8 @@ enum Kind {
         /// The profile the owner picked; none while the bot follows the
         /// server's defaults.
         pick: Signal<Option<ProfileChoice>>,
+        /// The category the bot starts in; none for Unassigned.
+        category: Signal<Option<Uuid>>,
     },
     Edit {
         bot: Uuid,
@@ -152,6 +155,7 @@ impl BotForm {
             request,
             providers,
             pick,
+            category,
             ..
         } = self.kind
         else {
@@ -164,7 +168,7 @@ impl BotForm {
             request_id: Uuid::new_v4(),
             name: self.name.with_untracked(|n| n.trim().to_owned()),
             profile: providers.with_untracked(|p| p.created_with(pick.get_untracked())),
-            category_id: None,
+            category_id: known_category(category.get_untracked()),
             avatar: Some(untracked(|| self.avatar())),
         })
     }
@@ -180,10 +184,12 @@ impl BotForm {
                 start,
                 providers,
                 pick,
+                category,
                 ..
             } => {
                 !self.trimmed().is_empty()
                     || self.avatar() != start
+                    || known_category(category.get()).is_some()
                     || pick.with(|pick| providers.with(|p| p.changed(pick.as_ref())))
             }
             // Any change counts, an emptied name too, though it cannot be
@@ -270,8 +276,36 @@ pub struct BotFormState {
     pub colors: Vec<AvatarChoice>,
     /// New Bot's Model row; none for Edit Bot.
     pub model: Option<ModelRow>,
+    /// New Bot's Category field: Unassigned, then each category; empty
+    /// for Edit Bot and while the server has no categories.
+    pub categories: Vec<CategoryOption>,
     /// The server took the form: close the sheet (and show a new bot).
     pub done: Option<FormDone>,
+}
+
+/// `category` if the server still has it; a deleted one is Unassigned.
+fn known_category(category: Option<Uuid>) -> Option<Uuid> {
+    session::bots().with(|b| else_client::layout::known_category(&b.categories, category))
+}
+
+/// New Bot's Category choices: Unassigned, then the server's categories in
+/// the owner's order; none when the server has no categories, as the
+/// field then does not show.
+fn category_choices(picked: Option<Uuid>) -> Vec<CategoryOption> {
+    session::bots().with(|b| {
+        if b.categories.is_empty() {
+            return Vec::new();
+        }
+        let picked = else_client::layout::known_category(&b.categories, picked);
+        std::iter::once((None, "Unassigned".to_owned()))
+            .chain(b.categories.iter().map(|c| (Some(c.id), c.name.clone())))
+            .map(|(id, label)| CategoryOption {
+                id: id.map(|id: Uuid| id.to_string()),
+                label,
+                picked: picked == id,
+            })
+            .collect()
+    })
 }
 
 fn parse<T: serde::de::DeserializeOwned>(name: &str) -> Result<T, String> {
@@ -326,6 +360,7 @@ impl BotForms {
                 .map(|op| op.name.clone())
                 .unwrap_or_default();
             let pick = resumed.as_ref().and_then(|op| op.profile.clone());
+            let category = resumed.as_ref().and_then(|op| op.category_id);
             let request = match resumed {
                 Some(op) => Request::Unconfirmed {
                     op,
@@ -339,6 +374,7 @@ impl BotForms {
                     request: signal(request),
                     providers,
                     pick: signal(pick),
+                    category: signal(category),
                 },
                 name: signal(name),
                 shape: signal(start.shape),
@@ -400,6 +436,10 @@ impl BotForms {
                 })),
                 Kind::Edit { .. } => None,
             };
+            let categories = match f.kind {
+                Kind::New { category, .. } => category_choices(category.get()),
+                Kind::Edit { .. } => Vec::new(),
+            };
             BotFormState {
                 name: f.name.get(),
                 shape: wire_name(&avatar.shape),
@@ -430,6 +470,7 @@ impl BotForms {
                     })
                     .collect(),
                 model,
+                categories,
                 done: f.done.get(),
             }
         })
@@ -462,6 +503,30 @@ impl BotForms {
         let f = forms::get::<BotForm>(form)?;
         f.editable()?;
         f.color.set(parse(&color)?);
+        Ok(())
+    }
+
+    /// Picks the category New Bot creates the bot in (a `CategoryOption`'s
+    /// id), or Unassigned with none; refused while a create is out or
+    /// unconfirmed, or for a category the server does not have.
+    pub fn set_category(
+        form: u32,
+        category: Option<String>,
+        _cx: &mut ModuleCx,
+    ) -> Result<(), String> {
+        let f = forms::get::<BotForm>(form)?;
+        f.editable()?;
+        let Kind::New {
+            category: field, ..
+        } = f.kind
+        else {
+            return Err("Edit Bot has no category; Move to Category moves the bot.".to_owned());
+        };
+        let picked = category.map(|id| parse_id(&id, "category")).transpose()?;
+        if picked.is_some() && untracked(|| known_category(picked)).is_none() {
+            return Err("This category was deleted.".to_owned());
+        }
+        field.set(picked);
         Ok(())
     }
 
@@ -630,6 +695,7 @@ mod tests {
                 }),
                 providers: signal(Providers::Failed),
                 pick: signal(None),
+                category: signal(None),
             },
             name: signal("Ada".into()),
             shape: signal(avatar.shape),
@@ -687,6 +753,62 @@ mod tests {
         assert_ne!(next.request_id, Uuid::from_u128(7));
         assert_eq!(next.name, "Bea");
         assert_eq!(next.avatar, op.avatar);
+    }
+
+    fn named(id: u128, name: &str) -> else_wire::bots::Category {
+        else_wire::bots::Category {
+            id: Uuid::from_u128(id),
+            name: name.into(),
+            position: None,
+            created_at: chrono::DateTime::UNIX_EPOCH,
+            updated_at: chrono::DateTime::UNIX_EPOCH,
+        }
+    }
+
+    #[test]
+    fn a_new_bot_is_created_in_the_category_picked_while_it_exists() {
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        session::bots().update(|b| b.categories = vec![named(1, "Work"), named(2, "Home")]);
+        let (form, _) = resumed();
+        let Kind::New {
+            request, category, ..
+        } = form.kind
+        else {
+            unreachable!()
+        };
+        request.set(Request::Idle);
+        assert_eq!(
+            category_choices(None),
+            vec![
+                CategoryOption {
+                    id: None,
+                    label: "Unassigned".into(),
+                    picked: true
+                },
+                CategoryOption {
+                    id: Some(Uuid::from_u128(1).to_string()),
+                    label: "Work".into(),
+                    picked: false
+                },
+                CategoryOption {
+                    id: Some(Uuid::from_u128(2).to_string()),
+                    label: "Home".into(),
+                    picked: false
+                },
+            ]
+        );
+        category.set(Some(Uuid::from_u128(2)));
+        assert_eq!(
+            form.create_op().expect("New Bot").category_id,
+            Some(Uuid::from_u128(2))
+        );
+        // Deleted meanwhile: the bot goes to Unassigned.
+        session::bots().update(|b| b.categories = vec![named(1, "Work")]);
+        assert_eq!(form.create_op().expect("New Bot").category_id, None);
+        // Without categories the field does not show.
+        session::bots().update(|b| b.categories.clear());
+        assert_eq!(category_choices(None), Vec::new());
     }
 
     /// Whether a first send (`resend` false) or a resend of an unknown
