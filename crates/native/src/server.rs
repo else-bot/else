@@ -221,6 +221,31 @@ fn registry() -> Option<ProfileStore> {
     nsh_core::prelude::global::<Chosen>().get_untracked().0
 }
 
+/// Where the desktop keeps the latest page of each bot of the server at
+/// `origin`, in the registry's `desktop.<id>.conversations` folder, the
+/// GPUI app's format; none without the desktop's registry (the phone) or
+/// for a server not in it.
+pub(crate) fn saved_pages(
+    origin: &Origin,
+) -> Option<else_client::saved_conversations::SavedConversations> {
+    pages_in(&registry()?, origin)
+}
+
+fn pages_in(
+    store: &ProfileStore,
+    origin: &Origin,
+) -> Option<else_client::saved_conversations::SavedConversations> {
+    let registry = store.load().ok()?;
+    let server = registry
+        .servers
+        .iter()
+        .find(|server| server.profile.origin == *origin)?;
+    Some(else_client::saved_conversations::SavedConversations::new(
+        &store.saved_conversations_dir(server.id),
+        origin.as_str(),
+    ))
+}
+
 /// Keeps this app's servers in the desktop's registry at `profile` (its
 /// `desktop.json` path) from now on. Choosing the same one again does
 /// nothing (a hot update runs the app's start again); another one is
@@ -450,8 +475,15 @@ mod desktop {
 
     pub(super) fn forget(store: &ProfileStore, origin: &str) -> Result<Option<Profile>, String> {
         let mut registry = store.load()?;
+        let id = position(&registry, origin).map(|index| registry.servers[index].id);
         if removed(&mut registry, origin)? {
             store.save(&registry)?;
+        }
+        // Its saved pages go with it, as the GPUI app does.
+        if let Some(id) = id {
+            else_client::saved_conversations::SavedConversations::forget(
+                &store.saved_conversations_dir(id),
+            )?;
         }
         // What is in use now, as the file holds it.
         load(store)
@@ -461,6 +493,29 @@ mod desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_saved_server_keeps_its_pages_where_the_gpui_app_does_and_forgetting_it_removes_them() {
+        let dir = private_dir();
+        let store = ProfileStore::at(dir.path().join("desktop.json"));
+        let profile = registry_profile("https://home.example", 'A');
+        desktop::save(&store, &profile).unwrap();
+        let id = store.load().unwrap().servers[0].id;
+        let bot = uuid::Uuid::from_u128(7);
+        let page = r#"{"event_cursor":"srv:bot:1","items":[],"turns":[],
+            "activity":{"phase":"idle","active_turn_id":null,"queued_count":0}}"#;
+        let pages = pages_in(&store, &profile.origin).unwrap();
+        pages.save(bot, page, pages.ticket()).unwrap();
+        let file = dir
+            .path()
+            .join(format!("desktop.{id}.conversations"))
+            .join("https_3a_2f_2fhome_2eexample")
+            .join(format!("{bot}.json"));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), page);
+        assert!(pages_in(&store, &Origin::parse("https://other.example").unwrap()).is_none());
+        desktop::forget(&store, "https://home.example").unwrap();
+        assert!(!file.exists());
+    }
 
     fn registry_profile(origin: &str, key: char) -> Profile {
         Profile::parse(origin, &key.to_string().repeat(43)).unwrap()
