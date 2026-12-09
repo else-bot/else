@@ -1,0 +1,684 @@
+//! What TSX sees of the local installation, its server and the updaters.
+//! The launch is discovered once per process, from this process's
+//! environment and executable, as the GPUI app does at start.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
+use std::time::UNIX_EPOCH;
+
+use else_client::api::Client;
+use else_client::registry::Profile;
+use nsh_core::prelude::*;
+use tokio::sync::{oneshot, watch};
+
+use crate::launch::{KeyState, Launch, Limits, LocalServer, NoLocal, Phase, Step, this_machine};
+use crate::local::{Attempt, Card};
+use crate::runtime;
+use crate::updates::{self, Commands, Component, Snapshot, pane};
+use crate::window_frame::{self, Rect, Screen};
+
+fn launch() -> &'static Launch {
+    static LAUNCH: OnceLock<Launch> = OnceLock::new();
+    LAUNCH.get_or_init(|| {
+        let exe = std::env::current_exe().ok();
+        Launch::discover(crate::launch::launch_settings(), exe.as_deref())
+    })
+}
+
+/// The server on this machine the welcome screen offers.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct LocalInfo {
+    /// Its address without `http://`, as the card shows it.
+    pub address: String,
+    /// An installed server the app may start (`Local server`); otherwise
+    /// a development server it only connects to.
+    pub managed: bool,
+}
+
+/// Why there is no local server, as the welcome screen says it.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct NoLocalInfo {
+    pub title: String,
+    pub text: String,
+}
+
+/// What this process found on the machine at launch.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct LaunchInfo {
+    /// `this Mac` or `this machine`.
+    pub here: String,
+    /// The local server, if there is one to offer.
+    pub local: Option<LocalInfo>,
+    /// Why there is none, otherwise.
+    pub missing: Option<NoLocalInfo>,
+    /// The remote form's address from a launcher that names a server
+    /// elsewhere (`ELSE_API_URL`).
+    pub seed_address: Option<String>,
+    /// The remote form's owner key from that launcher.
+    pub seed_key: Option<String>,
+    /// The saved server in use is this installed server with its current
+    /// key: opening the app starts it again instead of only connecting.
+    pub owns_saved: bool,
+    /// The desktop profile (`…/desktop.json`) for `Session.useRegistry`,
+    /// found from the same settings; none when there is no place for one
+    /// (`Session.desktopProfile` then says why).
+    pub profile: Option<String>,
+}
+
+/// The local card while the welcome screen shows.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct LocalCard {
+    /// `connecting`, `starting` or `waiting` while an attempt runs.
+    pub phase: Option<String>,
+    /// Why the last attempt failed.
+    pub problem: Option<String>,
+    /// `loaded`, `missing` or `unreadable`.
+    pub key: String,
+    /// Why the key cannot be used, when it is unreadable.
+    pub key_problem: Option<String>,
+}
+
+/// The local server's address and owner key once it answered: what
+/// `Session.useServer` saves.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct LocalProfile {
+    pub address: String,
+    pub key: String,
+}
+
+fn missing(why: &NoLocal) -> NoLocalInfo {
+    let here = this_machine();
+    let (title, text) = match why {
+        NoLocal::AppOnly => (
+            "No server on this machine",
+            format!(
+                "Only the app is installed on {here}. Connect to your server on another machine, \
+                 or add a local server with: elsebot update --both"
+            ),
+        ),
+        NoLocal::NotInstalled => (
+            "No local server found",
+            format!("else.bot's server is not installed on {here}. Connect to a server elsewhere."),
+        ),
+        NoLocal::Explicit => (
+            "No local server configured",
+            "This session names no server on this machine. Connect to a server.".to_owned(),
+        ),
+        NoLocal::Refused(why) => ("The local installation cannot be used", why.clone()),
+    };
+    NoLocalInfo {
+        title: title.to_owned(),
+        text,
+    }
+}
+
+fn card() -> Signal<Card> {
+    global::<Card>()
+}
+
+thread_local! {
+    /// Dropping it abandons the running attempt at once.
+    static ABANDON: RefCell<Option<oneshot::Sender<()>>> = const { RefCell::new(None) };
+}
+
+fn key_state(local: &LocalServer) -> KeyState {
+    LocalServer::key_state(&local.key())
+}
+
+/// The installation on this machine and its local server.
+#[module]
+pub struct Local;
+
+#[module]
+impl Local {
+    /// What this process found on the machine at launch.
+    pub fn discover() -> LaunchInfo {
+        let launch = launch();
+        let (local, missing) = match &launch.local {
+            Ok(local) => (
+                Some(LocalInfo {
+                    address: local
+                        .origin()
+                        .as_str()
+                        .trim_start_matches("http://")
+                        .to_owned(),
+                    managed: local.manages_service(),
+                }),
+                None,
+            ),
+            Err(why) => (None, Some(missing(why))),
+        };
+        let owns_saved = match (&launch.local, &launch.store) {
+            (Ok(local), Ok(store)) => store.load().ok().is_some_and(|registry| {
+                registry
+                    .selected
+                    .and_then(|id| registry.find(id))
+                    .is_some_and(|saved| local.owns(&saved.profile))
+            }),
+            _ => false,
+        };
+        LaunchInfo {
+            here: this_machine().to_owned(),
+            local,
+            missing,
+            seed_address: launch
+                .remote_seed
+                .as_ref()
+                .map(|seed| seed.origin.clone())
+                .filter(|origin| !origin.is_empty()),
+            seed_key: launch
+                .remote_seed
+                .as_ref()
+                .and_then(|seed| seed.token.as_ref())
+                .map(|token| token.expose().to_owned()),
+            owns_saved,
+            profile: launch
+                .store
+                .as_ref()
+                .ok()
+                .map(|store| store.path().display().to_string()),
+        }
+    }
+
+    /// The local card, live.
+    pub fn card(_cx: &mut ModuleCx) -> Memo<LocalCard> {
+        if let Ok(local) = &launch().local
+            && card().with_untracked(|card| card.key.is_none())
+        {
+            let key = key_state(local);
+            card().update(|card| card.key = Some(key));
+        }
+        computed(|| {
+            card().with(|card| {
+                let (key, key_problem) = match &card.key {
+                    Some(KeyState::Loaded) => ("loaded", None),
+                    Some(KeyState::Unreadable(why)) => ("unreadable", Some(why.clone())),
+                    Some(KeyState::Missing) | None => ("missing", None),
+                };
+                let (phase, problem) = match &card.attempt {
+                    Attempt::Idle => (None, None),
+                    Attempt::Running { phase, .. } => (
+                        Some(match phase {
+                            Phase::Connecting => "connecting",
+                            Phase::Starting => "starting",
+                            Phase::Waiting => "waiting",
+                        }),
+                        None,
+                    ),
+                    Attempt::Failed(why) => (None, Some(why.clone())),
+                };
+                LocalCard {
+                    phase: phase.map(str::to_owned),
+                    problem,
+                    key: key.to_owned(),
+                    key_problem,
+                }
+            })
+        })
+    }
+
+    /// Connects to the local server, starting an installed one that does
+    /// not answer and waiting for it; resolves with its address and key
+    /// for `Session.useServer`, or `null` when the attempt was abandoned
+    /// or another one is running. Rejects with what went wrong, which the
+    /// card says too.
+    pub async fn start() -> Result<Option<LocalProfile>, String> {
+        let local = match &launch().local {
+            Ok(local) => local.clone(),
+            Err(why) => return Err(missing(why).text),
+        };
+        let key = local.key();
+        let token = match key {
+            Ok(token) => token,
+            Err(err) => {
+                card().update(|card| card.refuse(LocalServer::key_state(&Err(err.clone())), &err));
+                return Err(err.to_string());
+            }
+        };
+        let mut revision = None;
+        card().update(|card| revision = card.begin(KeyState::Loaded));
+        let Some(revision) = revision else {
+            return Ok(None);
+        };
+        let client = match Client::new(local.origin().clone(), &token, runtime::handle().clone()) {
+            Ok(client) => Arc::new(client),
+            Err(why) => {
+                card().update(|card| {
+                    card.finish(revision, KeyState::Loaded, Err(why.clone()));
+                });
+                return Err(why);
+            }
+        };
+        let (abandon, mut abandoned) = oneshot::channel();
+        ABANDON.with(|slot| *slot.borrow_mut() = Some(abandon));
+        let mut steps = local.connect(client, runtime::handle(), Limits::default());
+        let outcome = loop {
+            let step = tokio::select! {
+                step = steps.recv() => step,
+                _ = &mut abandoned => return Ok(None),
+            };
+            match step {
+                Some(Step::Phase(phase)) => {
+                    let mut current = false;
+                    card().update(|card| current = card.progress(revision, phase));
+                    if !current {
+                        return Ok(None);
+                    }
+                }
+                Some(Step::Done(result)) => break result.map_err(|err| err.to_string()),
+                None => break Err("The local connection was interrupted.".into()),
+            }
+        };
+        let key = key_state(&local);
+        let mut current = false;
+        card().update(|card| current = card.finish(revision, key, outcome.clone()));
+        if !current {
+            return Ok(None);
+        }
+        outcome.map(|()| {
+            Some(LocalProfile {
+                address: local.origin().as_str().to_owned(),
+                key: token.expose().to_owned(),
+            })
+        })
+    }
+
+    /// Abandons the attempt running, if any, and forgets the last failure:
+    /// the owner went to the remote form.
+    pub fn abandon(_cx: &mut ModuleCx) {
+        ABANDON.with(|slot| drop(slot.borrow_mut().take()));
+        card().update(Card::abandon);
+    }
+}
+
+/// One updater's state, as the Settings Updates pane shows it.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct UpdatePane {
+    pub heading: String,
+    pub heading_detail: String,
+    pub title: String,
+    pub description: String,
+    /// The status icon's name (`check`, `download`, `triangle-alert`, …).
+    pub icon: String,
+    /// `muted`, `foreground`, `success`, `warning` or `danger`.
+    pub tone: String,
+    /// A spinner instead of the icon.
+    pub loading: bool,
+    pub versions: Option<String>,
+    pub primary: Option<UpdateAction>,
+    pub blocker: Option<UpdateNotice>,
+    /// The installer's output, without terminal escapes.
+    pub output: String,
+    pub output_relevant: bool,
+    pub output_opens: bool,
+    pub output_status: String,
+    /// The operation's kind: the pane's output toggle starts over when it
+    /// changes.
+    pub operation: String,
+    /// `Stable releases` or `Dev builds of main`; none when this copy's
+    /// updates are managed elsewhere.
+    pub source: Option<String>,
+    /// When releases were last checked, in milliseconds since 1970.
+    pub checked_at: Option<f64>,
+    /// Nothing is installing or restarting.
+    pub idle: bool,
+    pub checking: bool,
+    /// The app's restart is scheduled: the app quits so it can reopen.
+    pub restart_scheduled: bool,
+}
+
+/// The pane's one primary action.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct UpdateAction {
+    pub label: String,
+    /// `check`, `install` or `restart`.
+    pub action: String,
+    pub disabled: bool,
+}
+
+/// Why an available update waits.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct UpdateNotice {
+    pub label: String,
+    pub detail: String,
+    pub icon: String,
+    pub tone: String,
+}
+
+fn icon_name(icon: pane::Icon) -> &'static str {
+    match icon {
+        pane::Icon::ShieldCheck => "shield-check",
+        pane::Icon::RefreshCw => "refresh-cw",
+        pane::Icon::Check => "check",
+        pane::Icon::TriangleAlert => "triangle-alert",
+        pane::Icon::RotateCw => "rotate-cw",
+        pane::Icon::Download => "download",
+        pane::Icon::Laptop => "laptop",
+        pane::Icon::Clock => "clock",
+    }
+}
+
+fn tone_name(tone: pane::Tone) -> &'static str {
+    match tone {
+        pane::Tone::Muted => "muted",
+        pane::Tone::Foreground => "foreground",
+        pane::Tone::Success => "success",
+        pane::Tone::Warning => "warning",
+        pane::Tone::Danger => "danger",
+    }
+}
+
+fn operation_name(operation: &updates::Operation) -> &'static str {
+    use updates::Operation as O;
+    match operation {
+        O::Idle => "idle",
+        O::Preparing => "preparing",
+        O::Installing => "installing",
+        O::Ready { .. } => "ready",
+        O::Failed(_) => "failed",
+        O::Unconfirmed(_) => "unconfirmed",
+        O::PastFailure(_) => "pastFailure",
+        O::Restarting => "restarting",
+        O::RestartScheduled => "restartScheduled",
+        O::RestartFailed(_) => "restartFailed",
+    }
+}
+
+/// What an updater is for: `app`, `server` (the local installation's) or
+/// a saved server's origin.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Target {
+    App,
+    LocalServer,
+    Remote(String),
+}
+
+impl Target {
+    fn parse(target: &str) -> Self {
+        match target {
+            "app" => Self::App,
+            "server" => Self::LocalServer,
+            origin => Self::Remote(origin.to_owned()),
+        }
+    }
+}
+
+fn update_pane(snapshot: &Snapshot, target: &Target, name: Option<&str>) -> UpdatePane {
+    let running = format!("v{}", env!("ELSE_VERSION"));
+    let (kind, installed, remote) = match target {
+        Target::App => (pane::Target::App, Some(running.as_str()), false),
+        Target::LocalServer => (pane::Target::Server, snapshot.installed.as_deref(), false),
+        Target::Remote(_) => (pane::Target::Server, snapshot.installed.as_deref(), true),
+    };
+    let view = pane::pane(
+        snapshot,
+        kind,
+        name.unwrap_or("The server"),
+        installed,
+        remote,
+    );
+    UpdatePane {
+        heading: view.heading.to_owned(),
+        heading_detail: view.heading_detail.to_owned(),
+        title: view.status.title,
+        description: view.status.description,
+        icon: icon_name(view.status.icon).to_owned(),
+        tone: tone_name(view.status.tone).to_owned(),
+        loading: view.loading,
+        versions: view.versions,
+        primary: view.primary.map(|primary| UpdateAction {
+            label: primary.label,
+            action: match primary.action {
+                pane::Action::Check => "check",
+                pane::Action::Install => "install",
+                pane::Action::Restart => "restart",
+            }
+            .to_owned(),
+            disabled: primary.disabled,
+        }),
+        blocker: view.blocker.map(|notice| UpdateNotice {
+            label: notice.label.to_owned(),
+            detail: notice.detail,
+            icon: icon_name(notice.icon).to_owned(),
+            tone: tone_name(notice.tone).to_owned(),
+        }),
+        output: snapshot.output.clone(),
+        output_relevant: view.output_relevant,
+        output_opens: view.output_opens,
+        output_status: view.output_status.to_owned(),
+        operation: operation_name(&snapshot.operation).to_owned(),
+        source: view.source.map(str::to_owned),
+        checked_at: snapshot
+            .checked_at
+            .and_then(|at| at.duration_since(UNIX_EPOCH).ok())
+            .map(|since| since.as_millis() as f64),
+        idle: view.idle,
+        checking: matches!(snapshot.check, updates::Check::Checking),
+        restart_scheduled: matches!(snapshot.operation, updates::Operation::RestartScheduled),
+    }
+}
+
+struct Updater {
+    commands: Commands,
+    states: watch::Receiver<Snapshot>,
+    /// The task copying its snapshots into [`Snapshots`]; it ends with the
+    /// screen that last watched it.
+    bridge: Option<Spawned<()>>,
+}
+
+/// Every watched updater's latest snapshot, by target.
+#[derive(Clone, Default)]
+struct Snapshots(HashMap<Target, Snapshot>);
+
+thread_local! {
+    static UPDATERS: RefCell<HashMap<Target, Updater>> = RefCell::new(HashMap::new());
+}
+
+fn start_updater(target: &Target) -> Result<Updater, String> {
+    let handle = runtime::handle();
+    let (commands, states) = match target {
+        Target::App => updates::start_component(launch(), Component::App, handle),
+        Target::LocalServer => updates::start_component(launch(), Component::Server, handle),
+        Target::Remote(origin) => {
+            let store = launch().store.clone()?;
+            let registry = store.load()?;
+            let wanted = else_client::registry::Origin::parse(origin)?;
+            let Profile { origin, token } = registry
+                .servers
+                .iter()
+                .find(|saved| saved.profile.origin == wanted)
+                .map(|saved| saved.profile.clone())
+                .ok_or_else(|| format!("{origin} is not a saved server."))?;
+            let client = Client::new(origin, &token, handle.clone())?;
+            updates::start_remote(Arc::new(client), handle)
+        }
+    };
+    Ok(Updater {
+        commands,
+        states,
+        bridge: None,
+    })
+}
+
+fn commands(target: &str) -> Result<Commands, String> {
+    UPDATERS.with(|updaters| {
+        updaters
+            .borrow()
+            .get(&Target::parse(target))
+            .map(|updater| updater.commands.clone())
+            .ok_or_else(|| "Open the Updates pane first.".to_owned())
+    })
+}
+
+/// The app's, the local server's and the saved servers' updates. Each
+/// target's updater starts the first time it is watched and runs while
+/// the app does: it checks for releases on start and every 4 hours.
+#[module]
+pub struct Updates;
+
+#[module]
+impl Updates {
+    /// The pane for `target` (`app`, `server` for the local installation's,
+    /// or a saved server's origin), live. `name` is the server's name in
+    /// the pane's wording (`The server` without it).
+    pub fn watch(
+        target: String,
+        name: Option<String>,
+        _cx: &mut ModuleCx,
+    ) -> Result<Memo<UpdatePane>, String> {
+        let target = Target::parse(&target);
+        let mut states = UPDATERS.with(|updaters| -> Result<_, String> {
+            let mut updaters = updaters.borrow_mut();
+            if !updaters.contains_key(&target) {
+                updaters.insert(target.clone(), start_updater(&target)?);
+            }
+            let updater = updaters.get_mut(&target).expect("inserted above");
+            if let Some(bridge) = updater.bridge.take() {
+                bridge.cancel();
+            }
+            Ok(updater.states.clone())
+        })?;
+        let snapshots = global::<Snapshots>();
+        let key = target.clone();
+        let bridge = spawn(async move {
+            loop {
+                let snapshot = states.borrow_and_update().clone();
+                snapshots.update(|all| {
+                    all.0.insert(key.clone(), snapshot);
+                });
+                if states.changed().await.is_err() {
+                    return;
+                }
+            }
+        });
+        UPDATERS.with(|updaters| {
+            if let Some(updater) = updaters.borrow_mut().get_mut(&target) {
+                updater.bridge = Some(bridge);
+            }
+        });
+        Ok(computed(move || {
+            snapshots.with(|all| match all.0.get(&target) {
+                Some(snapshot) => update_pane(snapshot, &target, name.as_deref()),
+                None => update_pane(&Snapshot::initial(), &target, name.as_deref()),
+            })
+        }))
+    }
+
+    /// Checks for a release again; throws why it cannot now.
+    pub fn check(target: String) -> Result<(), String> {
+        commands(&target)?.check()
+    }
+
+    /// Installs the release the last check offers; throws why it cannot.
+    pub fn install(target: String) -> Result<(), String> {
+        commands(&target)?.install()
+    }
+
+    /// Restarts into the installed app; throws why it cannot.
+    pub fn restart(target: String) -> Result<(), String> {
+        commands(&target)?.restart()
+    }
+}
+
+/// A display as TSX's `displays()` gives it: its id and its area.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct FrameDisplay {
+    pub id: String,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// Where the main window opens: windowed bounds in screen coordinates.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct FramePlacement {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub full_screen: bool,
+}
+
+/// The connected displays with their CoreGraphics UUIDs, and where the
+/// frame file is: none off macOS or without a profile.
+fn frame_screens(displays: &[FrameDisplay]) -> Option<(std::path::PathBuf, Vec<(String, Screen)>)> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let path = launch().store.as_ref().ok()?.window_path();
+    let uuids = window_frame::display_uuids();
+    let screens = displays
+        .iter()
+        .filter_map(|display| {
+            let uuid = uuids.iter().find(|(id, _)| *id == display.id)?.1;
+            let bounds = Rect {
+                x: display.x as f32,
+                y: display.y as f32,
+                width: display.width as f32,
+                height: display.height as f32,
+            };
+            Some((display.id.clone(), Screen { uuid, bounds }))
+        })
+        .collect();
+    Some((path, screens))
+}
+
+/// The main window's frame on macOS, kept in the GPUI app's
+/// `desktop.window.json`.
+#[module]
+pub struct WindowFrame;
+
+#[module]
+impl WindowFrame {
+    /// Where the window opens, from the saved frame: none off macOS, with
+    /// nothing saved, or when its display is gone.
+    pub fn restore(displays: Vec<FrameDisplay>) -> Option<FramePlacement> {
+        let (path, screens) = frame_screens(&displays)?;
+        let screens: Vec<Screen> = screens.into_iter().map(|(_, screen)| screen).collect();
+        let placed = window_frame::place(window_frame::read(&path)?, &screens)?;
+        Some(FramePlacement {
+            x: f64::from(placed.bounds.x),
+            y: f64::from(placed.bounds.y),
+            width: f64::from(placed.bounds.width),
+            height: f64::from(placed.bounds.height),
+            full_screen: placed.full_screen,
+        })
+    }
+
+    /// Saves the window's frame on display `display` (one of `displays`).
+    pub fn remember(placement: FramePlacement, display: String, displays: Vec<FrameDisplay>) {
+        let Some((path, screens)) = frame_screens(&displays) else {
+            return;
+        };
+        let Some((_, screen)) = screens.into_iter().find(|(id, _)| *id == display) else {
+            return;
+        };
+        let bounds = Rect {
+            x: placement.x as f32,
+            y: placement.y as f32,
+            width: placement.width as f32,
+            height: placement.height as f32,
+        };
+        let frame = window_frame::Frame::capture(bounds, placement.full_screen, screen);
+        // As in the GPUI app, a frame that cannot be saved only opens the
+        // window at its default place next time.
+        let _ = window_frame::save(&path, frame);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_local_states_name_the_next_step() {
+        assert!(
+            missing(&NoLocal::AppOnly)
+                .text
+                .ends_with("or add a local server with: elsebot update --both")
+        );
+        assert_eq!(missing(&NoLocal::Refused("why".into())).text, "why");
+    }
+}

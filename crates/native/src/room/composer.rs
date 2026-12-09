@@ -46,6 +46,21 @@ pub(super) struct Quote {
     pub(super) text: String,
 }
 
+/// The quote of message `item` when `row` is it: all of its text, or the
+/// `passage` of it the owner selected (none selected quotes it all).
+fn quote_of(row: Row, item: Uuid, passage: Option<&str>) -> Option<Quote> {
+    let (author, text) = match row {
+        Row::Owner { id, text, .. } if id == item => (Author::Owner, text),
+        Row::Bot { id, text, .. } if id == item => (Author::Bot, text),
+        _ => return None,
+    };
+    let text = match passage.map(str::trim) {
+        Some(passage) if !passage.is_empty() => passage.to_owned(),
+        _ => text,
+    };
+    Some(Quote { author, text })
+}
+
 /// The composer's message and the request ID it is sent under. A send
 /// whose outcome is unknown keeps both: sending the same text and files
 /// again repeats it under that ID, so the server cannot post it twice; any
@@ -180,21 +195,16 @@ impl Room {
 
     /// Sets the message the next one replies to: message `item` of the chat.
     pub fn reply_to(&self, item: Option<Uuid>) {
-        let quote = match item {
-            None => None,
-            Some(item) => self.find_row(|row| match row {
-                Row::Owner { id, text, .. } if id == item => Some(Quote {
-                    author: Author::Owner,
-                    text,
-                }),
-                Row::Bot { id, text, .. } if id == item => Some(Quote {
-                    author: Author::Bot,
-                    text,
-                }),
-                _ => None,
-            }),
-        };
+        let quote = item.and_then(|item| self.find_row(|row| quote_of(row, item, None)));
         self.quote.set(quote);
+    }
+
+    /// Sets the next message to reply to `passage`, the part of message
+    /// `item` the owner selected (Primary+Shift+C).
+    pub fn reply_to_passage(&self, item: Uuid, passage: &str) {
+        if let Some(quote) = self.find_row(|row| quote_of(row, item, Some(passage))) {
+            self.quote.set(Some(quote));
+        }
     }
 
     /// Picks photos (`photos`) or files (`files`) for the next message and
@@ -230,29 +240,49 @@ impl Room {
         }
         for picked in picked {
             if picked.status == PickedStatus::TooLarge || picked.len > MAX_FILE_BYTES as u64 {
-                self.attach_notice.try_set(Some(format!(
-                    "{} is larger than {} MB.",
-                    picked.name,
-                    MAX_FILE_BYTES / (1024 * 1024)
-                )));
+                self.too_large(&picked.name);
                 continue;
             }
-            let data = Arc::new(picked.data.bytes().to_vec());
-            let file = Attachment {
-                id: Uuid::new_v4(),
-                name: picked.name,
-                media_type: picked.mime,
-                size: data.len() as u64,
-            };
-            session::try_update(self.pending, |p| {
-                p.push(Pending {
-                    file: file.clone(),
-                    upload: Upload::Uploading,
-                })
-            });
-            self.upload(file, data);
+            self.add_file(picked.name, picked.mime, picked.data.bytes().to_vec());
         }
         Ok(())
+    }
+
+    /// Says `name` is too large to send.
+    pub(super) fn too_large(&self, name: &str) {
+        self.attach_notice.try_set(Some(format!(
+            "{name} is larger than {} MB.",
+            MAX_FILE_BYTES / (1024 * 1024)
+        )));
+    }
+
+    /// Adds a file to the next message and starts its upload; refused with
+    /// a notice past the most files a message carries or the largest file.
+    pub(super) fn add_file(&self, name: String, media_type: String, data: Vec<u8>) {
+        if self.pending.with_untracked(Vec::len) >= MAX_FILES {
+            self.attach_notice.try_set(Some(format!(
+                "A message carries at most {MAX_FILES} files."
+            )));
+            return;
+        }
+        if data.len() > MAX_FILE_BYTES {
+            self.too_large(&name);
+            return;
+        }
+        let data = Arc::new(data);
+        let file = Attachment {
+            id: Uuid::new_v4(),
+            name,
+            media_type,
+            size: data.len() as u64,
+        };
+        session::try_update(self.pending, |p| {
+            p.push(Pending {
+                file: file.clone(),
+                upload: Upload::Uploading,
+            })
+        });
+        self.upload(file, data);
     }
 
     /// Uploads one picked file and records how it went.
@@ -317,5 +347,42 @@ impl Room {
     pub fn remove_file(&self, file: Uuid) {
         self.pending
             .update(|p| p.retain(|item| item.file.id != file));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reply_quotes_the_selected_passage_or_the_whole_message() {
+        let id = Uuid::from_u128(4);
+        let bot = || Row::Bot {
+            id,
+            text: "First line.\nSecond line.".into(),
+            files: vec![],
+            streaming: false,
+            reaction: None,
+        };
+        assert_eq!(
+            quote_of(bot(), id, Some("  Second line. ")),
+            Some(Quote {
+                author: Author::Bot,
+                text: "Second line.".into()
+            })
+        );
+        assert_eq!(
+            quote_of(bot(), id, Some(" ")),
+            Some(Quote {
+                author: Author::Bot,
+                text: "First line.\nSecond line.".into()
+            })
+        );
+        assert_eq!(quote_of(bot(), Uuid::from_u128(5), Some("First")), None);
+        let note = Row::Note {
+            id,
+            text: "Stopped".into(),
+        };
+        assert_eq!(quote_of(note, id, None), None);
     }
 }
