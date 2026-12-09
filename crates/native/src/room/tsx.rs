@@ -167,6 +167,24 @@ impl Chats {
         Ok(())
     }
 
+    /// Adds a pasted or dropped file, with its bytes, to the next message;
+    /// a picture without a name is named `image_N`.
+    pub fn attach_data(
+        bot: String,
+        name: String,
+        media_type: String,
+        data: Vec<u8>,
+        _cx: &mut ModuleCx,
+    ) -> Result<(), String> {
+        room(parse_id(&bot, "bot")?)?.attach_data(name, media_type, data);
+        Ok(())
+    }
+
+    /// Adds the local files of `uris` (`file:` URLs) to the next message.
+    pub fn attach_paths(bot: String, uris: Vec<String>, _cx: &mut ModuleCx) -> Result<(), String> {
+        room(parse_id(&bot, "bot")?)?.attach_paths(uris)
+    }
+
     /// Takes a picked file out of the next message.
     pub fn remove_file(bot: String, file: String, _cx: &mut ModuleCx) -> Result<(), String> {
         let file = parse_id(&file, "file")?;
