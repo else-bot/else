@@ -6,6 +6,7 @@
 import { cleanup, computed, type InputRef, keymap, signal, Text, View } from "nsh";
 import { Button as BaseButton, Input } from "nsh/base";
 import { BotAvatar, type ChatState, Chats, type MentionOffer } from "else-native";
+import { keptDraft } from "../drafts";
 import { focusSidebar, registerComposer } from "../store";
 import { IconButton } from "../ui/Button";
 import { alertProblem } from "../ui/Dialog";
@@ -14,7 +15,7 @@ import { Chip } from "./Files";
 
 export function Composer(props: { bot: string; state: ChatState }) {
   const composer = () => props.state.composer;
-  const draft = signal("");
+  const draft = keptDraft(props.bot);
   // The selection (UTF-16 units) and whether an input method composes: a
   // mention is offered only at a plain caret.
   const selection = signal({ start: 0, end: 0 });
