@@ -244,6 +244,9 @@ fn a_task_answer_is_a_card_and_its_open_ask_waits_here_too() {
         &exchange.kind,
         ExchangeKind::Answered { answer, .. } if answer == "Three spaces found."
     ));
+    assert_eq!(exchange.activity, Activity::NeedsYou, "its ask is open");
+    assert_eq!(exchange.activity.label(), "Needs you");
+    assert!(exchange.activity.opens(false));
     assert!(
         matches!(&asks(&conversation)[..], [Ask::Notice(n)] if n.summary == "Pick one of the three.")
     );
@@ -495,4 +498,68 @@ fn a_turn_whose_model_cannot_run_offers_another_model() {
         panic!("expected the owner's message with its outcome");
     };
     assert!(outcome.switch_model);
+}
+
+#[test]
+fn a_task_reply_that_needs_nothing_folds_to_its_line_for_the_owner() {
+    let mut conversation = conversation();
+    apply(
+        &mut conversation,
+        5,
+        json!({ "event": "item.upsert", "data": { "item": {
+            "id": "00000000-0000-0000-0000-000000000011", "seq": 2, "turn_id": TURN,
+            "request_id": null, "kind": "status", "text": "Booked the room.",
+            "provider_id": null,
+            "bot_reply": {
+                "sender_bot_id": "00000000-0000-0000-0000-00000000000d",
+                "sender_name": "Scout", "prompt": "Book a room.",
+                "status": "completed", "owner_need": "fyi",
+                "owner_line": "Room 4 is yours on Friday.",
+            },
+        }}}),
+    );
+    let Some(Row::Exchange(exchange)) = rows(&conversation).pop() else {
+        panic!("an exchange row")
+    };
+    assert_eq!(exchange.activity, Activity::Fyi);
+    assert_eq!(exchange.activity.label(), "FYI");
+    assert_eq!(
+        exchange.owner_line.as_deref(),
+        Some("Room 4 is yours on Friday.")
+    );
+    assert!(
+        !exchange.activity.opens(false),
+        "another bot's reply waits on one line"
+    );
+    assert!(
+        exchange.activity.opens(true),
+        "this bot's own reply shows open"
+    );
+}
+
+#[test]
+fn a_received_task_shows_its_turn_at_work() {
+    let mut conversation = conversation();
+    apply(
+        &mut conversation,
+        5,
+        json!({ "event": "item.upsert", "data": { "item": {
+            "id": "00000000-0000-0000-0000-000000000012", "seq": 2, "turn_id": TURN,
+            "request_id": null, "kind": "status", "text": "",
+            "provider_id": null,
+            "bot_task": {
+                "sender_bot_id": "00000000-0000-0000-0000-00000000000d",
+                "sender_name": "Scout", "prompt": "Summarise the thread.",
+            },
+        }}}),
+    );
+    let Some(Row::Exchange(exchange)) = rows(&conversation).pop() else {
+        panic!("an exchange row")
+    };
+    assert!(matches!(
+        &exchange.kind,
+        ExchangeKind::Received { reason: None, .. }
+    ));
+    assert!(!exchange.activity.settled());
+    assert_eq!(exchange.activity.label(), "Working");
 }
