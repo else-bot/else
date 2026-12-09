@@ -12,9 +12,6 @@ use crate::session;
 /// What a restore's confirmation says.
 pub const RESTORE_NOTE: &str =
     "This saves a new version of the rules. The bot follows it from its next turn.";
-pub const RULES_NOTE: &str = "Ask the bot in the chat to add, change or remove a rule.";
-pub const HISTORY_NOTE: &str = "Open a version to see what changed, and to undo or restore it.";
-pub const NO_RULES: &str = "No rules right now.";
 
 fn when(at: DateTime<Utc>) -> String {
     let local = at.with_timezone(&Local);

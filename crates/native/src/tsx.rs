@@ -1,7 +1,6 @@
 //! What TSX imports from `else-native`: the saved servers, the connected
 //! server's state as accessors, and the calls that change them. The state
-//! stays in Rust ([`crate::session`]), so Rust and TSX screens read the
-//! same signals.
+//! stays in Rust ([`crate::session`]); TSX reads its signals.
 
 use std::collections::HashSet;
 

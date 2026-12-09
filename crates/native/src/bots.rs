@@ -139,14 +139,6 @@ pub enum Line {
     Bot { key: String, row: BotRow },
 }
 
-impl Line {
-    pub fn key(&self) -> &str {
-        match self {
-            Self::Header { key, .. } | Self::Bot { key, .. } => key,
-        }
-    }
-}
-
 /// The bot list as the desktop's sidebar lays it out (else_client::layout):
 /// the main bot, the bots waiting on the owner oldest request first, then
 /// each category in the owner's order and the unassigned bots. Without

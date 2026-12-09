@@ -1,6 +1,6 @@
 //! A bot's details, as the desktop's right panel shows them: the wording
 //! of its rows and of its lists (routines, reminders, what it watches and
-//! what wakes it), shared by the Rust screen and TSX.
+//! what wakes it), for the `Details` module TSX imports.
 
 use chrono::{DateTime, Local, NaiveDate, Utc};
 use else_wire::conversation::BotExtras;
@@ -16,14 +16,8 @@ use uuid::Uuid;
 use super::model::{ProfileInfo, summary};
 use crate::session::Bots;
 
-/// Under the Model and Rules rows.
-pub const RULES_NOTE: &str = "Rules are what the bot does whenever something happens. Ask it in the chat to add or change one.";
-
 /// Under the Mute switch, unless the last change failed.
 pub const MUTE_NOTE: &str = "A muted bot shows as unread only while it waits on you.";
-
-/// What Delete Bot's confirmation says.
-pub const DELETE_BOT: &str = "Any work in progress stops and the bot leaves your list. Its history, memory and files are kept.";
 
 pub const ROUTINES_EMPTY: &str = "No routines yet. Ask the bot in the chat to do something on a schedule, for example \"every weekday at 9, summarize my unread mail\".";
 pub const REMINDERS_EMPTY: &str = "No reminders. Ask the bot to do something once, later, for example \"in 6 hours, check how Scout is doing\".";

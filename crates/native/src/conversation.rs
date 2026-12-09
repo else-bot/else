@@ -4,7 +4,6 @@
 //! the shared `else_client::model::Conversation` the desktop uses too.
 
 use else_client::model::Conversation;
-use else_wire::bots::Phase;
 use else_wire::email::TurnMail;
 use else_wire::items::{Attachment, BotReplyStatus, Item, ItemKind, MessagePart, ReactionKind};
 use else_wire::notices::{OwnerNotice, OwnerNoticeStatus};
@@ -141,14 +140,6 @@ impl Row {
             Self::Mail { turn, .. } => format!("mail-{turn}"),
         }
     }
-}
-
-/// Whether the bot is replying or has replies queued.
-pub fn busy(conversation: &Conversation) -> bool {
-    conversation
-        .activity
-        .as_ref()
-        .is_some_and(|activity| !matches!(activity.phase, Phase::Idle | Phase::Unknown))
 }
 
 /// The bot's current turn, while it works or waits (on the owner, a job or

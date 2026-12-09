@@ -307,157 +307,6 @@ fn parse<T: serde::de::DeserializeOwned>(name: &str) -> Result<T, String> {
         .map_err(|_| format!("{name} is not an avatar choice."))
 }
 
-/// Opens a New Bot form: no name, a random avatar, and the server's
-/// default model once its providers have loaded.
-pub fn open_new() -> Result<u32, String> {
-    let client = session::current()?.client.clone();
-    Ok(forms::open(move || {
-        let start = random_avatar();
-        let providers = signal(Providers::Loading);
-        let model = signal(None::<ProfileChoice>);
-        let first_model = signal(None::<ProfileChoice>);
-        spawn(async move {
-            let loaded = match client.capabilities().await {
-                Ok(caps) => Providers::Loaded {
-                    offered: caps.offered(),
-                    defaults: caps.defaults,
-                },
-                Err(_) => Providers::Failed,
-            };
-            // Shown as the catalog applies the defaults now. When that
-            // differs from the raw defaults, the shown one is sent.
-            if let Providers::Loaded { offered, defaults } = &loaded {
-                let shown = defaults.as_ref().and_then(|wanted| {
-                    offered
-                        .iter()
-                        .find(|p| p.state.id == wanted.provider_id)
-                        .and_then(|p| p.choice(Some(wanted)))
-                });
-                first_model.try_set(shown.clone());
-                model.try_set(shown);
-            }
-            providers.try_set(loaded);
-        });
-        BotForm {
-            kind: Kind::New {
-                start,
-                request: signal(Request::Idle),
-                providers,
-                model,
-                first_model,
-                picked: signal(false),
-            },
-            name: signal(String::new()),
-            shape: signal(start.shape),
-            color: signal(start.color),
-            done: signal(None),
-        }
-    }))
-}
-
-/// Opens an Edit Bot form on `bot`'s name and avatar.
-pub fn open_edit(bot: Uuid) -> Result<u32, String> {
-    session::current()?;
-    let found = session::bots().with_untracked(|b| b.list.iter().find(|it| it.id == bot).cloned());
-    let found = found.ok_or_else(|| "This bot was deleted.".to_owned())?;
-    Ok(forms::open(move || BotForm {
-        kind: Kind::Edit {
-            bot,
-            saved: (signal(found.name.clone()), found.avatar),
-            request: signal(Request::Idle),
-        },
-        name: signal(found.name.clone()),
-        shape: signal(found.avatar.shape),
-        color: signal(found.avatar.color),
-        done: signal(None),
-    }))
-}
-
-/// The form's state, live.
-pub fn state(form: u32) -> Result<Memo<BotFormState>, String> {
-    forms::state::<BotForm, _>(form, |f| {
-        let avatar = f.avatar();
-        let busy = f.busy();
-        let action = match (f.kind, busy) {
-            (Kind::New { .. }, false) => "Create",
-            (Kind::New { .. }, true) => "Creating…",
-            (Kind::Edit { .. }, false) => "Save",
-            (Kind::Edit { .. }, true) => "Saving…",
-        };
-        let model = match f.kind {
-            Kind::New {
-                providers, model, ..
-            } => Some(providers.with(|providers| {
-                let picked = model.get();
-                let (detail, opens) = match providers {
-                    Providers::Loading => model_detail(None, picked.as_ref()),
-                    Providers::Failed => model_detail(Some(Err(())), picked.as_ref()),
-                    Providers::Loaded { offered, .. } => {
-                        model_detail(Some(Ok(offered)), picked.as_ref())
-                    }
-                };
-                ModelRow { detail, opens }
-            })),
-            Kind::Edit { .. } => None,
-        };
-        BotFormState {
-            name: f.name.get(),
-            shape: wire_name(&avatar.shape),
-            color: wire_name(&avatar.color),
-            action: action.to_owned(),
-            ready: f.ready(),
-            closing: f.closing().name().to_owned(),
-            problem: f.problem(),
-            shapes: AvatarShape::ALL
-                .iter()
-                .map(|shape| AvatarChoice {
-                    id: wire_name(shape),
-                    label: shape.label().to_owned(),
-                    picked: *shape == avatar.shape,
-                    rgb: String::new(),
-                    edge: false,
-                })
-                .collect(),
-            colors: AvatarColor::ALL
-                .iter()
-                .map(|color| AvatarChoice {
-                    id: wire_name(color),
-                    label: color.label().to_owned(),
-                    picked: *color == avatar.color,
-                    rgb: format!("#{:06x}", color.rgb()),
-                    edge: *color == AvatarColor::White,
-                })
-                .collect(),
-            model,
-            done: f.done.get(),
-        }
-    })
-}
-
-/// The owner typed in the name field. A failed create is forgotten.
-pub fn set_name(form: u32, name: String) -> Result<(), String> {
-    let f = forms::get::<BotForm>(form)?;
-    f.name.set(name);
-    if let Kind::New { request, .. } = f.kind
-        && matches!(request.get_untracked(), Request::Failed(_))
-    {
-        request.set(Request::Idle);
-    }
-    Ok(())
-}
-
-/// Picks the avatar's shape (`"star"`).
-pub fn set_shape(form: u32, shape: &str) -> Result<(), String> {
-    forms::get::<BotForm>(form)?.shape.set(parse(shape)?);
-    Ok(())
-}
-
-/// Picks the avatar's color (`"blue"`).
-pub fn set_color(form: u32, color: &str) -> Result<(), String> {
-    forms::get::<BotForm>(form)?.color.set(parse(color)?);
-    Ok(())
-}
-
 fn new_parts(form: u32) -> Result<(Signal<Providers>, Signal<Option<ProfileChoice>>), String> {
     match forms::get::<BotForm>(form)?.kind {
         Kind::New {
@@ -465,18 +314,6 @@ fn new_parts(form: u32) -> Result<(Signal<Providers>, Signal<Option<ProfileChoic
         } => Ok((providers, model)),
         Kind::Edit { .. } => Err("Edit Bot has no model.".to_owned()),
     }
-}
-
-/// New Bot's model picker, live.
-pub fn profile_picker(form: u32) -> Result<Memo<ProfilePicker>, String> {
-    let (providers, model) = new_parts(form)?;
-    forms::state::<BotForm, _>(form, move |_| {
-        let picked = model.get();
-        providers.with(|providers| match providers {
-            Providers::Loaded { offered, .. } => picker(offered, picked.as_ref()),
-            _ => ProfilePicker::default(),
-        })
-    })
 }
 
 /// The picker's lists for `choice` among `providers`.
@@ -588,99 +425,6 @@ pub fn pick(
     })
 }
 
-/// Picks `id` from the picker's `list`.
-pub fn pick_profile(form: u32, list: &str, id: &str) -> Result<(), String> {
-    let (providers, model) = new_parts(form)?;
-    let next = providers.with_untracked(|providers| match providers {
-        Providers::Loaded { offered, .. } => pick(offered, model.get_untracked(), list, id),
-        _ => Err("The providers have not loaded.".to_owned()),
-    })?;
-    model.set(next);
-    if let Kind::New { picked, .. } = forms::get::<BotForm>(form)?.kind {
-        picked.set(true);
-    }
-    Ok(())
-}
-
-/// Creates the bot, or saves the edit. The request is held by the
-/// server, not by the sheet: closing it does not cancel the request.
-pub fn submit(form: u32) -> Result<(), String> {
-    let f = forms::get::<BotForm>(form)?;
-    if !untracked(|| f.ready()) {
-        return Ok(());
-    }
-    let client = session::current()?.client.clone();
-    let name = f.name.with_untracked(|n| n.trim().to_owned());
-    let avatar = untracked(|| f.avatar());
-    let done = f.done;
-    match f.kind {
-        Kind::New {
-            request,
-            providers,
-            model,
-            picked,
-            ..
-        } => {
-            // Only a change from the defaults is sent: a bot without its
-            // own profile keeps following the server's defaults.
-            let defaults = providers.with_untracked(|p| match p {
-                Providers::Loaded { defaults, .. } => defaults.clone(),
-                _ => None,
-            });
-            let profile = model
-                .get_untracked()
-                .filter(|m| picked.get_untracked() && Some(m) != defaults.as_ref());
-            let op = request
-                .with_untracked(|r| create_request(r.unconfirmed_op(), name, avatar, profile));
-            session::submit(
-                request,
-                op,
-                move |op| client.create_bot(op),
-                move |bot| {
-                    let created = FormDone {
-                        bot: bot.id.to_string(),
-                        title: bot.name.clone(),
-                    };
-                    session::add_bot(bot);
-                    if request.try_set(Request::Idle) {
-                        done.try_set(Some(created));
-                    }
-                },
-            );
-        }
-        Kind::Edit {
-            bot,
-            saved,
-            request,
-        } => {
-            let (before_name, before_avatar) = (saved.0.get_untracked(), saved.1);
-            session::submit(
-                request,
-                (name, avatar),
-                move |(new_name, avatar)| {
-                    // Only what changed is sent.
-                    client.update_bot(
-                        bot,
-                        (new_name != before_name).then_some(new_name),
-                        (avatar != before_avatar).then_some(avatar),
-                    )
-                },
-                move |updated| {
-                    let saved = FormDone {
-                        bot: updated.id.to_string(),
-                        title: updated.name.clone(),
-                    };
-                    session::update_bot(updated);
-                    if request.try_set(Request::Idle) {
-                        done.try_set(Some(saved));
-                    }
-                },
-            );
-        }
-    }
-    Ok(())
-}
-
 /// Creating a bot and editing one, for TSX: open a form, read its state,
 /// call its actions with its id, and close it when its sheet goes.
 #[module]
@@ -688,14 +432,72 @@ pub struct BotForms;
 
 #[module]
 impl BotForms {
-    /// Opens a New Bot form; its id.
+    /// Opens a New Bot form: no name, a random avatar, and the server's
+    /// default model once its providers have loaded; its id.
     pub fn open_new(_cx: &mut ModuleCx) -> Result<u32, String> {
-        open_new()
+        let client = session::current()?.client.clone();
+        Ok(forms::open(move || {
+            let start = random_avatar();
+            let providers = signal(Providers::Loading);
+            let model = signal(None::<ProfileChoice>);
+            let first_model = signal(None::<ProfileChoice>);
+            spawn(async move {
+                let loaded = match client.capabilities().await {
+                    Ok(caps) => Providers::Loaded {
+                        offered: caps.offered(),
+                        defaults: caps.defaults,
+                    },
+                    Err(_) => Providers::Failed,
+                };
+                // Shown as the catalog applies the defaults now. When that
+                // differs from the raw defaults, the shown one is sent.
+                if let Providers::Loaded { offered, defaults } = &loaded {
+                    let shown = defaults.as_ref().and_then(|wanted| {
+                        offered
+                            .iter()
+                            .find(|p| p.state.id == wanted.provider_id)
+                            .and_then(|p| p.choice(Some(wanted)))
+                    });
+                    first_model.try_set(shown.clone());
+                    model.try_set(shown);
+                }
+                providers.try_set(loaded);
+            });
+            BotForm {
+                kind: Kind::New {
+                    start,
+                    request: signal(Request::Idle),
+                    providers,
+                    model,
+                    first_model,
+                    picked: signal(false),
+                },
+                name: signal(String::new()),
+                shape: signal(start.shape),
+                color: signal(start.color),
+                done: signal(None),
+            }
+        }))
     }
 
-    /// Opens an Edit Bot form on `bot`; its id.
+    /// Opens an Edit Bot form on `bot`'s name and avatar; its id.
     pub fn open_edit(bot: String, _cx: &mut ModuleCx) -> Result<u32, String> {
-        open_edit(parse_id(&bot, "bot")?)
+        let bot = parse_id(&bot, "bot")?;
+        session::current()?;
+        let found =
+            session::bots().with_untracked(|b| b.list.iter().find(|it| it.id == bot).cloned());
+        let found = found.ok_or_else(|| "This bot was deleted.".to_owned())?;
+        Ok(forms::open(move || BotForm {
+            kind: Kind::Edit {
+                bot,
+                saved: (signal(found.name.clone()), found.avatar),
+                request: signal(Request::Idle),
+            },
+            name: signal(found.name.clone()),
+            shape: signal(found.avatar.shape),
+            color: signal(found.avatar.color),
+            done: signal(None),
+        }))
     }
 
     /// Closes a form, as its sheet goes. A request it sent goes on.
@@ -705,27 +507,99 @@ impl BotForms {
 
     /// The form's state, live.
     pub fn state(form: u32, _cx: &mut ModuleCx) -> Result<Memo<BotFormState>, String> {
-        state(form)
+        forms::state::<BotForm, _>(form, |f| {
+            let avatar = f.avatar();
+            let busy = f.busy();
+            let action = match (f.kind, busy) {
+                (Kind::New { .. }, false) => "Create",
+                (Kind::New { .. }, true) => "Creating…",
+                (Kind::Edit { .. }, false) => "Save",
+                (Kind::Edit { .. }, true) => "Saving…",
+            };
+            let model = match f.kind {
+                Kind::New {
+                    providers, model, ..
+                } => Some(providers.with(|providers| {
+                    let picked = model.get();
+                    let (detail, opens) = match providers {
+                        Providers::Loading => model_detail(None, picked.as_ref()),
+                        Providers::Failed => model_detail(Some(Err(())), picked.as_ref()),
+                        Providers::Loaded { offered, .. } => {
+                            model_detail(Some(Ok(offered)), picked.as_ref())
+                        }
+                    };
+                    ModelRow { detail, opens }
+                })),
+                Kind::Edit { .. } => None,
+            };
+            BotFormState {
+                name: f.name.get(),
+                shape: wire_name(&avatar.shape),
+                color: wire_name(&avatar.color),
+                action: action.to_owned(),
+                ready: f.ready(),
+                closing: f.closing().name().to_owned(),
+                problem: f.problem(),
+                shapes: AvatarShape::ALL
+                    .iter()
+                    .map(|shape| AvatarChoice {
+                        id: wire_name(shape),
+                        label: shape.label().to_owned(),
+                        picked: *shape == avatar.shape,
+                        rgb: String::new(),
+                        edge: false,
+                    })
+                    .collect(),
+                colors: AvatarColor::ALL
+                    .iter()
+                    .map(|color| AvatarChoice {
+                        id: wire_name(color),
+                        label: color.label().to_owned(),
+                        picked: *color == avatar.color,
+                        rgb: format!("#{:06x}", color.rgb()),
+                        edge: *color == AvatarColor::White,
+                    })
+                    .collect(),
+                model,
+                done: f.done.get(),
+            }
+        })
     }
 
-    /// The owner typed in the name field.
+    /// The owner typed in the name field. A failed create is forgotten.
     pub fn set_name(form: u32, name: String, _cx: &mut ModuleCx) -> Result<(), String> {
-        set_name(form, name)
+        let f = forms::get::<BotForm>(form)?;
+        f.name.set(name);
+        if let Kind::New { request, .. } = f.kind
+            && matches!(request.get_untracked(), Request::Failed(_))
+        {
+            request.set(Request::Idle);
+        }
+        Ok(())
     }
 
-    /// Picks the avatar's shape (an `AvatarChoice`'s id).
+    /// Picks the avatar's shape (an `AvatarChoice`'s id, such as `"star"`).
     pub fn set_shape(form: u32, shape: String, _cx: &mut ModuleCx) -> Result<(), String> {
-        set_shape(form, &shape)
+        forms::get::<BotForm>(form)?.shape.set(parse(&shape)?);
+        Ok(())
     }
 
-    /// Picks the avatar's color (an `AvatarChoice`'s id).
+    /// Picks the avatar's color (an `AvatarChoice`'s id, such as `"blue"`).
     pub fn set_color(form: u32, color: String, _cx: &mut ModuleCx) -> Result<(), String> {
-        set_color(form, &color)
+        forms::get::<BotForm>(form)?.color.set(parse(&color)?);
+        Ok(())
     }
 
     /// New Bot's model picker, live.
     pub fn profile_picker(form: u32, _cx: &mut ModuleCx) -> Result<Memo<ProfilePicker>, String> {
-        profile_picker(form)
+        let (providers, model) = new_parts(form)?;
+        forms::state::<BotForm, _>(form, move |_| {
+            let picked = model.get();
+            providers.with(|providers| match providers {
+                Providers::Loaded { offered, .. } => picker(offered, picked.as_ref()),
+                _ => ProfilePicker::default(),
+            })
+        })
     }
 
     /// Picks option `id` of the picker's `list` (`"provider"`, `"model"`,
@@ -736,13 +610,96 @@ impl BotForms {
         id: String,
         _cx: &mut ModuleCx,
     ) -> Result<(), String> {
-        pick_profile(form, &list, &id)
+        let (providers, model) = new_parts(form)?;
+        let next = providers.with_untracked(|providers| match providers {
+            Providers::Loaded { offered, .. } => pick(offered, model.get_untracked(), &list, &id),
+            _ => Err("The providers have not loaded.".to_owned()),
+        })?;
+        model.set(next);
+        if let Kind::New { picked, .. } = forms::get::<BotForm>(form)?.kind {
+            picked.set(true);
+        }
+        Ok(())
     }
 
-    /// Creates the bot or saves the edit; the state's `done` says when the
-    /// server took it.
+    /// Creates the bot, or saves the edit; the state's `done` says when the
+    /// server took it. The request is held by the server, not by the sheet:
+    /// closing it does not cancel the request.
     pub fn submit(form: u32, _cx: &mut ModuleCx) -> Result<(), String> {
-        submit(form)
+        let f = forms::get::<BotForm>(form)?;
+        if !untracked(|| f.ready()) {
+            return Ok(());
+        }
+        let client = session::current()?.client.clone();
+        let name = f.name.with_untracked(|n| n.trim().to_owned());
+        let avatar = untracked(|| f.avatar());
+        let done = f.done;
+        match f.kind {
+            Kind::New {
+                request,
+                providers,
+                model,
+                picked,
+                ..
+            } => {
+                // Only a change from the defaults is sent: a bot without its
+                // own profile keeps following the server's defaults.
+                let defaults = providers.with_untracked(|p| match p {
+                    Providers::Loaded { defaults, .. } => defaults.clone(),
+                    _ => None,
+                });
+                let profile = model
+                    .get_untracked()
+                    .filter(|m| picked.get_untracked() && Some(m) != defaults.as_ref());
+                let op = request
+                    .with_untracked(|r| create_request(r.unconfirmed_op(), name, avatar, profile));
+                session::submit(
+                    request,
+                    op,
+                    move |op| client.create_bot(op),
+                    move |bot| {
+                        let created = FormDone {
+                            bot: bot.id.to_string(),
+                            title: bot.name.clone(),
+                        };
+                        session::add_bot(bot);
+                        if request.try_set(Request::Idle) {
+                            done.try_set(Some(created));
+                        }
+                    },
+                );
+            }
+            Kind::Edit {
+                bot,
+                saved,
+                request,
+            } => {
+                let (before_name, before_avatar) = (saved.0.get_untracked(), saved.1);
+                session::submit(
+                    request,
+                    (name, avatar),
+                    move |(new_name, avatar)| {
+                        // Only what changed is sent.
+                        client.update_bot(
+                            bot,
+                            (new_name != before_name).then_some(new_name),
+                            (avatar != before_avatar).then_some(avatar),
+                        )
+                    },
+                    move |updated| {
+                        let saved = FormDone {
+                            bot: updated.id.to_string(),
+                            title: updated.name.clone(),
+                        };
+                        session::update_bot(updated);
+                        if request.try_set(Request::Idle) {
+                            done.try_set(Some(saved));
+                        }
+                    },
+                );
+            }
+        }
+        Ok(())
     }
 }
 

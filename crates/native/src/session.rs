@@ -80,14 +80,6 @@ pub fn server() -> Rc<Server> {
     }
 }
 
-/// Checks a server's address and owner key against the server, then saves
-/// it and switches to it. The key is saved only once the server took it.
-/// Run it under the form that asked, so closing the form drops it.
-pub async fn add_server(address: &str, key: &str) -> Result<(), String> {
-    let profile = check_server(address, key).await?;
-    connect(profile)
-}
-
 /// Checks a server's address and owner key against the server, without
 /// saving anything; the checked server.
 pub async fn check_server(address: &str, key: &str) -> Result<Profile, String> {

@@ -1,4 +1,4 @@
-//! What the side screens show and do, for Rust and TSX screens: searching
+//! What the side screens show and do, for TSX: searching
 //! a chat, reading an email, the tray of what a bot waits on, where a
 //! swiped row comes to rest; and the bot's details and the screens opened
 //! from it (its model, rules, routines and triggers), which TSX imports as
