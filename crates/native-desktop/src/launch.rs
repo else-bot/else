@@ -6,9 +6,6 @@
 //! terminal: `ELSE_HOME`, else the installation recorded inside the macOS app
 //! bundle, else `~/.else`. Development and test sessions name their server
 //! explicitly and never see an installation.
-//!
-//! The GPUI app keeps its own copy (`apps/desktop/src/launch.rs`) until the
-//! NSH app replaces it; change both together.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
