@@ -14,6 +14,17 @@ export type DetailsTab = "details" | "computer";
 
 const tab = signal<DetailsTab>("details");
 const pendingTakeOver = signal<string | null>(null);
+const screenControlled = signal(false);
+
+/** The owner controls a bot's computer from its focused screen: the keys
+ * go to that computer. The app's own shortcuts are mounted only while this
+ * is false, since the keymap runs before the screen's key capture. */
+export const controlling: Accessor<boolean> = screenControlled;
+
+/** Set by the computer's screen as control or its focus changes. */
+export function setControlling(on: boolean) {
+  screenControlled.set(on);
+}
 
 /** The details panel's tab. */
 export const detailsTab: Accessor<DetailsTab> = tab;

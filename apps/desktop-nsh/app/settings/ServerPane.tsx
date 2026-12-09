@@ -20,8 +20,8 @@ import { Field } from "../ui/Field";
 import { Note, SectionLabel } from "../ui/Text";
 import { ServerFields, serverForm } from "./ServerEditor";
 
-/** The pane. `onClose` closes the sheet, as opening a server does. */
-export function ServerPane(props: { onClose?: () => void }) {
+/** The pane. Opening a server closes the sheet (`openServer`). */
+export function ServerPane() {
   // The server whose row is being edited in place, or "add".
   const editing = signal<string | null>(null);
   return (
@@ -35,21 +35,18 @@ export function ServerPane(props: { onClose?: () => void }) {
       <View class="gap-1">
         <SectionLabel text="Saved servers" />
         <View class="overflow-hidden rounded-(--radius-lg) border border-border">
-          {() =>
-            servers().map((entry, at) => (
+          <Each of={servers()} key={(entry) => entry.id}>
+            {(entry, at) => (
               <ServerRow
-                entry={entry}
-                at={at}
+                entry={entry()}
+                at={at()}
                 count={servers().length}
-                editing={editing() === entry.id}
-                onEdit={(open) => editing.set(open ? entry.id : null)}
-                onOpen={() => {
-                  openServer(entry.id);
-                  props.onClose?.();
-                }}
+                editing={editing() === entry().id}
+                onEdit={(open) => editing.set(open ? entry().id : null)}
+                onOpen={() => openServer(entry().id)}
               />
-            ))
-          }
+            )}
+          </Each>
         </View>
       </View>
       <If

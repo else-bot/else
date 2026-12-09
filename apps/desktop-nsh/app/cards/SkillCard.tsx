@@ -56,20 +56,23 @@ export function SkillCard(props: { bot: string; ask: AskItem }) {
       </View>
       <If when={skill().keys.length > 0}>
         <View class="gap-3">
-          {skill().keys.map((name) => (
-            <View class="gap-1">
-              <Text class="font-mono text-xs text-muted-foreground">{name}</Text>
-              <Input
-                masked
-                value={typed()[name] ?? ""}
-                onChange={({ value }) => typed.set({ ...typed(), [name]: value })}
-                autoCapitalize="none"
-                autoCorrect={false}
-                accessibilityLabel={name}
-                class="h-8 rounded-(--radius) border border-input bg-background px-2.5 text-[13px] text-foreground focus:border-ring"
-              />
-            </View>
-          ))}
+          {/* Kept by name: a new card state must not recreate a field being typed in. */}
+          <Each of={skill().keys}>
+            {(name) => (
+              <View class="gap-1">
+                <Text class="font-mono text-xs text-muted-foreground">{name()}</Text>
+                <Input
+                  masked
+                  value={typed()[name()] ?? ""}
+                  onChange={({ value }) => typed.set({ ...typed(), [name()]: value })}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  accessibilityLabel={name()}
+                  class="h-8 rounded-(--radius) border border-input bg-background px-2.5 text-[13px] text-foreground focus:border-ring"
+                />
+              </View>
+            )}
+          </Each>
           <Text class="text-xs leading-[18px] text-muted-foreground">{skill().keysNote ?? ""}</Text>
         </View>
       </If>

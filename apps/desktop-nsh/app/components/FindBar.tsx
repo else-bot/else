@@ -6,9 +6,11 @@ import { type Accessor, computed, keymap, Scroll, signal, Text, View } from "nsh
 import { Button as BaseButton, Input } from "nsh/base";
 import { Chats, Search, type SearchMatch, type SearchView } from "else-native";
 import { message, useScope } from "else-native/scope";
+import { controlling } from "../computer";
 import { closeFind } from "../store";
 import { revealMessage } from "./reveal";
 import { IconButton } from "../ui/Button";
+import { modalShown } from "../ui/Dialog";
 import { Icon } from "../ui/Icon";
 import { Note, Problem, SectionLabel } from "../ui/Text";
 
@@ -36,7 +38,6 @@ export function FindBar(props: { bot: string }) {
   const { view } = useSearch(props.bot);
   const query = signal("");
   const going = signal<Going | null>(null);
-  keymap.bind("escape", closeFind, { when: "always" });
   // The transcript loads the messages around a match it has not loaded,
   // then scrolls to it and flashes it.
   const show = (found: SearchMatch) => {
@@ -51,6 +52,9 @@ export function FindBar(props: { bot: string }) {
   };
   return (
     <View class="border-b border-border bg-card">
+      <If when={!controlling() && !modalShown()}>
+        <FindKeys />
+      </If>
       <View class="flex-row items-center gap-2 px-5 py-2">
         <Icon name="search" tone="muted" />
         <Input
@@ -100,4 +104,10 @@ export function FindBar(props: { bot: string }) {
       </Scroll>
     </View>
   );
+}
+
+/** Escape closes the bar, while the keys are the app's and no dialog shows. */
+function FindKeys() {
+  keymap.bind("escape", closeFind, { when: "always" });
+  return null;
 }

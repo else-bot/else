@@ -6,6 +6,7 @@ import { computed, keymap, signal, Text, View } from "nsh";
 import { Button as BaseButton, Dialog as BaseDialog, Input } from "nsh/base";
 import { BotAvatar, type SwitcherOutcome, type SwitcherRow, Servers } from "else-native";
 import { openBot, openServer, servers, switcher } from "../servers";
+import { useModal } from "../ui/Dialog";
 import { Icon } from "../ui/Icon";
 import { ServerIcon } from "./ServerIcon";
 
@@ -27,6 +28,7 @@ function press(key: string) {
 const open = computed(() => switcher().open);
 
 export function QuickSwitcher() {
+  useModal(open);
   return (
     <BaseDialog
       open={open()}

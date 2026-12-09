@@ -3,8 +3,24 @@
 // its border and shadow set it apart. Confirmations that cannot be undone
 // use the platform's alert (`confirm`) instead.
 import type { JSX } from "nsh";
-import { Text, View } from "nsh";
+import { cleanup, effect, signal, Text, untracked, View } from "nsh";
 import { AlertDialog, Dialog as BaseDialog } from "nsh/base";
+
+// How many of the app's dialogs show.
+const openDialogs = signal(0);
+
+/** A dialog shows over the window: the window's own Escape (closing Find)
+ * stands down so the dialog's Escape closes it first. */
+export const modalShown = () => openDialogs() > 0;
+
+/** Counts a dialog toward `modalShown` while `open()` holds and its caller lives. */
+export function useModal(open: () => boolean) {
+  effect(() => {
+    if (!open()) return;
+    openDialogs.set(untracked(openDialogs) + 1);
+    cleanup(() => openDialogs.set(untracked(openDialogs) - 1));
+  });
+}
 
 export function Dialog(props: {
   open: boolean;
@@ -16,6 +32,7 @@ export function Dialog(props: {
   wide?: boolean;
   testID?: string;
 }) {
+  useModal(() => props.open);
   return (
     <BaseDialog
       open={props.open}
