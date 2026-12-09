@@ -10,7 +10,7 @@ import { AlertDialog, Button, createNavStack, Dialog, NavPage, NavStack } from "
 import { Haptics } from "nsh/mobile";
 import { type AvatarChoice, BotAvatar, type BotFormState, BotForms, type OptionItem, type PickList, type ProfileLists } from "else-native";
 import { bots } from "else-native/session";
-import { type Form, message, useScope } from "../scope";
+import { type Form, message, useScope } from "else-native/scope";
 import { Group, LinkRow, NameField, OptionRow, Problem, Section, separated } from "../components/Grouped";
 import { closeSheet, nav, sheet, type SheetRoute } from "../nav";
 

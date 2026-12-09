@@ -10,7 +10,7 @@ import { Composer } from "../components/Composer";
 import { Line } from "../components/Lines";
 import { WaitsTray } from "../components/Waits";
 import { nav } from "../nav";
-import { useScope } from "../scope";
+import { useScope } from "else-native/scope";
 
 const EMPTY: ChatState = {
   status: "loading",
