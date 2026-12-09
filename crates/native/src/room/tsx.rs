@@ -108,6 +108,19 @@ impl Chats {
         Ok(())
     }
 
+    /// Replies to `passage`, the part of message `item` the owner selected,
+    /// with the next message.
+    pub fn reply_to_passage(
+        bot: String,
+        item: String,
+        passage: String,
+        _cx: &mut ModuleCx,
+    ) -> Result<(), String> {
+        let item = parse_id(&item, "message")?;
+        room(parse_id(&bot, "bot")?)?.reply_to_passage(item, &passage);
+        Ok(())
+    }
+
     /// Reacts to the bot's message `item`: thumbs up, or down.
     pub async fn react(bot: String, item: String, up: bool) -> Result<(), String> {
         let item = parse_id(&item, "message")?;

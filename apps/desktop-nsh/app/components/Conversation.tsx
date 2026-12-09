@@ -1,11 +1,12 @@
 // The selected bot's conversation: its header (Find, the details toggle),
 // the transcript at reading width, streaming in, the waits tray and the
 // composer. The chat's state is Rust's (`Chats`); this pane shows it.
-import { type Accessor, cleanup, computed, effect, List, type ListRef, Text, untracked, View } from "nsh";
+import { type Accessor, cleanup, computed, effect, keymap, List, type ListRef, Text, untracked, View } from "nsh";
 import { BotAvatar, type ChatLine, type ChatState, Chats } from "else-native";
 import { bots } from "else-native/session";
 import { useScope } from "else-native/scope";
-import { details, finding, loadOlder, toggleDetails, toggleFind } from "../store";
+import { details, finding, focusComposer, loadOlder, toggleDetails, toggleFind } from "../store";
+import { alertProblem } from "../ui/Dialog";
 import { IconButton } from "../ui/Button";
 import { Composer } from "./Composer";
 import { FindBar } from "./FindBar";
@@ -110,6 +111,21 @@ export function Conversation(props: { bot: string }) {
 
 function Transcript(props: { bot: string; lines: ChatLine[] }) {
   let list: ListRef | undefined;
+  // What is selected in the transcript and the message it starts in:
+  // Primary+Shift+C replies to that passage, as in the GPUI app.
+  let selected: { text: string; key: string | number | undefined } = { text: "", key: undefined };
+  keymap.bind(
+    "mod+shift+c",
+    () => {
+      const line = props.lines.find((l) => l.key === selected.key);
+      if (!line || selected.text.trim() === "" || (line.kind !== "bot" && line.kind !== "owner")) return;
+      Chats.replyToPassage(props.bot, line.id, selected.text).then(
+        focusComposer,
+        alertProblem("Couldn't reply to this passage"),
+      );
+    },
+    { when: "always" },
+  );
   // Find asked for a message Rust has made part of the transcript: bring it
   // near the middle and flash it.
   effect(() => {
@@ -121,38 +137,46 @@ function Transcript(props: { bot: string; lines: ChatLine[] }) {
     flash(asked.item);
   });
   return (
-    <List
-      ref={(node: ListRef) => {
-        list = node;
-      }}
-      each={props.lines}
-      keyExtractor={(line) => line.key}
-      estimatedItemSize={80}
-      initialScrollAtEnd
-      alignment="bottom"
-      maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 80 }}
-      onLoadMoreAtStart={() => loadOlder(props.bot)}
-      onViewableItemsChange={({ changed }) => {
-        // The hairline after the latest reply: its reply's end is in view.
-        const end = changed.find((token) => token.key === "end");
-        if (end) Chats.seeing(props.bot, end.isViewable).catch(() => {});
+    <View
+      selectable
+      onSelectionChange={({ text, anchor }) => {
+        selected = { text, key: anchor?.key };
       }}
       class="flex-1"
-      contentClass="py-4"
-      empty={
-        <View class="items-center py-16">
-          <Text class="text-[13px] text-muted-foreground">No messages yet. Say hello.</Text>
-        </View>
-      }
     >
-      {(line) => (
-        <View class="w-full items-center px-6">
-          <View class="w-full max-w-[760px]">
-            <Line bot={props.bot} line={line()} />
+      <List
+        ref={(node: ListRef) => {
+          list = node;
+        }}
+        each={props.lines}
+        keyExtractor={(line) => line.key}
+        estimatedItemSize={80}
+        initialScrollAtEnd
+        alignment="bottom"
+        maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 80 }}
+        onLoadMoreAtStart={() => loadOlder(props.bot)}
+        onViewableItemsChange={({ changed }) => {
+          // The hairline after the latest reply: its reply's end is in view.
+          const end = changed.find((token) => token.key === "end");
+          if (end) Chats.seeing(props.bot, end.isViewable).catch(() => {});
+        }}
+        class="flex-1"
+        contentClass="py-4"
+        empty={
+          <View class="items-center py-16">
+            <Text class="text-[13px] text-muted-foreground">No messages yet. Say hello.</Text>
           </View>
-        </View>
-      )}
-    </List>
+        }
+      >
+        {(line) => (
+          <View class="w-full items-center px-6">
+            <View class="w-full max-w-[760px]">
+              <Line bot={props.bot} line={line()} />
+            </View>
+          </View>
+        )}
+      </List>
+    </View>
   );
 }
 
