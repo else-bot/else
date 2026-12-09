@@ -209,14 +209,16 @@ impl Saved {
 }
 
 /// Where this app keeps its servers: the app's storage and the Keychain
-/// (the phone), until the desktop app chooses the desktop's registry.
-static REGISTRY: std::sync::Mutex<Option<ProfileStore>> = std::sync::Mutex::new(None);
+/// (the phone), until the desktop app chooses the desktop's registry. One
+/// per surface, as the rest of the session's state.
+#[derive(Debug, Clone, Default)]
+struct Chosen(Option<ProfileStore>);
 
 pub use else_client::registry::ProfileStore;
 
 /// The desktop's registry in use, if the app chose it.
 fn registry() -> Option<ProfileStore> {
-    REGISTRY.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    nsh_core::prelude::global::<Chosen>().get_untracked().0
 }
 
 /// Keeps this app's servers in the desktop's registry at `profile` (its
@@ -224,10 +226,11 @@ fn registry() -> Option<ProfileStore> {
 /// nothing (a hot update runs the app's start again); another one is
 /// refused, as servers already opened came from the first.
 pub fn use_registry(profile: &std::path::Path) -> Result<(), String> {
-    choose(
-        &mut REGISTRY.lock().unwrap_or_else(|e| e.into_inner()),
-        profile,
-    )
+    let chosen = nsh_core::prelude::global::<Chosen>();
+    let mut store = chosen.get_untracked().0;
+    choose(&mut store, profile)?;
+    chosen.set(Chosen(store));
+    Ok(())
 }
 
 fn choose(chosen: &mut Option<ProfileStore>, profile: &std::path::Path) -> Result<(), String> {
