@@ -7,7 +7,9 @@ name: release
 # builds run on that commit, then `publish` tags it and publishes the binaries.
 # Main is never changed, so pull requests can keep merging meanwhile.
 # Jobs run this revision's release helpers (.release-tools) against the
-# selected commit, so older commits and tags need no matching helpers.
+# selected commit, so older commits and tags need no matching helpers; the
+# `desktop` job packages apps/desktop with NSH, so it cannot release a commit
+# from before the NSH app shipped (it fails before publishing).
 # `build` compiles the API with Cargo; `desktop` packages the NSH desktop app
 # with the pinned NSH CLI (`nsh package`): an ad hoc signed else.bot.app on
 # macOS, GTK 4 runners built on Ubuntu 24.04 (GTK 4.14, glibc 2.39) on Linux.
