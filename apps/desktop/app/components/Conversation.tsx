@@ -2,7 +2,7 @@
 // the transcript at reading width, streaming in, the waits tray and the
 // composer. The chat's state is Rust's (`Chats`); this pane shows it.
 import { type Accessor, cleanup, computed, effect, keymap, List, type ListRef, Text, untracked, View } from "nsh";
-import { BotAvatar, type ChatLine, type ChatState, Chats } from "else-native";
+import { BotAvatar, type BotItem, type ChatLine, type ChatState, Chats } from "else-native";
 import { bots } from "else-native/session";
 import { useScope } from "else-native/scope";
 import { details, finding, focusComposer, loadOlder, toggleDetails, toggleFind } from "../store";
@@ -52,6 +52,15 @@ export function useChat(bot: string): Accessor<ChatState> {
   });
 }
 
+/** Where the bot stands, under its name in the header, as the GPUI app
+ * writes it: waiting on the owner, working, or at rest. */
+function state(bot: BotItem | undefined): string {
+  if (!bot) return "";
+  if (bot.needsYou) return "Waiting for you";
+  if (bot.working) return "Working";
+  return bot.main ? "Main assistant" : "Idle";
+}
+
 export function Conversation(props: { bot: string }) {
   const chat = useChat(props.bot);
   // The chat stays open after switching away, to show at once again; its
@@ -67,10 +76,10 @@ export function Conversation(props: { bot: string }) {
           {(bot) => <BotAvatar shape={bot().avatarShape} color={bot().avatarColor} size={28} live working={bot().working} />}
         </If>
         <View class="flex-1">
-          <Text role="header" class="line-clamp-1 text-[15px] font-semibold text-foreground">
+          <Text role="header" class="line-clamp-1 text-base font-semibold text-foreground">
             {name()}
           </Text>
-          <Text class="line-clamp-1 text-xs text-muted-foreground">{record()?.subtitle ?? ""}</Text>
+          <Text class="line-clamp-1 text-xs text-muted-foreground">{state(record())}</Text>
         </View>
         <IconButton icon="search" label="Find in conversation" shortcut="mod+f" selected={finding()} onPress={toggleFind} />
         <IconButton
