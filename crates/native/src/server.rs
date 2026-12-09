@@ -368,7 +368,7 @@ impl Profile {
 /// again and writes it whole, atomically, so it starts from what another
 /// desktop app (the GPUI one) wrote meanwhile; a registry that cannot be
 /// read is refused and left as it is.
-mod desktop {
+pub(crate) mod desktop {
     use else_client::registry::{Profile as Stored, ProfileStore, ServerRegistry};
 
     use super::{Profile, Saved};
@@ -461,7 +461,7 @@ mod desktop {
         Ok(listed(&store.load()?))
     }
 
-    pub(super) fn save(store: &ProfileStore, profile: &Profile) -> Result<(), String> {
+    pub(crate) fn save(store: &ProfileStore, profile: &Profile) -> Result<(), String> {
         let mut registry = store.load()?;
         added(&mut registry, profile)?;
         store.save(&registry)

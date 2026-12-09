@@ -128,7 +128,8 @@ fn state(w: &Welcome) -> WelcomeState {
         Load::Done => state.status = "done".to_owned(),
         Load::Required(providers) => {
             state.status = "required".to_owned();
-            state.lists = profile::lists(&providers, w.choice().as_ref());
+            state.lists =
+                profile::lists(&providers, w.choice().as_ref(), &profile::NewModels::new());
             if !providers.iter().any(|p| p.state.cli_available) {
                 state.unavailable = Some(
                     "No provider can run on the server yet. Install one, then check again."

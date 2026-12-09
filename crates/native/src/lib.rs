@@ -12,6 +12,7 @@ mod conversation;
 mod files;
 mod forms;
 mod ids;
+mod layout;
 mod links;
 mod mentions;
 mod pages;
@@ -47,5 +48,6 @@ fn native(registry: &mut nsh_core::prelude::Registry) {
         .module::<pause::ServerPauses>()
         .module::<links::Links>()
         .module::<pages::Pages>()
-        .module::<chat_files::ChatFiles>();
+        .module::<chat_files::ChatFiles>()
+        .module::<layout::Layout>();
 }

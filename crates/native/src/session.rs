@@ -142,6 +142,7 @@ fn use_server(profile: Profile, client: Arc<Client>) {
         n.get()
     });
     let saved = crate::server::saved_pages(&profile.origin);
+    crate::layout::load(&profile.origin);
     let server = Rc::new(Server {
         id,
         profile,
