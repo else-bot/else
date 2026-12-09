@@ -889,7 +889,7 @@ mod tests {
         }
         let exe = dir
             .path()
-            .join("Applications/else.bot.app/Contents/MacOS/else-desktop");
+            .join("Applications/else.bot.app/Contents/MacOS/elsebot");
         write(
             &exe.parent()
                 .unwrap()
@@ -916,7 +916,7 @@ mod tests {
         );
         assert_eq!(at(&[("HOME", home.clone())], Some(&exe)), profile(&bundled));
         assert_eq!(at(&[("HOME", home.clone())], None), profile(&default));
-        let elsewhere = dir.path().join("plain/else-desktop");
+        let elsewhere = dir.path().join("plain/elsebot");
         assert_eq!(
             at(&[("HOME", home.clone())], Some(&elsewhere)),
             profile(&default)

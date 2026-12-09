@@ -312,11 +312,14 @@ reset_installation() {
 	local command processes
 	processes="$(ps -axww -o command=)" || die "could not check whether the desktop app is running"
 	while IFS= read -r command; do
+		# The NSH app's runner (elsebot) and the GPUI app's else-desktop before it.
 		case "$command" in
-		*"$CURRENT/bin/else-desktop"* | *"$ELSE_HOME/versions/"*"/bin/else-desktop"*)
+		*"$CURRENT/bin/else-desktop"* | *"$ELSE_HOME/versions/"*"/bin/else-desktop"* | \
+		*"$ELSE_HOME/versions/"*"/app/else.bot/elsebot"* | *"$ELSE_HOME/versions/"*"/app/else.bot.app/Contents/MacOS/elsebot"*)
 			die "quit this installation's desktop app before resetting" ;;
 		esac
-		if [ -n "$ELSEBOT_APP" ] && [[ "$command" == *"$ELSEBOT_APP/Contents/MacOS/else-desktop"* ]]; then
+		if [ -n "$ELSEBOT_APP" ] && { [[ "$command" == *"$ELSEBOT_APP/Contents/MacOS/else-desktop"* ]] ||
+			[[ "$command" == *"$ELSEBOT_APP/Contents/MacOS/elsebot"* ]]; }; then
 			die "quit this installation's desktop app before resetting"
 		fi
 	done <<<"$processes"
@@ -364,12 +367,18 @@ PYTHON
 owned_desktop() {
 	local process_home="$2" app_bundles="$3" executable bundle
 	for executable in "$1" "$(cd "${1%/*}" 2>/dev/null && pwd -P)/${1##*/}"; do
+		# The NSH app's runner (elsebot) and the GPUI app's else-desktop before it.
 		case "$executable" in
 		"$ELSE_HOME/"*/bin/else-desktop | "$ELSE_HOME/"*/Contents/MacOS/else-desktop | \
-		"$process_home/"*/bin/else-desktop | "$process_home/"*/Contents/MacOS/else-desktop) return 0 ;;
+		"$process_home/"*/bin/else-desktop | "$process_home/"*/Contents/MacOS/else-desktop | \
+		"$ELSE_HOME/versions/"*/app/else.bot/elsebot | "$ELSE_HOME/versions/"*/Contents/MacOS/elsebot | \
+		"$process_home/versions/"*/app/else.bot/elsebot | "$process_home/versions/"*/Contents/MacOS/elsebot) return 0 ;;
 		esac
 		while IFS= read -r bundle; do
-			[ -n "$bundle" ] && [ "$executable" = "$bundle/Contents/MacOS/else-desktop" ] && return 0
+			[ -n "$bundle" ] || continue
+			case "$executable" in
+			"$bundle/Contents/MacOS/else-desktop" | "$bundle/Contents/MacOS/elsebot") return 0 ;;
+			esac
 		done <<<"$app_bundles"
 	done
 	return 1
