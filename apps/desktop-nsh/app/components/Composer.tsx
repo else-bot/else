@@ -9,7 +9,7 @@ import { Button as BaseButton, Input } from "nsh/base";
 import { BotAvatar, type ChatState, Chats, type MentionOffer } from "else-native";
 import { keptDraft } from "../drafts";
 import { focusSidebar, registerComposer } from "../store";
-import { IconButton } from "../ui/Button";
+import { Button, IconButton } from "../ui/Button";
 import { alertProblem } from "../ui/Dialog";
 import { Icon } from "../ui/Icon";
 import { Chip } from "./Files";
@@ -151,6 +151,20 @@ export function Composer(props: { bot: string; state: ChatState }) {
                 </View>
               ))}
             </View>
+          </If>
+          <If when={composer().removed}>
+            {(name) => (
+              <View class="flex-row items-center gap-2">
+                <Text class="line-clamp-1 shrink text-xs text-muted-foreground">{`Removed ${name()}`}</Text>
+                <Button
+                  label="Undo"
+                  accessibilityLabel={`Put back ${name()}`}
+                  size="sm"
+                  variant="ghost"
+                  onPress={() => Chats.undoRemove(props.bot).catch(() => {})}
+                />
+              </View>
+            )}
           </If>
           <Input
             ref={(input: InputRef) => {

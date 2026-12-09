@@ -191,6 +191,8 @@ pub struct ComposerItem {
     pub files: Vec<FileItem>,
     /// Every picked file has uploaded.
     pub uploaded: bool,
+    /// The name of the file last taken out, which Undo puts back.
+    pub removed: Option<String>,
     /// The message the next one replies to: "Replying to yourself" or
     /// "Replying to the bot", then its text on one line.
     pub quote_title: Option<String>,
@@ -672,6 +674,9 @@ fn composer_item(room: &Room) -> ComposerItem {
             })
             .collect(),
         uploaded: pending.iter().all(|item| item.upload == Upload::Done),
+        removed: room
+            .removed
+            .with(|removed| removed.as_ref().map(|r| r.name().to_owned())),
         quote_title: quote.as_ref().map(|q| q.author.replying().to_owned()),
         quote_preview: quote.map(|q| q.text.split_whitespace().collect::<Vec<_>>().join(" ")),
     })
