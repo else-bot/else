@@ -26,6 +26,20 @@ import star from "../../assets/icons/star.svg";
 import thumbsDown from "../../assets/icons/thumbs-down.svg";
 import thumbsUp from "../../assets/icons/thumbs-up.svg";
 import x from "../../assets/icons/x.svg";
+// The Settings sheet's.
+import cloudUpload from "../../assets/icons/cloud-upload.svg";
+import cpu from "../../assets/icons/cpu.svg";
+import download from "../../assets/icons/download.svg";
+import eyeOff from "../../assets/icons/eye-off.svg";
+import eye from "../../assets/icons/eye.svg";
+import gauge from "../../assets/icons/gauge.svg";
+import lock from "../../assets/icons/lock.svg";
+import messageSquare from "../../assets/icons/message-square.svg";
+import monitor from "../../assets/icons/monitor.svg";
+import plug from "../../assets/icons/plug.svg";
+import refreshCw from "../../assets/icons/refresh-cw.svg";
+import send from "../../assets/icons/send.svg";
+import trash from "../../assets/icons/trash.svg";
 
 const ICONS = {
   "arrow-up": arrowUp,
@@ -53,6 +67,20 @@ const ICONS = {
   "thumbs-down": thumbsDown,
   "thumbs-up": thumbsUp,
   x,
+  // The Settings sheet's.
+  "cloud-upload": cloudUpload,
+  cpu,
+  download,
+  "eye-off": eyeOff,
+  eye,
+  gauge,
+  lock,
+  "message-square": messageSquare,
+  monitor,
+  plug,
+  "refresh-cw": refreshCw,
+  send,
+  trash,
 } as const;
 
 export type IconName = keyof typeof ICONS;
