@@ -7,7 +7,7 @@ import { type Accessor, effect, Scroll, Text, View } from "nsh";
 import { AlertDialog, Button, NavPage } from "nsh/base";
 import { BotAvatar, type DetailsItem, type DetailsList, type DetailsState, Details } from "else-native";
 import { ActionRow, Card, Footnote, LinkRow, Section, Separator, SwitchRow } from "../components/Grouped";
-import { message, type Scope, useScope } from "../scope";
+import { message, type Scope, useScope } from "else-native/scope";
 import { nav, type Route } from "../nav";
 
 const EMPTY: DetailsState = {

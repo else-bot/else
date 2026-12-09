@@ -10,7 +10,7 @@ import bellSlash from "../../assets/bell-slash.svg";
 import magnifyingGlass from "../../assets/magnifyingglass.svg";
 import { SwipeRow, type SwipeAction } from "../components/Swipe";
 import { nav } from "../nav";
-import { message } from "../scope";
+import { message } from "else-native/scope";
 
 export function BotList() {
   const refreshing = signal(false);

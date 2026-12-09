@@ -6,7 +6,7 @@ import { type Accessor, Image, signal, Text, token, View } from "nsh";
 import { Button } from "nsh/base";
 import { Chats, type WaitItem, type WaitTray, Waits } from "else-native";
 import chevronDown from "../../assets/chevron-down.svg";
-import { useScope } from "../scope";
+import { useScope } from "else-native/scope";
 
 const NONE: WaitTray = { header: null, waits: [] };
 

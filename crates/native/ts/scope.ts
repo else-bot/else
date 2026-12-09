@@ -1,6 +1,7 @@
 // What a page keeps open in Rust while it shows (`else-native`'s forms, a
 // bot's details, a chat's search): opened with the page, closed when it
-// goes, once the open has resolved. Its handle and its state arrive as
+// goes, once the open has resolved. Shared by both apps' TSX as
+// `else-native/scope`. Its handle and its state arrive as
 // Promises; until then the page shows `empty`.
 import { type Accessor, cleanup, computed, signal } from "nsh";
 
