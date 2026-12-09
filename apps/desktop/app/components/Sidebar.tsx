@@ -263,7 +263,7 @@ async function openBotMenu(bot: BotItem, at?: { x: number; y: number }) {
   // has no read mark to toggle, and the main bot's Delete shows disabled.
   const silenced = bot.muted && !bot.needsYou;
   const items: (MenuItem | false)[] = [
-    { label: "Move to", submenu: move.items, disabled: !move.movable },
+    { label: "Move to", submenu: move.items, disabled: !move.movable || bot.main },
     !silenced && {
       label: bot.read ? "Mark as unread" : "Mark as read",
       onSelect: () => Session.setRead(bot.id, !bot.read).catch(alertProblem("Couldn't mark it")),

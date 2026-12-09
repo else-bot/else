@@ -138,8 +138,16 @@ export function newCategory() {
   openDialog({ kind: "category", category: null });
 }
 
+/** Opens Move to Category for `bot`; the main bot stays pinned at the top,
+ * as in the GPUI app, so it has none. */
 export function moveToCategory(bot = untracked(selectedBot)) {
-  if (bot) openDialog({ kind: "move", bot });
+  if (bot && movable(bot)) openDialog({ kind: "move", bot });
+}
+
+/** `bot` can move to a category: any bot but the pinned main one. */
+export function movable(bot: string | null): boolean {
+  const item = bots().find((b) => b.id === bot);
+  return !!item && !item.main;
 }
 
 export function editBot(bot = untracked(selectedBot)) {
