@@ -27,10 +27,16 @@ detect_platform() {
     DISTRO="$TEST_DISTRO"
     DISTRO_NAME=fixture
     DISTRO_VERSION="${TEST_DISTRO_VERSION:-}"
+    DISTRO_ID="${TEST_DISTRO_ID:-$TEST_DISTRO}"
     OS=Linux
     ARCH="$TEST_ARCH"
 }
 linux_packages() { apt_packages > "$TEST_PACKAGES"; }
+# The GTK 4 a derivative's archive offers, for the app's platform check.
+if [ -n "${TEST_GTK:-}" ]; then
+    apt-cache() { printf '  Candidate: %s\n' "$TEST_GTK"; }
+    dpkg() { [ "$(printf '%s\n%s\n' "$4" "$2" | sort -V | head -1)" = "$4" ]; }
+fi
 ensure_bootstrap_tools() { command -v git curl >/dev/null; }
 if [ "${TEST_SERVER:-0}" = 1 ]; then
     linux_access() { :; }
@@ -312,6 +318,17 @@ class Downloads(unittest.TestCase):
                                             TEST_DISTRO=distro, TEST_DISTRO_VERSION=version)
                 self.assertIn("GTK 4.14", result.stderr)
                 self.assertFalse((self.installation / "versions/0.0.2").exists())
+
+    def test_a_derivative_is_judged_by_the_gtk_its_archive_offers(self):
+        # Mint 22 numbers its own releases but is built on Ubuntu 24.04.
+        self.run_installer("--yes", "--app-only", "--version", "0.0.2", TEST_DISTRO="ubuntu",
+                           TEST_DISTRO_ID="linuxmint", TEST_DISTRO_VERSION="22.1", TEST_GTK="4.14.2+ds-1ubuntu1")
+        self.assertTrue((self.installation / "versions/0.0.2/bin/else-desktop").is_file())
+        # MX 23 is built on Debian 12.
+        result = self.run_installer("--yes", "--app-only", "--version", "0.0.1", success=False, TEST_DISTRO="debian",
+                                    TEST_DISTRO_ID="mx", TEST_DISTRO_VERSION="23", TEST_GTK="4.8.3+ds-2")
+        self.assertIn("GTK 4.14", result.stderr)
+        self.assertFalse((self.installation / "versions/0.0.1").exists())
 
     def test_linux_launcher_has_icon(self):
         self.run_installer("--yes", "--app-only", "--version", "0.0.2")

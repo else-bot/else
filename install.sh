@@ -244,6 +244,7 @@ detect_platform() {
 		. /etc/os-release
 		DISTRO_NAME="${PRETTY_NAME:-$ID}"
 		DISTRO_VERSION="${VERSION_ID:-}"
+		DISTRO_ID="${ID:-}"
 		case " ${ID:-} ${ID_LIKE:-} " in
 		*" arch "* | *" omarchy "*) DISTRO=arch ;;
 		*" ubuntu "*) DISTRO=ubuntu ;;
@@ -431,13 +432,22 @@ ensure_nsh() {
 	ok "nsh $("$NSH_HOME/bin/nsh" --version | awk '{print $2}')"
 }
 
-# The app's GTK 4.14 runner needs Debian 13, Ubuntu 24.04 or newer (Arch is current).
+# The app's GTK 4.14 runner needs Debian 13, Ubuntu 24.04 or newer (Arch is
+# current). A derivative (Mint, elementary, LMDE, MX...) numbers its own
+# releases, so it is judged by the GTK 4 its package archive offers.
 desktop_platform_supported() {
-	[ -n "${DISTRO_VERSION:-}" ] || return 0
 	case "$DISTRO" in
-	debian) version_ge "${DISTRO_VERSION%%.*}.0.0" 13.0.0 ;;
-	ubuntu) version_ge "$DISTRO_VERSION.0" 24.04.0 ;;
+	debian | ubuntu) ;;
 	*) return 0 ;;
+	esac
+	case "${DISTRO_ID:-}" in
+	debian) [ -z "${DISTRO_VERSION:-}" ] || version_ge "${DISTRO_VERSION%%.*}.0.0" 13.0.0 ;;
+	ubuntu) [ -z "${DISTRO_VERSION:-}" ] || version_ge "$DISTRO_VERSION.0" 24.04.0 ;;
+	*)
+		local gtk
+		gtk="$(apt-cache policy libgtk-4-1 2>/dev/null | awk '/Candidate:/ { print $2 }')"
+		[ -n "$gtk" ] && [ "$gtk" != "(none)" ] && dpkg --compare-versions "$gtk" ge 4.14
+		;;
 	esac
 }
 
@@ -765,15 +775,19 @@ build_release() {
 
 # `nsh package` always builds a release runner; its Cargo builds stay in
 # $BUILD/desktop between updates. A release names its version; a dev build
-# keeps the one nsh.json has.
+# names the release it follows (the workspace version), as the app reports.
 build_desktop() {
 	local version="$1" payload="$2" log="$3" target=linux out="$BUILD/desktop-package"
-	local args=()
+	local app_version="$version"
 	[ "$DISTRO" != macos ] || target=macos
-	dev_build "$version" || args=(--app-version "$version")
+	if dev_build "$version"; then
+		app_version="$(awk '/^\[workspace.package\]/ { found = 1 } found && /^version = / { gsub(/"/, "", $3); print $3; exit }' "$SRC/Cargo.toml")"
+		[ -n "$app_version" ] || die "cannot read the workspace version from $SRC/Cargo.toml"
+	fi
+	local args=(--app-version "$app_version")
 	rm -rf "$out"
 	if ! (cd "$SRC/apps/desktop" && PATH="$NSH_HOME/bin:$CARGO_HOME/bin:$PATH" CARGO_INCREMENTAL=0 CARGO_TARGET_DIR="$BUILD/desktop" \
-		"$NSH_HOME/bin/nsh" package --target "$target" -o "$out" ${args[@]+"${args[@]}"}) >>"$log" 2>&1; then
+		"$NSH_HOME/bin/nsh" package --target "$target" -o "$out" "${args[@]}") >>"$log" 2>&1; then
 		tail -20 "$log" >&2
 		die "the build failed; the full log is $log"
 	fi
