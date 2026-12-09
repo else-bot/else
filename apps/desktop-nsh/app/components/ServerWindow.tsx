@@ -24,9 +24,10 @@ export function ServerWindow(props: { children: JSX.Element }) {
   notifications();
   // Holding Primary shows the rail's Primary+1…9 hints.
   if (isAvailable) {
-    currentWindow().on("focusChange", ({ focused }) => {
+    const stop = currentWindow().on("focusChange", ({ focused }) => {
       if (!focused) blurred();
     });
+    cleanup(stop);
   }
   return (
     <View class="flex-1 flex-row" onKeyDown={onKeyDown} onKeyUp={onKeyUp}>
@@ -89,12 +90,17 @@ function notifications() {
     const parts = Servers.parseTag(tag);
     if (parts) openBot(parts[0], parts[1]);
   };
+  // Registered now: a cleanup called in the `.then` below has no owner and
+  // would be dropped, leaving a second listener after a reconnect.
+  let listening = true;
+  let stopPresses: (() => void) | null = null;
+  cleanup(() => {
+    listening = false;
+    stopPresses?.();
+  });
   Desktop.postsNotifications().then((own) => {
+    if (!listening) return;
     if (own) {
-      let listening = true;
-      cleanup(() => {
-        listening = false;
-      });
       const next = () =>
         Desktop.nextNotificationPress().then((tag) => {
           if (!listening) return;
@@ -105,8 +111,7 @@ function notifications() {
       return;
     }
     try {
-      const stop = Notifications.on("press", (press) => open(press.id));
-      cleanup(stop);
+      stopPresses = Notifications.on("press", (press) => open(press.id));
     } catch {
       // No notifications capability or platform support.
     }
