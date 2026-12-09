@@ -320,13 +320,14 @@ function CategoryDialog(props: { category: string | null }) {
   return (
     <Dialog
       open
-      title={props.category === null ? "New Category" : "Category"}
+      title={props.category === null ? "New category" : "Rename category"}
       onOpenChange={(open) => !open && closeIf(route)}
       footer={
         <>
           <Button label="Cancel" onPress={() => closeIf(route)} />
           <Button
-            label={state().action || (props.category === null ? "Create" : "Save")}
+            // The GPUI dialog's words; the phone's header says Save or Create.
+            label={props.category === null ? "Create category" : "Rename"}
             variant="primary"
             disabled={!state().canSave}
             onPress={save}
@@ -335,7 +336,7 @@ function CategoryDialog(props: { category: string | null }) {
       }
     >
       <Field
-        label="Name"
+        label="Category name"
         value={name()}
         autoFocus
         error={state().problem}
