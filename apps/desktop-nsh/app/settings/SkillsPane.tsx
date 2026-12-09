@@ -268,13 +268,7 @@ function KeyFields(props: { pane: Pane; env: string[]; busy: boolean; onDirty: (
   const save = () => {
     problem.set(null);
     const typed = props.env.map((name) => ({ name, value: values()[name] ?? "" }));
-    props.pane.act((lease) => {
-      try {
-        SettingsSkills.saveKey(lease, typed);
-      } catch (error) {
-        problem.set(message(error));
-      }
-    });
+    props.pane.act((lease) => SettingsSkills.saveKey(lease, typed).catch((error) => problem.set(message(error))));
   };
   return (
     <View class="gap-2">
