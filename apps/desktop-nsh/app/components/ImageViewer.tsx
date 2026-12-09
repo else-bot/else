@@ -6,7 +6,7 @@ import { Desktop } from "else-native-desktop";
 import { Dialog } from "nsh/base";
 import { ChatFiles, Chats, type FileItem } from "else-native";
 import { Button, IconButton } from "../ui/Button";
-import { alertProblem } from "../ui/Dialog";
+import { alertProblem, useModal } from "../ui/Dialog";
 
 /** Saves `file` where the owner chooses. */
 export function saveFile(bot: string, file: FileItem) {
@@ -41,6 +41,7 @@ export function ImageViewer(props: { bot: string; images: FileItem[]; start: num
     );
   };
   show(at());
+  useModal(() => true);
   return (
     <Dialog
       open

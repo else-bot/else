@@ -10,6 +10,7 @@ import { controlling } from "../computer";
 import { closeFind } from "../store";
 import { revealMessage } from "./reveal";
 import { IconButton } from "../ui/Button";
+import { modalShown } from "../ui/Dialog";
 import { Icon } from "../ui/Icon";
 import { Note, Problem, SectionLabel } from "../ui/Text";
 
@@ -51,7 +52,7 @@ export function FindBar(props: { bot: string }) {
   };
   return (
     <View class="border-b border-border bg-card">
-      <If when={!controlling()}>
+      <If when={!controlling() && !modalShown()}>
         <FindKeys />
       </If>
       <View class="flex-row items-center gap-2 px-5 py-2">
@@ -105,7 +106,7 @@ export function FindBar(props: { bot: string }) {
   );
 }
 
-/** Escape closes the bar, while the keys are the app's. */
+/** Escape closes the bar, while the keys are the app's and no dialog shows. */
 function FindKeys() {
   keymap.bind("escape", closeFind, { when: "always" });
   return null;
