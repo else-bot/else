@@ -1,15 +1,17 @@
 // The Settings sheet's sections, in the GPUI app's order: what each is
 // called, its icon, the group its row sits under, and the pane it shows.
-// A section without its pane yet shows `ComingSoon`.
 import type { JSX } from "nsh";
 import type { IconName } from "../ui/Icon";
-import { Note } from "../ui/Text";
+import { BackupsPane } from "./BackupsPane";
+import { ComputersPane } from "./ComputersPane";
 import { EmailPane } from "./EmailPane";
 import { McpPane } from "./McpPane";
+import { ProvidersPane } from "./ProvidersPane";
 import { ServerPane } from "./ServerPane";
 import { SkillsPane } from "./SkillsPane";
 import { SocialsPane } from "./SocialsPane";
 import { UpdatesPane } from "./UpdatesPane";
+import { UsagePane } from "./UsagePane";
 import { VaultPane } from "./VaultPane";
 
 /** What the sheet hands each pane. */
@@ -42,21 +44,16 @@ export interface Section {
   pane: (props: PaneProps) => JSX.Element;
 }
 
-/** A section whose pane is not here yet. */
-export function ComingSoon(): JSX.Element {
-  return Note({ text: "Coming soon" });
-}
-
 export const SECTIONS: Section[] = [
   { id: "server", title: "Servers", icon: "server", group: "app", pane: ServerPane },
   { id: "updates", title: "App updates", icon: "download", group: "app", pane: () => UpdatesPane({ target: "app" }) },
-  { id: "providers", title: "Providers", icon: "cpu", group: "server", pane: ComingSoon },
+  { id: "providers", title: "Providers", icon: "cpu", group: "server", pane: ProvidersPane },
   { id: "email", title: "Email", icon: "mail", group: "server", pane: EmailPane },
   { id: "socials", title: "Socials", icon: "message-square", group: "server", pane: SocialsPane },
   { id: "mcp", title: "MCP", icon: "plug", group: "server", pane: McpPane },
   { id: "skills", title: "Skills", icon: "file-text", group: "server", pane: SkillsPane },
   { id: "vault", title: "Vault", icon: "lock", group: "server", pane: VaultPane },
-  { id: "usage", title: "Usage", icon: "gauge", group: "server", pane: ComingSoon },
-  { id: "computers", title: "Computers", icon: "monitor", group: "server", pane: ComingSoon },
-  { id: "backups", title: "Backups", icon: "cloud-upload", group: "server", pane: ComingSoon },
+  { id: "usage", title: "Usage", icon: "gauge", group: "server", pane: UsagePane },
+  { id: "computers", title: "Computers", icon: "monitor", group: "server", pane: ComputersPane },
+  { id: "backups", title: "Backups", icon: "cloud-upload", group: "server", pane: BackupsPane },
 ];

@@ -1167,6 +1167,7 @@ dependencies = [
  "else-tailnet",
  "else-wire",
  "futures-util",
+ "image",
  "libc",
  "log",
  "markdown",
@@ -1179,8 +1180,10 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "tokio-tungstenite 0.30.0",
  "url",
  "uuid",
+ "xkeysym",
 ]
 
 [[package]]
@@ -6212,6 +6215,12 @@ dependencies = [
  "rand_core 0.10.1",
  "zeroize",
 ]
+
+[[package]]
+name = "xkeysym"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b9cc00251562a284751c9973bace760d86c0276c471b4be569fe6b068ee97a56"
 
 [[package]]
 name = "xml-rs"

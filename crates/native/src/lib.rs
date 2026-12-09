@@ -8,6 +8,7 @@ mod asks;
 mod avatar;
 mod bots;
 mod chat_files;
+mod computer;
 mod conversation;
 mod files;
 mod forms;
@@ -55,5 +56,11 @@ fn native(registry: &mut nsh_core::prelude::Registry) {
         .module::<settings::mcp::SettingsMcp>()
         .module::<settings::skills::SettingsSkills>()
         .module::<settings::vault::SettingsVault>()
-        .module::<layout::Layout>();
+        .module::<layout::Layout>()
+        .module::<computer::Computer>()
+        .register::<computer::ComputerScreen>()
+        .module::<settings::providers::ProvidersPane>()
+        .module::<settings::usage::UsagePane>()
+        .module::<settings::computers::ComputersPane>()
+        .module::<settings::backups::BackupsPane>();
 }

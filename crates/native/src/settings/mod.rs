@@ -1,13 +1,20 @@
-//! The Settings panes that manage what the connected server shares with
-//! every bot: its inboxes, social connections, MCPs, skills and Vault, as
-//! the desktop's Settings sheet has them. Each pane is a form
-//! ([`crate::forms`]) the page opens with it and closes when it goes, so
-//! what it loaded, typed or revealed goes with it.
+//! The Settings sheet's panes that read and change what the connected
+//! server keeps. Email, Socials, MCP, Skills and Vault manage what it shares
+//! with every bot: each is a form ([`crate::forms`]) the page opens with it
+//! and closes when it goes, so what it loaded, typed or revealed goes with
+//! it. Providers, Usage, Computers and Backups open as a scope while they
+//! show (`useScope`), read their report on a timer ([`poll`]) and send their
+//! changes as requests whose unknown outcomes they show as such.
 
+pub mod backups;
+pub mod computers;
 pub mod email;
 pub mod mcp;
+pub mod poll;
+pub mod providers;
 pub mod skills;
 pub mod socials;
+pub mod usage;
 pub mod vault;
 
 use std::cell::Cell;
@@ -178,6 +185,34 @@ pub(crate) fn contains(text: &str, query: &str) -> bool {
 /// A search query as the panes compare it.
 pub(crate) fn normalize(query: &str) -> String {
     query.trim().to_lowercase()
+}
+
+/// Closes every pane, as a switch of servers does: what they hold belongs
+/// to the old server.
+pub(crate) fn close_all() {
+    backups::close_all();
+    computers::close_all();
+    providers::close_all();
+    usage::close_all();
+}
+
+/// Where a pane's request is.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct Status {
+    /// It is under way.
+    pub busy: bool,
+    /// Why it failed, or why its outcome is unknown, without the owner key.
+    pub problem: Option<String>,
+    /// It may or may not have gone through; trying again repeats it.
+    pub unconfirmed: bool,
+}
+
+pub fn request_status<Op>(request: &Request<Op>) -> Status {
+    Status {
+        busy: request.busy(),
+        problem: crate::session::problem(request, crate::session::RETRY_SAFE),
+        unconfirmed: request.unconfirmed(),
+    }
 }
 
 #[cfg(test)]
