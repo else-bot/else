@@ -6,9 +6,9 @@ import { cleanup, effect, type JSX, untracked, View } from "nsh";
 import { Notifications } from "nsh";
 import { currentWindow, isAvailable } from "nsh/desktop";
 import { Servers } from "else-native";
-import { Desktop } from "else-native-desktop";
+import { Desktop, Updates } from "else-native-desktop";
 import { follow } from "else-native/session";
-import { closeServerDialog, landPendingBot, openBot, serverDialog } from "../servers";
+import { closeServerDialog, landPendingBot, openBot, serverDialog, servers } from "../servers";
 import { selected } from "../store";
 import { ServerEditor } from "../settings/ServerEditor";
 import { IconEditor } from "./IconEditor";
@@ -20,6 +20,11 @@ export function ServerWindow(props: { children: JSX.Element }) {
   Servers.start();
   // A bot the switcher or a notification opened on another server.
   effect(landPendingBot);
+  // A removed server's update checks end, and an edited key's restart.
+  effect(() => {
+    servers();
+    untracked(() => Updates.sync());
+  });
   dockBadge();
   notifications();
   // Holding Primary shows the rail's Primary+1…9 hints.
