@@ -20,6 +20,9 @@ pub struct OptionItem {
     pub picked: bool,
     /// It can be picked; else it is dimmed.
     pub enabled: bool,
+    /// A model listed since the owner last opened a model picker: it
+    /// shows a "New" badge.
+    pub fresh: bool,
 }
 
 /// The picker's lists. A list left empty is not shown.
@@ -61,8 +64,17 @@ fn offers_fast(model: &ModelInfo) -> bool {
     model.tiers.iter().any(|tier| tier == FAST_TIER)
 }
 
-/// The lists for `choice` among `providers`.
-pub fn lists(providers: &[ProviderInfo], choice: Option<&ProfileChoice>) -> ProfileLists {
+/// The models listed since the owner last opened a picker, by provider
+/// and model id.
+pub type NewModels = std::collections::HashSet<(String, String)>;
+
+/// The lists for `choice` among `providers`; the models in `new` are
+/// marked fresh.
+pub fn lists(
+    providers: &[ProviderInfo],
+    choice: Option<&ProfileChoice>,
+    new: &NewModels,
+) -> ProfileLists {
     let mut lists = ProfileLists {
         providers: providers
             .iter()
@@ -74,6 +86,7 @@ pub fn lists(providers: &[ProviderInfo], choice: Option<&ProfileChoice>) -> Prof
                     enabled: detail.is_none(),
                     detail,
                     picked: choice.is_some_and(|c| c.provider_id == p.state.id),
+                    fresh: false,
                 }
             })
             .collect(),
@@ -92,12 +105,16 @@ pub fn lists(providers: &[ProviderInfo], choice: Option<&ProfileChoice>) -> Prof
         detail: None,
         picked,
         enabled: usable,
+        fresh: false,
     };
     lists.models = provider
         .catalog
         .models
         .iter()
-        .map(|m| option(&m.id, &m.label, m.id == choice.model))
+        .map(|m| OptionItem {
+            fresh: new.contains(&(provider.state.id.clone(), m.id.clone())),
+            ..option(&m.id, &m.label, m.id == choice.model)
+        })
         .collect();
     lists.efforts = model
         .efforts
@@ -231,9 +248,30 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn models_listed_since_the_last_picker_are_badged_new() {
+        let providers = providers();
+        let new = NewModels::from([("a".to_owned(), "m3".to_owned())]);
+        let shown = lists(
+            &providers,
+            Some(&choice("a", "m1", "high", "default")),
+            &new,
+        );
+        let fresh: Vec<_> = shown
+            .models
+            .iter()
+            .map(|m| (m.id.as_str(), m.fresh))
+            .collect();
+        assert_eq!(fresh, [("m1", false), ("m3", true)]);
+    }
+
+    #[test]
     fn the_lists_offer_the_picked_providers_options() {
         let providers = providers();
-        let shown = lists(&providers, Some(&choice("a", "m1", "high", "default")));
+        let shown = lists(
+            &providers,
+            Some(&choice("a", "m1", "high", "default")),
+            &NewModels::new(),
+        );
         let labels = |rows: &[OptionItem]| {
             rows.iter()
                 .map(|r| (r.label.clone(), r.picked, r.enabled))
@@ -265,7 +303,11 @@ pub(crate) mod tests {
                 ("Fast".into(), false, true)
             ]
         );
-        let stuck = lists(&providers, Some(&choice("b", "m2", "medium", "default")));
+        let stuck = lists(
+            &providers,
+            Some(&choice("b", "m2", "medium", "default")),
+            &NewModels::new(),
+        );
         assert!(stuck.speeds.is_empty(), "no Fast, no Speed list");
         assert!(stuck.models.iter().all(|m| !m.enabled), "not runnable");
     }

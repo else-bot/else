@@ -70,6 +70,8 @@ pub(super) struct Offered {
     /// The defaults as the catalog applies them now: what the Model row
     /// shows before the owner picks one.
     shown: Option<ProfileChoice>,
+    /// The models listed since the owner last opened a model picker.
+    pub(super) new: super::profile::NewModels,
 }
 
 impl Providers {
@@ -84,6 +86,7 @@ impl Providers {
             offered,
             defaults,
             shown,
+            new: Default::default(),
         }))
     }
 
