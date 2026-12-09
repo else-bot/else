@@ -6,7 +6,7 @@
 import { Clipboard, computed, type JSX, signal, Text, View } from "nsh";
 import { Button as BaseButton, TextView } from "nsh/base";
 import { isAvailable, Menu, type MenuItem } from "nsh/desktop";
-import { type ChatLine, Chats, type ExchangeItem, type MailItem, type OutcomeItem } from "else-native";
+import { type ChatLine, Chats, type ExchangeItem, Links, type MailItem, type OutcomeItem } from "else-native";
 import { AskCard } from "../cards/AskCard";
 import { focusComposer, select } from "../store";
 import { Button, IconButton } from "../ui/Button";
@@ -198,6 +198,14 @@ export const replyClasses = {
   link: "text-primary",
 };
 
+/** What every reply's Markdown does: its code blocks carry Copy, and a
+ * link opens where it goes (a web page in the browser, a local file in
+ * its default app). */
+export const copyCode = [{ id: "copy", label: "Copy code" }];
+export function openLink({ url }: { url: string }) {
+  Links.open(url).catch(alertProblem("Couldn't open the link"));
+}
+
 function BotMessage(props: { bot: string; line: ChatLine }) {
   const line = () => props.line;
   return (
@@ -210,6 +218,8 @@ function BotMessage(props: { bot: string; line: ChatLine }) {
         options={{ streaming: line().streaming }}
         selectable
         classes={replyClasses}
+        codeBlockActions={copyCode}
+        onLinkPress={openLink}
         class="w-full text-sm leading-[22px] text-foreground"
       />
       <If when={line().reaction}>
@@ -311,6 +321,8 @@ function Exchange(props: { exchange: ExchangeItem }) {
             markdown={!unfolded() && exchange().answerFolded ? exchange().answerFolded! : exchange().answer}
             selectable
             classes={replyClasses}
+            codeBlockActions={copyCode}
+        onLinkPress={openLink}
             class="text-[13px] leading-5 text-foreground"
           />
           <If when={exchange().answerFolded}>
