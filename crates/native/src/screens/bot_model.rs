@@ -200,6 +200,16 @@ impl BotModel {
         pick(lease, list, &id)
     }
 
+    /// Asks the server to check `provider`'s CLI again, then reads the
+    /// providers again: one the owner just installed or logged in to can
+    /// then be picked.
+    pub async fn recheck(lease: Lease, provider: String) -> Result<(), String> {
+        let load = leased(lease)?.load;
+        profile::recheck(provider).await?;
+        load.refetch();
+        Ok(())
+    }
+
     /// Saves the choice to the bot. A save whose outcome is unknown checks
     /// the server first, so it neither repeats nor overwrites a change made
     /// on another device. Whether it saved: then close the page.
