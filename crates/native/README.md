@@ -17,7 +17,8 @@ wording of every screen, and TSX lays them out.
   pages: the transcript, the composer, uploads, reactions, retries, and
   each card's state by the card's key, one file per kind of card in
   `src/room/cards/` (their wording in `src/asks/`).
-- `src/screens/` (`Details`, `BotModel`, `Search`,
+- `src/screens/` (`Details`, `BotRules`, `BotRoutines`,
+  `BotModel`, `Search`,
   `Mail`, `Waits`), `src/bot_forms.rs` (`BotForms`) and
   `src/categories.rs` (`Categories`): the other screens. `src/forms.rs`
   keeps a form's state while its page shows.

@@ -4,7 +4,7 @@
 // the routine from the open chat, so it follows live updates.
 import { effect, Scroll, Text, View } from "nsh";
 import { AlertDialog, NavPage } from "nsh/base";
-import { Details, type RoutineState } from "else-native";
+import { BotRoutines, type RoutineState } from "else-native";
 import { ActionRow, Card, Footnote, Section, separated, Separator, SwitchRow } from "../components/List";
 import { follow } from "../follow";
 import { nav } from "../nav";
@@ -39,7 +39,7 @@ export function Routine(props: { bot: string; routine: string }) {
   const route = { name: "routine", bot, routine } as const;
   const leave = () => nav().remove(nav().routes().find((r) => r.name === "routine" && r.routine === routine) ?? route);
   const state = follow(
-    openDetails(bot).then(() => Details.routine(bot, routine)),
+    openDetails(bot).then(() => BotRoutines.routine(bot, routine)),
     NONE,
     () => NONE,
   );
@@ -59,7 +59,7 @@ export function Routine(props: { bot: string; routine: string }) {
         { id: "delete", label: "Delete", role: "destructive" },
       ],
     });
-    if (action === "delete" && (await Details.deleteRoutine(bot, routine).catch(() => false))) leave();
+    if (action === "delete" && (await BotRoutines.deleteRoutine(bot, routine).catch(() => false))) leave();
   };
   return (
     <NavPage title={state().title} headerLargeTitle={false}>
@@ -86,7 +86,7 @@ export function Routine(props: { bot: string; routine: string }) {
                     title="On"
                     checked={state().enabled}
                     enabled={idle()}
-                    onChange={(on) => Details.setRoutine(bot, routine, "enable", on)}
+                    onChange={(on) => BotRoutines.setRoutine(bot, routine, "enable", on)}
                   />
                   <If when={!state().reminder}>
                     <Separator />
@@ -94,7 +94,7 @@ export function Routine(props: { bot: string; routine: string }) {
                       title="Only Post News"
                       checked={state().quiet}
                       enabled={idle()}
-                      onChange={(on) => Details.setRoutine(bot, routine, "quiet", on)}
+                      onChange={(on) => BotRoutines.setRoutine(bot, routine, "quiet", on)}
                     />
                   </If>
                 </Card>
@@ -106,7 +106,7 @@ export function Routine(props: { bot: string; routine: string }) {
                     <ActionRow
                       title={state().retryLabel}
                       enabled={idle() && !state().retrying}
-                      onPress={() => Details.retryRoutine(bot, routine)}
+                      onPress={() => BotRoutines.retryRoutine(bot, routine)}
                     />
                   </If>
                   <If when={state().canRetry && state().failed}>
@@ -116,7 +116,7 @@ export function Routine(props: { bot: string; routine: string }) {
                     <ActionRow
                       title="Clear Failures"
                       enabled={idle()}
-                      onPress={() => Details.clearFailures(bot, routine, state().failureRevision)}
+                      onPress={() => BotRoutines.clearFailures(bot, routine, state().failureRevision)}
                     />
                   </If>
                 </Card>

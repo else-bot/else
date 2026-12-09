@@ -1,20 +1,26 @@
 //! A bot's details, as the desktop's right panel shows them: the wording
-//! of its rows and of its lists (routines, reminders, what it watches and
-//! what wakes it), for the `Details` module TSX imports.
+//! of its rows and of its routine and reminder lists, and the `Details`
+//! module TSX imports. What watches or wakes the bot is in
+//! [`super::automation`].
 
-use chrono::{DateTime, Local, NaiveDate, Utc};
+use std::rc::Rc;
+
+use chrono::{Local, Utc};
+use else_client::request::Request;
 use else_wire::conversation::BotExtras;
-use else_wire::email::{AccountState, MailTrigger};
-use else_wire::routines::{PausedReason, Routine, Watcher, WatcherStatus, Webhook};
+use else_wire::routines::{PausedReason, Routine};
 use else_wire::rules::RulesFile;
-use else_wire::schedule::{
-    last_woke, watcher_deadline, watcher_last_check, watcher_next, webhook_pace,
-};
-use else_wire::socials::Trigger;
+use nsh_core::prelude::*;
 use uuid::Uuid;
 
 use super::model::{ProfileInfo, summary};
-use crate::session::Bots;
+
+use super::automation::{self, Gone};
+use super::bot::{self, OpenBot};
+use super::problem;
+use crate::ids::parse_id;
+use crate::session::{self, Bots, Chat};
+use crate::tsx::wire_name;
 
 /// Under the Mute switch, unless the last change failed.
 pub const MUTE_NOTE: &str = "A muted bot shows as unread only while it waits on you.";
@@ -97,14 +103,6 @@ pub fn reminders(extras: &BotExtras) -> Vec<&Routine> {
     due
 }
 
-/// What the bot watches, leaving out what has ended.
-pub fn watchers(extras: &BotExtras) -> impl Iterator<Item = &Watcher> {
-    extras
-        .watchers
-        .iter()
-        .filter(|w| w.status != WatcherStatus::Ended)
-}
-
 /// Why a routine without a run yet is off.
 pub fn paused(routine: &Routine) -> String {
     match routine.paused_reason {
@@ -133,84 +131,297 @@ pub fn routine_lines(routine: &Routine) -> Lines {
     }
 }
 
-/// A watcher's lines: its last check, then until when it watches and its
-/// next check.
-pub fn watcher_lines(watcher: &Watcher, now: DateTime<Utc>, today: NaiveDate) -> Vec<String> {
-    let until = format!(
-        "Until {}",
-        watcher_deadline(watcher.until.with_timezone(&Local), today)
-    );
-    let mut lines = vec![capitalized(watcher_last_check(watcher, now))];
-    lines.extend(watcher_next(watcher, now).map(|next| format!("{until} · {next}")));
-    if lines.len() == 1 {
-        lines.push(until);
-    }
-    lines
+// ---- What TSX reads ---------------------------------------------------------
+
+/// One item of a details list.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct DetailsItem {
+    /// Unique in the screen.
+    pub key: String,
+    /// `"routine"` (a routine or reminder, opening its page), `"watcher"`,
+    /// `"mail"`, `"social"` or `"webhook"` (opening an action sheet).
+    pub kind: String,
+    /// What the actions take: the routine's, watcher's, trigger's or
+    /// webhook's id; a mail trigger's account.
+    pub id: String,
+    /// Its title.
+    pub title: String,
+    /// Detail lines under it.
+    pub lines: Vec<String>,
+    /// A line in orange: it needs the owner.
+    pub warning: Option<String>,
+    /// Its task or instructions, cut to three lines.
+    pub body: Option<String>,
+    /// A trigger wakes the bot now: its sheet offers Turn Off, else Turn On.
+    pub on: bool,
+    /// Its action sheet's title.
+    pub sheet_title: String,
+    /// Its sheet's delete action ("Delete Trigger", "Delete Webhook"); none
+    /// for a watcher, which is stopped.
+    pub delete_label: Option<String>,
+    /// What the delete's confirmation says under "Delete <sheet title>?".
+    pub delete_note: Option<String>,
 }
 
-pub fn capitalized(line: String) -> String {
-    let mut chars = line.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => line,
+/// One list of the details: its title, then its items or what to ask the
+/// bot while it is empty.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct DetailsList {
+    /// "Routines", "Reminders", "Watching" or "Triggers".
+    pub title: String,
+    /// What shows with no items.
+    pub empty: String,
+    pub items: Vec<DetailsItem>,
+}
+
+/// A bot's details, as the screen shows them.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct DetailsState {
+    /// The bot is on the list.
+    pub found: bool,
+    pub name: String,
+    pub avatar_shape: String,
+    pub avatar_color: String,
+    /// The Model row's value.
+    pub model: String,
+    /// The Rules row's value.
+    pub rules: String,
+    /// The Rules row opens the rules.
+    pub rules_open: bool,
+    /// The Category row's value.
+    pub category: String,
+    /// The server saved it muted.
+    pub muted: bool,
+    /// A mute change is under way.
+    pub mute_busy: bool,
+    /// Under the mute switch: why the last change failed, or what muting
+    /// does.
+    pub mute_note: String,
+    /// The server's main bot, which cannot be deleted.
+    pub main: bool,
+    /// The delete is under way.
+    pub delete_busy: bool,
+    /// Why the delete failed.
+    pub delete_problem: Option<String>,
+    /// The lists: `"loading"`, `"failed"` or `"ready"`.
+    pub lists: String,
+    /// Why they failed to load.
+    pub lists_problem: Option<String>,
+    /// A newer page is being fetched after a gap.
+    pub stale: bool,
+    /// Routines, Reminders, Watching and Triggers.
+    pub sections: Vec<DetailsList>,
+}
+
+pub(super) fn item(key: String, kind: &str, id: Uuid, title: String, lines: Lines) -> DetailsItem {
+    DetailsItem {
+        key,
+        kind: kind.to_owned(),
+        id: id.to_string(),
+        sheet_title: title.clone(),
+        title,
+        lines: lines.lines,
+        warning: lines.warning,
+        body: lines.body,
+        ..DetailsItem::default()
     }
 }
 
-fn parse(at: &Option<String>) -> Option<DateTime<Utc>> {
-    at.as_deref().and_then(|at| at.parse().ok())
+fn routine_item(routine: &Routine) -> DetailsItem {
+    item(
+        format!("routine-{}", routine.id),
+        "routine",
+        routine.id,
+        routine.name.clone(),
+        routine_lines(routine),
+    )
 }
 
-/// A mail trigger's lines.
-pub fn mail_lines(trigger: &MailTrigger) -> Lines {
-    let mut lines = vec!["Email · New mail".to_owned()];
-    if !trigger.wake {
-        lines.push("Off".to_owned());
-    }
-    lines.extend(parse(&trigger.last_woke_at).map(last_woke));
-    Lines {
-        lines,
-        warning: (trigger.state == AccountState::Paused).then(|| "Inbox paused".to_owned()),
-        body: trigger.instructions.clone(),
-    }
+fn sections(extras: &BotExtras) -> Vec<DetailsList> {
+    vec![
+        DetailsList {
+            title: "Routines".into(),
+            empty: ROUTINES_EMPTY.into(),
+            items: routines(extras).into_iter().map(routine_item).collect(),
+        },
+        DetailsList {
+            title: "Reminders".into(),
+            empty: REMINDERS_EMPTY.into(),
+            items: reminders(extras).into_iter().map(routine_item).collect(),
+        },
+        DetailsList {
+            title: "Watching".into(),
+            empty: WATCHING_EMPTY.into(),
+            items: automation::watching(extras, Utc::now(), Local::now().date_naive()),
+        },
+        DetailsList {
+            title: "Triggers".into(),
+            empty: TRIGGERS_EMPTY.into(),
+            items: automation::triggers(extras),
+        },
+    ]
 }
 
-/// A social trigger's lines.
-pub fn social_lines(trigger: &Trigger) -> Lines {
-    let connection = trigger
-        .username
-        .as_ref()
-        .map(|u| format!("@{u}"))
-        .unwrap_or_else(|| trigger.connection_name.clone());
-    let mut lines = vec![format!(
-        "{} · {connection} · {}",
-        trigger.provider.label(),
-        trigger.wake.label()
-    )];
-    if !trigger.enabled {
-        lines.push("Off".to_owned());
-    }
-    lines.extend(parse(&trigger.last_woke_at).map(last_woke));
-    Lines {
-        lines,
-        warning: None,
-        body: Some(trigger.instructions.clone()),
-    }
+fn details_state(bot: Uuid, page: &OpenBot) -> DetailsState {
+    let mut state = session::bots().with(|bots| {
+        let record = bots.list.iter().find(|b| b.id == bot);
+        DetailsState {
+            found: record.is_some(),
+            name: record.map(|b| b.name.clone()).unwrap_or_default(),
+            avatar_shape: record
+                .map(|b| wire_name(&b.avatar.shape))
+                .unwrap_or_default(),
+            avatar_color: record
+                .map(|b| wire_name(&b.avatar.color))
+                .unwrap_or_default(),
+            category: category_name(bots, bot),
+            muted: record.is_some_and(|b| b.muted),
+            main: bots.default_bot_id == Some(bot),
+            ..DetailsState::default()
+        }
+    });
+    state.model = page
+        .model
+        .with(|info| model_detail(info, page.model.with_error(|e| e.is_some())));
+    (state.rules, state.rules_open) = page
+        .rules
+        .with(|file| rules_detail(file, page.rules.with_error(|e| e.is_some())));
+    page.mute.with(|r| {
+        state.mute_busy = r.busy();
+        state.mute_note = problem(r).unwrap_or_else(|| MUTE_NOTE.to_owned());
+    });
+    page.delete.with(|r| {
+        state.delete_busy = r.busy();
+        state.delete_problem = problem(r);
+    });
+    let lists = page.chat(|chat| match chat {
+        Chat::Loading => ("loading", None, false, Vec::new()),
+        Chat::Failed(message) => ("failed", Some(message.clone()), false, Vec::new()),
+        Chat::Ready(c) => ("ready", None, false, sections(c.extras())),
+        Chat::Recovering(c) => ("ready", None, true, sections(c.extras())),
+    });
+    let (lists, lists_problem, stale, sections) = lists.unwrap_or((
+        "failed",
+        Some("This chat is closed.".into()),
+        false,
+        Vec::new(),
+    ));
+    state.lists = lists.to_owned();
+    state.lists_problem = lists_problem;
+    state.stale = stale;
+    state.sections = sections;
+    state
 }
 
-/// A webhook's lines.
-pub fn webhook_lines(hook: &Webhook) -> Lines {
-    let mut lines = vec![format!(
-        "Webhook · {}",
-        webhook_pace(hook.min_interval_minutes)
-    )];
-    if !hook.enabled {
-        lines.push("Off".to_owned());
+/// A bot's details: its rows, mute and delete, and what watches or wakes
+/// it. Open it while a page of the bot shows and close it when the page
+/// goes; the pages of one bot share it, and it keeps the bot's chat open
+/// for its lists. Its rules (`BotRules`) and routines (`BotRoutines`) are
+/// read from it.
+#[module]
+pub struct Details;
+
+#[module]
+impl Details {
+    /// Opens `bot`'s details (and its chat), or counts one more page.
+    pub fn open(bot: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        bot::open(parse_id(&bot, "bot")?)
     }
-    lines.extend(hook.last_wake.as_ref().map(|wake| last_woke(wake.woke_at)));
-    Lines {
-        lines,
-        warning: None,
-        body: Some(hook.prompt.clone()),
+
+    /// Counts one page of `bot`'s details fewer; the last closes them.
+    pub fn close(bot: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        bot::close(parse_id(&bot, "bot")?);
+        Ok(())
+    }
+
+    /// The details page is on top of the stack, or not: coming back to it
+    /// reads the model and rules again, as another device may have changed
+    /// them.
+    pub fn shown(bot: String, top: bool, _cx: &mut ModuleCx) -> Result<(), String> {
+        bot::get(parse_id(&bot, "bot")?)?.on_top.set(top);
+        Ok(())
+    }
+
+    /// The details, live.
+    pub fn state(bot: String, _cx: &mut ModuleCx) -> Result<Memo<DetailsState>, String> {
+        let bot = parse_id(&bot, "bot")?;
+        let page = bot::get(bot)?;
+        // Weak: the memo lives under the page it reads.
+        let held = Rc::downgrade(&page);
+        Ok(page.owner().run(move || {
+            computed(move || {
+                held.upgrade()
+                    .map(|page| details_state(bot, &page))
+                    .unwrap_or_default()
+            })
+        }))
+    }
+
+    /// Mutes or unmutes the bot; the switch shows what the server saved.
+    pub fn set_muted(bot: String, muted: bool, _cx: &mut ModuleCx) -> Result<(), String> {
+        let bot = parse_id(&bot, "bot")?;
+        let request = bot::get(bot)?.mute;
+        let client = session::current()?.client.clone();
+        session::submit(
+            request,
+            muted,
+            move |on| client.set_muted(bot, on),
+            move |saved| {
+                session::update_bot(saved);
+                request.try_set(Request::Idle);
+            },
+        );
+        Ok(())
+    }
+
+    /// Deletes the bot, once the owner confirmed: its work stops and it
+    /// leaves the list; its history, memory and files are kept. Whether it
+    /// was deleted: then close its screens. Else the state says why.
+    pub async fn delete_bot(bot: String) -> Result<bool, String> {
+        let bot = parse_id(&bot, "bot")?;
+        let request = bot::get(bot)?.delete;
+        let client = session::current()?.client.clone();
+        Ok(session::submit_and_wait(
+            request,
+            (),
+            move |()| client.delete_bot(bot),
+            |_| {
+                session::refresh_bots();
+            },
+        )
+        .await
+        .is_some())
+    }
+
+    /// Stops a watcher; rejects with why it failed.
+    pub async fn stop_watcher(bot: String, watcher: String) -> Result<(), String> {
+        let bot = parse_id(&bot, "bot")?;
+        let id = parse_id(&watcher, "watcher")?;
+        let client = session::current()?.client.clone();
+        automation::run(bot, Gone::Done, client.stop_watcher(bot, id)).await
+    }
+
+    /// Turns a trigger (`kind` `"mail"`, `"social"` or `"webhook"`, the
+    /// item's `id`) on or off; rejects with why it failed. Turning mail
+    /// back on never grants read the owner withdrew, nor brings back a
+    /// trigger deleted meanwhile.
+    pub async fn set_trigger(
+        bot: String,
+        kind: String,
+        id: String,
+        on: bool,
+    ) -> Result<(), String> {
+        let bot = parse_id(&bot, "bot")?;
+        let id = parse_id(&id, "trigger")?;
+        automation::set_trigger(bot, &kind, id, on).await
+    }
+
+    /// Deletes a trigger or webhook, once the owner confirmed; rejects with
+    /// why it failed.
+    pub async fn delete_trigger(bot: String, kind: String, id: String) -> Result<(), String> {
+        let bot = parse_id(&bot, "bot")?;
+        let id = parse_id(&id, "trigger")?;
+        automation::delete_trigger(bot, &kind, id).await
     }
 }
 
@@ -298,11 +509,5 @@ mod tests {
         );
         assert_eq!(rules_detail(None, true), ("Couldn't load".into(), false));
         assert_eq!(rules_detail(None, false), ("Loading…".into(), false));
-    }
-
-    #[test]
-    fn lines_start_with_a_capital() {
-        assert_eq!(capitalized("checked 5 min ago".into()), "Checked 5 min ago");
-        assert_eq!(capitalized(String::new()), "");
     }
 }

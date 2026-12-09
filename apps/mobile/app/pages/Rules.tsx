@@ -1,11 +1,11 @@
 // A bot's rules and their history, as the desktop's rules dialog has them:
 // the rules now, each saved version with who changed what, and a version's
 // diff with Undo for the newest change or Restore for an older one. Shown
-// from the details' read (`Details.rules`), so a rule the bot changes
+// from the details' read (`BotRules`), so a rule the bot changes
 // updates here too.
 import { Scroll, Text, View } from "nsh";
 import { AlertDialog, NavPage } from "nsh/base";
-import { Details, type RulesState, type VersionState } from "else-native";
+import { BotRules, type RulesState, type VersionState } from "else-native";
 import { ActionRow, Card, Footnote, LinkRow, Section, separated } from "../components/List";
 import { follow } from "../follow";
 import { nav } from "../nav";
@@ -16,7 +16,7 @@ const NO_RULES: RulesState = { loaded: false, rules: [], history: [] };
 export function Rules(props: { bot: string }) {
   const bot = props.bot;
   const state = follow(
-    openDetails(bot).then(() => Details.rules(bot)),
+    openDetails(bot).then(() => BotRules.rules(bot)),
     NO_RULES,
     () => NO_RULES,
   );
@@ -91,7 +91,7 @@ const NO_VERSION: VersionState = {
 export function RulesVersion(props: { bot: string; version: number }) {
   const bot = props.bot;
   const state = follow(
-    openDetails(bot).then(() => Details.version(bot, props.version)),
+    openDetails(bot).then(() => BotRules.version(bot, props.version)),
     NO_VERSION,
     () => NO_VERSION,
   );
@@ -106,7 +106,7 @@ export function RulesVersion(props: { bot: string; version: number }) {
         { id: "restore", label: action },
       ],
     });
-    if (chosen === "restore") await Details.restore(bot, props.version, target, expected);
+    if (chosen === "restore") await BotRules.restore(bot, props.version, target, expected);
   };
   return (
     <NavPage title={`v${props.version}`} headerLargeTitle={false}>

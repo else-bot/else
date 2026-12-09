@@ -10,6 +10,15 @@ use nsh_core::prelude::*;
 use uuid::Uuid;
 
 use crate::api::{Client, ClientError};
+use std::rc::Rc;
+
+use else_client::request::Request;
+
+use super::bot::{self, OpenBot};
+use super::problem;
+use crate::ids::parse_id;
+use crate::scopes::Scope;
+use crate::session::{self, Chat};
 
 /// What the screen asks of the server. Each is safe to repeat: switches
 /// carry their value, Retry its request ID.
@@ -112,6 +121,240 @@ pub fn delete_note(reminder: bool) -> &'static str {
 
 /// What a page shows once the routine left the lists.
 pub const GONE: &str = "This routine is no longer on the list.";
+
+/// One routine's or reminder's screen.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct RoutineState {
+    /// It is on the loaded lists.
+    pub found: bool,
+    /// It left the loaded lists: its page closes.
+    pub gone: bool,
+    /// What shows when it is not found.
+    pub missing: String,
+    /// The page's title: its name.
+    pub title: String,
+    pub reminder: bool,
+    /// "When" or "Schedule".
+    pub when_title: String,
+    pub when: Vec<String>,
+    /// Its last run, under its schedule.
+    pub last: Option<String>,
+    pub task: String,
+    pub enabled: bool,
+    pub quiet: bool,
+    /// Under the switches.
+    pub note: String,
+    /// Retry Now shows.
+    pub can_retry: bool,
+    /// "Retry Now" or "Retrying…".
+    pub retry_label: String,
+    /// A retry runs on the server already.
+    pub retrying: bool,
+    /// Clear Failures shows.
+    pub failed: bool,
+    /// The failures shown, which Clear Failures clears and no newer ones.
+    pub failure_revision: f64,
+    /// "Delete Routine" or "Delete Reminder".
+    pub delete_label: String,
+    /// What the delete's confirmation says.
+    pub delete_note: String,
+    /// A change is under way.
+    pub busy: bool,
+    pub problem: Option<String>,
+}
+
+fn routine_state(current: Option<&Routine>, loaded: bool) -> RoutineState {
+    let Some(r) = current else {
+        return RoutineState {
+            gone: loaded,
+            missing: GONE.to_owned(),
+            title: "Routine".to_owned(),
+            ..RoutineState::default()
+        };
+    };
+    let reminder = r.run_at.is_some();
+    let mut when = vec![r.schedule()];
+    when.extend(r.next_run());
+    RoutineState {
+        found: true,
+        gone: false,
+        missing: String::new(),
+        title: r.name.clone(),
+        reminder,
+        when_title: if reminder { "When" } else { "Schedule" }.to_owned(),
+        when,
+        last: r.last_run_line().map(|(line, _)| line),
+        task: r.prompt.clone(),
+        enabled: r.enabled,
+        quiet: r.quiet,
+        note: note(r),
+        can_retry: retryable(r),
+        retry_label: if r.retrying {
+            "Retrying…"
+        } else {
+            "Retry Now"
+        }
+        .to_owned(),
+        retrying: r.retrying,
+        failed: r.failed_runs > 0,
+        failure_revision: r.failure_revision as f64,
+        delete_label: if reminder {
+            "Delete Reminder"
+        } else {
+            "Delete Routine"
+        }
+        .to_owned(),
+        delete_note: delete_note(reminder).to_owned(),
+        busy: false,
+        problem: None,
+    }
+}
+
+fn find_routine(page: &OpenBot, id: Uuid) -> Option<Routine> {
+    page.chat(|c| {
+        c.conversation().and_then(|conversation| {
+            conversation
+                .extras()
+                .routines
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .find(|r| r.id == id)
+                .cloned()
+        })
+    })
+    .flatten()
+}
+
+fn send_change(
+    bot: Uuid,
+    id: Uuid,
+    page: &Scope<OpenBot>,
+    change: Change,
+) -> impl Future<Output = bool> + use<> {
+    let request = page.change(id);
+    let server = session::current();
+    async move {
+        let Ok(server) = server else { return false };
+        let client = server.client.clone();
+        let retry = match &change {
+            Change::Retry(_) => Some(id),
+            _ => None,
+        };
+        session::submit_and_wait(
+            request,
+            change,
+            move |change| change.send(client, bot, id),
+            move |()| {
+                if let Some(id) = retry {
+                    retried(id);
+                }
+                // The bot's update brings the routine as the server saved it.
+                request.try_set(Request::Idle);
+            },
+        )
+        .await
+        .is_some()
+    }
+}
+
+/// A bot's routines and reminders, read from its details' open chat (open
+/// the details first): each follows live updates.
+#[module]
+pub struct BotRoutines;
+
+#[module]
+impl BotRoutines {
+    /// Routine or reminder `routine`, from the open chat: it follows live
+    /// updates.
+    pub fn routine(
+        bot: String,
+        routine: String,
+        _cx: &mut ModuleCx,
+    ) -> Result<Memo<RoutineState>, String> {
+        let bot = parse_id(&bot, "bot")?;
+        let id = parse_id(&routine, "routine")?;
+        let page = bot::get(bot)?;
+        let request = page.change(id);
+        let held = Rc::downgrade(&page);
+        Ok(page.owner().run(move || {
+            computed(move || {
+                let Some(held) = held.upgrade() else {
+                    return RoutineState::default();
+                };
+                let loaded = held.chat(|c| matches!(c, Chat::Ready(_))).unwrap_or(false);
+                let current = find_routine(&held, id);
+                let mut state = routine_state(current.as_ref(), loaded);
+                request.with(|r| {
+                    state.busy = r.busy();
+                    state.problem = problem(r);
+                });
+                state
+            })
+        }))
+    }
+
+    /// Turns the routine on or off (`"enable"`), or its quiet runs
+    /// (`"quiet"`).
+    pub fn set_routine(
+        bot: String,
+        routine: String,
+        setting: String,
+        on: bool,
+        _cx: &mut ModuleCx,
+    ) -> Result<(), String> {
+        let bot = parse_id(&bot, "bot")?;
+        let id = parse_id(&routine, "routine")?;
+        let change = match setting.as_str() {
+            "enable" => Change::Enable(on),
+            "quiet" => Change::Quiet(on),
+            other => return Err(format!("{other} is not a routine setting.")),
+        };
+        let page = bot::get(bot)?;
+        let send = send_change(bot, id, &page, change);
+        session::spawn_held(send);
+        Ok(())
+    }
+
+    /// Runs the routine again now, under the same request ID until the
+    /// server answered, so a resend never queues a second run.
+    pub fn retry_routine(bot: String, routine: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        let bot = parse_id(&bot, "bot")?;
+        let id = parse_id(&routine, "routine")?;
+        let page = bot::get(bot)?;
+        let send = send_change(bot, id, &page, Change::Retry(retry_id(id)));
+        session::spawn_held(send);
+        Ok(())
+    }
+
+    /// Clears the failures the page showed (`revision`, its
+    /// `failureRevision`): a newer failure that came meanwhile stays, as the
+    /// server refuses a stale clear.
+    pub fn clear_failures(
+        bot: String,
+        routine: String,
+        revision: f64,
+        _cx: &mut ModuleCx,
+    ) -> Result<(), String> {
+        let bot = parse_id(&bot, "bot")?;
+        let id = parse_id(&routine, "routine")?;
+        let page = bot::get(bot)?;
+        find_routine(&page, id).ok_or_else(|| GONE.to_owned())?;
+        let seen = revision as i64;
+        let send = send_change(bot, id, &page, Change::ClearFailures(seen));
+        session::spawn_held(send);
+        Ok(())
+    }
+
+    /// Deletes the routine, once the owner confirmed; whether it was
+    /// deleted: then close its page.
+    pub async fn delete_routine(bot: String, routine: String) -> Result<bool, String> {
+        let bot = parse_id(&bot, "bot")?;
+        let id = parse_id(&routine, "routine")?;
+        let page = bot::get(bot)?;
+        Ok(send_change(bot, id, &page, Change::Delete).await)
+    }
+}
 
 #[cfg(test)]
 mod tests {

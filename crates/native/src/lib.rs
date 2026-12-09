@@ -35,6 +35,8 @@ fn native(registry: &mut nsh_core::prelude::Registry) {
         .module::<screens::mail::Mail>()
         .module::<screens::waits::Waits>()
         .register::<asks::social::QrCode>()
-        .module::<screens::Details>()
-        .module::<screens::BotModel>();
+        .module::<screens::details::Details>()
+        .module::<screens::rules::BotRules>()
+        .module::<screens::routine::BotRoutines>()
+        .module::<screens::bot_model::BotModel>();
 }
