@@ -8,6 +8,7 @@ import { useScope } from "else-native/scope";
 import { details, finding, focusComposer, loadOlder, toggleDetails, toggleFind } from "../store";
 import { alertProblem } from "../ui/Dialog";
 import { IconButton } from "../ui/Button";
+import { controlling } from "../computer";
 import { Composer } from "./Composer";
 import { HandoffBar } from "./HandoffBar";
 import { FindBar } from "./FindBar";
@@ -117,18 +118,11 @@ function Transcript(props: { bot: string; lines: ChatLine[] }) {
   // What is selected in the transcript and the message it starts in:
   // Primary+Shift+C replies to that passage, as in the GPUI app.
   let selected: { text: string; key: string | number | undefined } = { text: "", key: undefined };
-  keymap.bind(
-    "mod+shift+c",
-    () => {
-      const line = props.lines.find((l) => l.key === selected.key);
-      if (!line || selected.text.trim() === "" || (line.kind !== "bot" && line.kind !== "owner")) return;
-      Chats.replyToPassage(props.bot, line.id, selected.text).then(
-        focusComposer,
-        alertProblem("Couldn't reply to this passage"),
-      );
-    },
-    { when: "always" },
-  );
+  const replyToSelection = () => {
+    const line = props.lines.find((l) => l.key === selected.key);
+    if (!line || selected.text.trim() === "" || (line.kind !== "bot" && line.kind !== "owner")) return;
+    Chats.replyToPassage(props.bot, line.id, selected.text).then(focusComposer, alertProblem("Couldn't reply to this passage"));
+  };
   // Find asked for a message Rust has made part of the transcript: bring it
   // near the middle and flash it.
   effect(() => {
@@ -147,6 +141,9 @@ function Transcript(props: { bot: string; lines: ChatLine[] }) {
       }}
       class="flex-1"
     >
+      <If when={!controlling()}>
+        <PassageKeys onReply={replyToSelection} />
+      </If>
       <List
         ref={(node: ListRef) => {
           list = node;
@@ -190,4 +187,10 @@ export function NoConversation() {
       <Text class="text-[13px] text-muted-foreground">Select a bot to start a conversation.</Text>
     </View>
   );
+}
+
+/** Primary+Shift+C, while the keys are the app's. */
+function PassageKeys(props: { onReply: () => void }) {
+  keymap.bind("mod+shift+c", () => props.onReply(), { when: "always" });
+  return null;
 }

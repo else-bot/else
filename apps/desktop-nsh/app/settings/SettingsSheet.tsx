@@ -10,7 +10,7 @@ import { activeServer } from "../servers";
 import { Button } from "../ui/Button";
 import { Icon } from "../ui/Icon";
 import { type Section, SECTIONS } from "./sections";
-import { closeSettings, openSettings, selectSection, setDirty, settingsOpen, settingsSection } from "./sheet";
+import { closeSettings, selectSection, setDirty, settingsOpen, settingsSection } from "./sheet";
 
 /** The sheet's size, shrunk only when the window cannot fit it with 32
  * points on every side. */
@@ -22,9 +22,8 @@ function size(): { width: number; height: number } {
   };
 }
 
-/** The sheet, and its shortcut while the window shows. */
+/** The sheet. Primary+, is the application menu's Settings item. */
 export function SettingsSheet() {
-  keymap.bind("mod+,", () => openSettings(), { when: "always" });
   return (
     <BaseDialog
       open={settingsOpen()}
