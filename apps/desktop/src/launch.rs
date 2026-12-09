@@ -24,15 +24,6 @@ use tokio::time::Instant;
 use crate::api::{Client, ClientError};
 use crate::config::{self, Origin, OwnerToken, Profile, ProfileStore};
 
-const EXPLICIT: &[&str] = &[
-    "ELSE_DESKTOP_CONFIG_FILE",
-    "ELSE_API_URL",
-    "ELSE_OWNER_TOKEN",
-    "ELSE_OWNER_TOKEN_FILE",
-    "OWNER_TOKEN_FILE",
-    "ELSE_DATA_DIR",
-];
-
 const INSTALLED_BIND: &str = "127.0.0.1:7878";
 
 const EXPLICIT_UPDATES: &str =
@@ -219,16 +210,13 @@ impl Launch {
     /// `get` reads the launch settings; `exe` is this executable, which
     /// inside the macOS app names its installation.
     pub fn discover(get: impl Fn(&str) -> Option<String>, exe: Option<&Path>) -> Self {
-        if EXPLICIT.iter().any(|name| get(name).is_some()) {
+        if config::EXPLICIT_SETTINGS
+            .iter()
+            .any(|name| get(name).is_some())
+        {
             return Self::explicit(&get);
         }
-        let home = get("ELSE_HOME")
-            .map(PathBuf::from)
-            .or_else(|| exe.and_then(bundle_home))
-            .or_else(|| {
-                let home = Path::new(&get("HOME")?).join(".else");
-                home.join("config/elsebot.env").is_file().then_some(home)
-            });
+        let home = config::installation_home(&get, exe);
         match home {
             Some(home) if home.is_absolute() => {
                 let local = installed(&home);
@@ -308,20 +296,6 @@ fn token_file(get: &impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
         _ => return None,
     };
     Some(data.join("owner-token"))
-}
-
-fn bundle_home(exe: &Path) -> Option<PathBuf> {
-    #[derive(serde::Deserialize)]
-    struct Marker {
-        home: PathBuf,
-    }
-    let marker = exe.parent()?.parent()?.join("Resources/installation.json");
-    let text = std::fs::read(&marker).ok()?;
-    if text.len() > 4096 {
-        return None;
-    }
-    let marker: Marker = serde_json::from_slice(&text).ok()?;
-    marker.home.is_absolute().then_some(marker.home)
 }
 
 pub(crate) fn component_directory(home: &Path, pointer: &str) -> PathBuf {
@@ -728,7 +702,7 @@ mod tests {
             dir.path().join(".else/config/desktop.json")
         );
         assert!(server(installed).manages_service());
-        for name in EXPLICIT {
+        for name in config::EXPLICIT_SETTINGS {
             let launch = Launch::discover(
                 env(&[
                     ("HOME", home.clone()),
