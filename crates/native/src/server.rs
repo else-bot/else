@@ -344,13 +344,11 @@ impl Profile {
     }
 
     /// Removes the server at `origin` and its key; returns the server now
-    /// in use, if another one is saved.
-    pub fn forget(origin: &str) -> Option<Self> {
+    /// in use, if another one is saved. An error when the desktop's
+    /// registry cannot be read or written.
+    pub fn forget(origin: &str) -> Result<Option<Self>, String> {
         if let Some(store) = registry() {
-            return desktop::forget(&store, origin)
-                .inspect_err(|err| log::warn!("{err}"))
-                .ok()
-                .flatten();
+            return desktop::forget(&store, origin);
         }
         // The list first: a key left behind by a failed removal is unused,
         // while a listed server without its key would be the one opened.
@@ -360,7 +358,7 @@ impl Profile {
             log::warn!("{err}");
         }
         vault::remove(origin);
-        Self::saved(saved.active.as_deref()?)
+        Ok(saved.active.as_deref().and_then(Self::saved))
     }
 }
 
