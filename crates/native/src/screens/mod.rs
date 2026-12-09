@@ -31,6 +31,7 @@ pub(crate) fn close_all() {
     bot_model::close_all();
     search::close_all();
     crate::computer::close_all();
+    crate::settings::close_all();
 }
 
 /// Where a request is, as a screen shows it.

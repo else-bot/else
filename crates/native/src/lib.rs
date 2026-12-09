@@ -19,6 +19,7 @@ mod screens;
 mod server;
 mod servers;
 mod session;
+mod settings;
 mod tsx;
 
 /// What TSX imports from `else-native`.
@@ -42,5 +43,9 @@ fn native(registry: &mut nsh_core::prelude::Registry) {
         .module::<screens::bot_model::BotModel>()
         .module::<screens::welcome::WelcomeStep>()
         .module::<computer::Computer>()
-        .register::<computer::ComputerScreen>();
+        .register::<computer::ComputerScreen>()
+        .module::<settings::providers::ProvidersPane>()
+        .module::<settings::usage::UsagePane>()
+        .module::<settings::computers::ComputersPane>()
+        .module::<settings::backups::BackupsPane>();
 }
