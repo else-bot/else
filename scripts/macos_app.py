@@ -80,7 +80,7 @@ def sign(app):
     (the installer's tests) there is nothing to sign with."""
     if not CODESIGN.exists():
         return
-    result = subprocess.run([str(CODESIGN), "--force", "--sign", "-", str(app)], capture_output=True, text=True)
+    result = subprocess.run([str(CODESIGN), "--force", "--sign", "-", "--preserve-metadata=entitlements,flags", str(app)], capture_output=True, text=True)
     if result.returncode:
         raise SystemExit(f"macos_app.py: cannot sign {app}: {result.stderr.strip()}")
 
