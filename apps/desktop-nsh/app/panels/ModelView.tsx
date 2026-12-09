@@ -1,6 +1,7 @@
 // The bot's provider, model, reasoning and speed, each a pick-one list,
 // and Save (`BotModel`).
 import { Scroll, Text, View } from "nsh";
+import { alertProblem } from "../ui/Dialog";
 import { BotModel, type ModelState, type OptionItem, type PickList } from "else-native";
 import { useScope } from "else-native/scope";
 import { Button } from "../ui/Button";
@@ -43,6 +44,14 @@ export function ModelView(props: { bot: string; onSaved: () => void }) {
           picked={item.picked}
           enabled={item.enabled}
           fresh={item.fresh}
+          onRecheck={
+            list === "provider"
+              ? async () => {
+                  const lease = picker.handle();
+                  if (lease !== null) await BotModel.recheck(lease, item.id).catch(alertProblem("Couldn't check it"));
+                }
+              : undefined
+          }
           onPress={() => picker.act((lease) => BotModel.pick(lease, list, item.id))}
         />
       )),

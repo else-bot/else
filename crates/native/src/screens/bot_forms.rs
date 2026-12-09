@@ -434,6 +434,19 @@ impl BotForms {
         Ok(())
     }
 
+    /// Asks the server to check `provider`'s CLI again; New Bot then
+    /// offers it as the server now sees it.
+    pub async fn recheck(form: u32, provider: String) -> Result<(), String> {
+        let (providers, _) = new_parts(form)?;
+        let info = profile::recheck(provider).await?;
+        session::try_update(providers, |providers| {
+            if let Providers::Loaded(loaded) = providers {
+                profile::rechecked(&mut loaded.offered, info);
+            }
+        });
+        Ok(())
+    }
+
     /// Creates the bot, or saves the edit; the state's `done` says when the
     /// server took it. The request is held by the server, not by the sheet:
     /// closing it does not cancel the request.
