@@ -10,6 +10,8 @@ pub mod mention;
 pub mod model;
 pub mod oauth;
 pub mod origin;
+#[cfg(unix)]
+pub mod registry;
 pub mod reply;
 pub mod request;
 pub mod turn_status;
