@@ -8,6 +8,7 @@ import { keymap, Scroll, Text, untracked, View, windowSize } from "nsh";
 import { Button as BaseButton, Dialog as BaseDialog } from "nsh/base";
 import { activeServer } from "../servers";
 import { Button } from "../ui/Button";
+import { useModal } from "../ui/Dialog";
 import { Icon } from "../ui/Icon";
 import { type Section, SECTIONS } from "./sections";
 import { closeSettings, selectSection, setDirty, settingsOpen, settingsSection } from "./sheet";
@@ -24,6 +25,7 @@ function size(): { width: number; height: number } {
 
 /** The sheet. Primary+, is the application menu's Settings item. */
 export function SettingsSheet() {
+  useModal(settingsOpen);
   return (
     <BaseDialog
       open={settingsOpen()}

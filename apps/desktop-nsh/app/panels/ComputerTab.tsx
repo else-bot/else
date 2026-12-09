@@ -24,6 +24,7 @@ import { bots } from "else-native/session";
 import { useScope } from "else-native/scope";
 import { handBack, setControlling, takeOverPending, tookOver, useHandoff } from "../computer";
 import { Button } from "../ui/Button";
+import { useModal } from "../ui/Dialog";
 import { Icon } from "../ui/Icon";
 import { Segments } from "../ui/Segments";
 
@@ -81,6 +82,7 @@ export function ComputerTab(props: { bot: string; name: string; avatarShape: str
     }
   });
   const press = () => Computer.press(bot).catch(() => {});
+  useModal(() => state().expanded);
   return (
     <View class="flex-1 gap-2 p-4" testID="computer-tab">
       <If
