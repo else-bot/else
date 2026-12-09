@@ -38,6 +38,8 @@ jobs:
         run: python3 scripts/test-release.py
       - name: Test installation removal
         run: python3 scripts/test-remove.py
+      - name: Test server migration
+        run: python3 scripts/test-migrate.py
       - name: Test prebuilt installer
         run: python3 scripts/test-install-downloads.py
       - name: Test stale Microsandbox lease release

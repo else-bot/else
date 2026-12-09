@@ -15,6 +15,11 @@ Usage: elsebot <command>
                     the API service (stop is graceful: running turns end as Stopped)
   logs              follow the API log
   api <args>        run else-api with this installation's settings, e.g. elsebot api backup
+  migrate --to HOST [--yes]
+                    move this server to HOST over ssh: back up, copy the set, its chunks and
+                    the secret key, then restore and switch to it there (HOST needs else.bot)
+  restore SET_DIR [--secret-key FILE] [--yes]
+                    restore a backup set into a new data directory and switch the API to it
   db [sqlite3 args]    read-only SQL on this installation's database, e.g. elsebot db 'select count(*) from bots'
   paths             where everything is
 EOF
@@ -35,6 +40,7 @@ SERVER_CURRENT="$ELSE_HOME/server-current"
 [ -e "$APP_CURRENT" ] || [ -L "$APP_CURRENT" ] || APP_CURRENT="$CURRENT"
 [ -e "$SERVER_CURRENT" ] || [ -L "$SERVER_CURRENT" ] || SERVER_CURRENT="$CURRENT"
 LOGS="$ELSE_HOME/logs"
+MOVED="$ELSE_HOME/config/moved"
 RUN="$ELSE_HOME/run"
 ELSEBOT_SERVICE=else-api
 ELSEBOT_MANAGER=process
@@ -67,6 +73,26 @@ dotenv_value() {
 	printf '%s' "$out"
 }
 setting() { [ -f "$CONFIG/.env" ] && dotenv_value "$(sed -n "s/^$1=//p" "$CONFIG/.env" | tail -1)"; }
+dotenv_quote() {
+	local v="$1"
+	case "$v" in
+	*$'\n'*) die "a setting cannot span lines" ;;
+	*[!A-Za-z0-9_./:@%+,=-]*)
+		v="${v//\\/\\\\}"
+		v="${v//\"/\\\"}"
+		v="${v//\$/\\\$}"
+		printf '"%s"' "$v"
+		;;
+	*) printf '%s' "$v" ;;
+	esac
+}
+# .env without any assignment of the named settings, in every form the API's
+# dotenv parser accepts, such as `export KEY = value`.
+env_without() {
+	local names
+	names="$(IFS='|'; echo "$*")"
+	grep -Ev "^[[:space:]]*(export[[:space:]]+)?($names)[[:space:]]*=" "$CONFIG/.env" || true
+}
 api_addr() { local bind; bind="$(setting ELSE_API_BIND)"; echo "${bind:-127.0.0.1:7878}"; }
 installed() {
 	local pointer="$SERVER_CURRENT"
@@ -242,6 +268,7 @@ need_api() {
 
 start() {
 	need_api
+	[ ! -f "$MOVED" ] || die "this server moved to $(cat "$MOVED"); to run it here again: rm $MOVED && elsebot start"
 	case "$ELSEBOT_MANAGER" in
 	systemd) systemctl --user start "$ELSEBOT_SERVICE.service"; return ;;
 	launchd) launchd_start; return ;;
@@ -513,6 +540,169 @@ remove_installation() {
 	echo "else.bot removed."
 }
 
+set_autostart() {
+	[ "$ELSEBOT_AUTOSTART" != "$1" ] || return 0
+	local tmp
+	tmp="$(mktemp "$CONFIG/elsebot.env.XXXXXX")"
+	grep -v '^ELSEBOT_AUTOSTART=' "$CONFIG/elsebot.env" >"$tmp" || true
+	printf 'ELSEBOT_AUTOSTART=%s\n' "$1" >>"$tmp"
+	command mv -f "$tmp" "$CONFIG/elsebot.env"
+	ELSEBOT_AUTOSTART="$1"
+	service_install
+}
+
+api_healthy() {
+	local _
+	for _ in $(seq 1 120); do
+		curl -fsS --max-time 3 "http://$(api_addr)/healthz" >/dev/null 2>&1 && return 0
+		is_active || return 1
+		sleep 1
+	done
+	return 1
+}
+
+confirm_or_yes() {
+	[ "$1" = 1 ] && return 0
+	[ -t 0 ] || die "this needs confirmation in a terminal; pass --yes to run it non-interactively"
+	local answer
+	read -r -p "Type yes to continue: " answer || return 1
+	[ "$answer" = yes ] || { echo "Cancelled."; exit 0; }
+}
+
+# Restore a set into a new data directory beside the current one, then point
+# .env at it and restart the API. The previous data and settings are kept.
+restore_installation() {
+	local set_dir="" key="" yes=0
+	while [ $# -gt 0 ]; do
+		case "$1" in
+		--secret-key) [ $# -ge 2 ] || die "--secret-key needs a file"; key="$2"; shift 2 ;;
+		--yes) yes=1; shift ;;
+		-h | --help)
+			echo "Usage: elsebot restore SET_DIR [--secret-key FILE] [--yes]"
+			echo "Restores the set into $ELSE_HOME/data-<set>, switches config/.env to it and"
+			echo "restarts the API. The previous data directory and config/.env.before-<set> are kept."
+			echo "The key defaults to secret-key two levels above SET_DIR (as elsebot migrate sends it),"
+			echo "then to this installation's own key."
+			return ;;
+		-*) die "unknown option: $1" ;;
+		*) [ -z "$set_dir" ] || die "usage: elsebot restore SET_DIR [--secret-key FILE] [--yes]"; set_dir="$1"; shift ;;
+		esac
+	done
+	[ -n "$set_dir" ] || die "usage: elsebot restore SET_DIR [--secret-key FILE] [--yes]"
+	need_api
+	[ -d "$set_dir" ] || die "$set_dir is not a directory"
+	set_dir="$(cd "$set_dir" && pwd -P)"
+	if [ -z "$key" ] && [ -f "$set_dir/../../secret-key" ]; then key="$set_dir/../../secret-key"; fi
+	if [ -n "$key" ]; then
+		[ -f "$key" ] || die "no secret key at $key"
+		key="$(cd "$(dirname "$key")" && pwd -P)/$(basename "$key")"
+		! grep -Eq '^[[:space:]]*(export[[:space:]]+)?SECRET_KEY[[:space:]]*=' "$CONFIG/.env" ||
+			die "config/.env sets SECRET_KEY, which overrides --secret-key; remove it first"
+	fi
+	local set_id new previous next
+	set_id="$(basename "$set_dir")"
+	new="$ELSE_HOME/data-$set_id"
+	[ ! -e "$new" ] || die "$new already exists; move it away to restore this set again"
+	echo "Restore $set_id into $new and switch this server to it?"
+	echo "The API restarts on the restored data. The current data and settings are kept."
+	confirm_or_yes "$yes"
+	(
+		cd "$CONFIG"
+		if [ -n "$key" ]; then export SECRET_KEY_FILE="$key"; fi
+		"$SERVER_CURRENT/bin/else-api" restore "$set_dir" "$new/else.sqlite3" "$new"
+	) || die "the restore failed; nothing was changed"
+	if [ -z "$(setting OWNER_TOKEN_FILE)" ]; then
+		previous="$(setting ELSE_DATA_DIR)"
+		if [ -n "$previous" ] && [ -f "$previous/owner-token" ]; then
+			command cp -f "$previous/owner-token" "$new/owner-token"
+		fi
+	fi
+	mkdir -p "$new/projects"
+	chmod 700 "$new/projects"
+	next="$CONFIG/.env.next-$set_id"
+	(
+		umask 077
+		env_without DATABASE_URL ELSE_DATA_DIR ELSE_BOTS_DIR SECRET_KEY_FILE
+		printf 'DATABASE_URL=%s\n' "$(dotenv_quote "sqlite://$new/else.sqlite3")"
+		printf 'ELSE_DATA_DIR=%s\n' "$(dotenv_quote "$new")"
+		printf 'ELSE_BOTS_DIR=%s\n' "$(dotenv_quote "$new/projects")"
+	) >"$next" || die "could not write $next; the restore is in $new and config/.env is unchanged"
+	command cp -p "$CONFIG/.env" "$CONFIG/.env.before-$set_id"
+	stop || die "could not stop the API; the restore is in $new and config/.env is unchanged"
+	command mv -f "$next" "$CONFIG/.env"
+	command rm -f "$MOVED"
+	if (start) && api_healthy; then
+		echo "Switched to $new; the API is running. Previous settings: $CONFIG/.env.before-$set_id"
+		return
+	fi
+	stop || true
+	command cp -p "$CONFIG/.env.before-$set_id" "$CONFIG/.env.rollback"
+	command mv -f "$CONFIG/.env.rollback" "$CONFIG/.env"
+	if (start) && api_healthy; then
+		die "the API did not start on the restored data (elsebot logs); config/.env was put back, the API runs on its previous data, and the restore is kept in $new"
+	fi
+	die "the API did not start on the restored data (elsebot logs); config/.env was put back but the API did not start on its previous data either; the restore is kept in $new"
+}
+
+# Receive `elsebot migrate`'s tar stream on stdin and restore it.
+receive_migration() {
+	need_api
+	[ "${1:-}" != --check ] || return 0
+	local dir sets
+	mkdir -p "$ELSE_HOME/migrations"
+	dir="$(umask 077 && mktemp -d "$ELSE_HOME/migrations/incoming.XXXXXX")"
+	tar -xf - -C "$dir" || die "the transfer did not complete; partial copy in $dir"
+	sets="$(find "$dir/backups" -mindepth 1 -maxdepth 1 -type d ! -name chunks)"
+	[ -n "$sets" ] && [ "$(printf '%s\n' "$sets" | wc -l)" -eq 1 ] || die "the transfer holds no single set ($dir)"
+	restore_installation "$sets" --secret-key "$dir/secret-key" --yes
+	command rm -rf "$dir"
+}
+
+migrate_installation() {
+	local host="" yes=0
+	while [ $# -gt 0 ]; do
+		case "$1" in
+		--to) [ $# -ge 2 ] || die "--to needs an ssh host"; host="$2"; shift 2 ;;
+		--yes) yes=1; shift ;;
+		-h | --help)
+			echo "Usage: elsebot migrate --to HOST [--yes]"
+			echo "Stops this API, backs it up, and sends the set, the chunks it uses and the secret key"
+			echo "to HOST over ssh, where else.bot must already be installed. HOST restores it into a new"
+			echo "data directory and starts its API on it. This API stays stopped so the bots do not run twice."
+			return ;;
+		*) die "usage: elsebot migrate --to HOST [--yes]" ;;
+		esac
+	done
+	[ -n "$host" ] || die "usage: elsebot migrate --to HOST [--yes]"
+	need_api
+	local remote='PATH="$HOME/.local/bin:$PATH" elsebot' log set autostart="$ELSEBOT_AUTOSTART"
+	ssh -n "$host" "$remote receive-migration --check" >/dev/null ||
+		die "$host cannot receive a server (ssh failed, or its else.bot has no server or predates elsebot migrate); install or update else.bot there first"
+	echo "Move this server to $host?"
+	echo "This API stops and stays stopped. $host restores the backup and switches to it."
+	confirm_or_yes "$yes"
+	log="$(mktemp)" || die "could not create a temporary file; nothing was changed"
+	# Recorded before anything leaves this machine: once $host may have switched,
+	# neither autostart nor a plain start may run the bots here as well.
+	printf '%s\n' "$host" >"$MOVED"
+	set_autostart 0
+	undo_move() {
+		command rm -f "$log" "$MOVED"
+		set_autostart "$autostart"
+		start || true
+		die "$1; nothing was sent and this API was started again"
+	}
+	stop || undo_move "could not stop the API"
+	if ! (cd "$CONFIG" && "$SERVER_CURRENT/bin/else-api" backup) | tee "$log"; then undo_move "the backup failed"; fi
+	set="$(sed -n 's/^backup set: //p' "$log" | tail -1)"
+	command rm -f "$log"
+	[ -n "$set" ] || undo_move "the backup did not name its set"
+	if ! (cd "$CONFIG" && "$SERVER_CURRENT/bin/else-api" export-set "$set") | ssh "$host" "$remote receive-migration"; then
+		die "the move to $host did not finish. This API stays stopped, since $host may have switched already: check it with elsebot status there. If it did not switch, run this server again with: rm $MOVED && elsebot start"
+	fi
+	echo "Moved to $host. This API stays stopped and autostart is off; remove it with elsebot remove once the new server works."
+}
+
 
 cmd="${1:-status}"
 [ $# -gt 0 ] && shift
@@ -626,6 +816,9 @@ start) start ;;
 stop) stop ;;
 restart) stop && start ;;
 reset) reset_installation "$@" ;;
+restore) restore_installation "$@" ;;
+migrate) migrate_installation "$@" ;;
+receive-migration) receive_migration "$@" ;;
 remove) remove_installation "$@" ;;
 service-install) service_install ;;
 logs)
