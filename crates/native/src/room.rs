@@ -8,6 +8,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::hash::Hash;
 use std::sync::Arc;
 
 use else_client::api::ReadCommand;
@@ -18,21 +19,12 @@ use nsh_core::prelude::*;
 use uuid::Uuid;
 
 use crate::api::{ClientError, Message};
-use crate::conversation::{self, Outcome, Row};
+use crate::conversation::{self, Ask, AskKey, Outcome, Row};
 use crate::files;
 use crate::session::{self, Chat};
 
 mod cards;
-mod cards_more;
-pub use cards::{
-    AskItem, answer_question, answer_secret, discard_draft, dismiss_notice, edit_draft,
-    reply_notice, reset as reset_card, send_draft,
-};
-pub use cards_more::{
-    ConnectionCard, SkillCard, SkillFiles, SocialCard, connect_social, connection_press,
-    decline_connection, decline_skill, decline_social, install_skill, new_pairing, set_skill_scope,
-    skill_files, use_connection,
-};
+pub use cards::{AskItem, SkillFiles};
 
 /// The message the next one replies to: who wrote it and its text.
 #[derive(Debug, Clone, PartialEq)]
@@ -101,8 +93,31 @@ impl PartialEq for Upload {
 /// A retry of one attempt of a turn.
 type RetryRequest = Signal<Request<i64>>;
 
+/// Values of a room by key, each made under the room's owner the first
+/// time its key is asked for.
+struct Keyed<K, V>(RefCell<HashMap<K, V>>);
+
+impl<K, V> Default for Keyed<K, V> {
+    fn default() -> Self {
+        Self(RefCell::default())
+    }
+}
+
+impl<K: Eq + Hash, V: Clone> Keyed<K, V> {
+    /// The value of `key`, made by `make` under `owner` the first time.
+    /// `make` runs untracked, so a memo that asks does not follow what it
+    /// reads.
+    fn get_or_make(&self, owner: Owner, key: K, make: impl FnOnce() -> V) -> V {
+        if let Some(value) = self.0.borrow().get(&key) {
+            return value.clone();
+        }
+        let made = owner.run(|| untracked(make));
+        self.0.borrow_mut().entry(key).or_insert(made).clone()
+    }
+}
+
 /// One open chat.
-struct Room {
+pub(crate) struct Room {
     bot: Uuid,
     /// Pages of this bot open now; the room closes with the last.
     open: Cell<u32>,
@@ -112,17 +127,10 @@ struct Room {
     pending: Signal<Vec<Pending>>,
     attach_notice: Signal<Option<String>>,
     quote: Signal<Option<Quote>>,
-    /// Retries of failed turns, by turn.
-    retries: RefCell<HashMap<(Uuid, i64), RetryRequest>>,
-    /// Bumped when a retry's request is made, so the state reads it.
-    retry_made: Signal<u32>,
-    /// Each card's request, by the card's key.
-    cards: RefCell<HashMap<conversation::AskKey, Signal<Request<cards::CardOp>>>>,
-    /// Edits each draft card saved, by the card's key: an editor closes
-    /// once its save was taken.
-    card_saves: Signal<HashMap<conversation::AskKey, u32>>,
-    /// The skill, social and connection cards' state, by key.
-    more: cards_more::More,
+    /// Retries of failed turns, by turn and the attempt that failed.
+    retries: Keyed<(Uuid, i64), RetryRequest>,
+    /// Each card's state, by the card's key.
+    cards: Keyed<AskKey, cards::CardState>,
 }
 
 thread_local! {
@@ -134,10 +142,40 @@ thread_local! {
     static REACTIONS: RefCell<HashMap<(Uuid, Uuid, bool), Uuid>> = RefCell::default();
 }
 
-fn room(bot: Uuid) -> Result<std::rc::Rc<Room>, String> {
+pub(crate) fn room(bot: Uuid) -> Result<std::rc::Rc<Room>, String> {
     ROOMS
         .with(|rooms| rooms.borrow().get(&bot).cloned())
         .ok_or_else(|| "This chat is closed.".to_owned())
+}
+
+impl Room {
+    /// The ask of the chat whose card key is `key`.
+    fn ask(&self, key: AskKey) -> Result<Ask, String> {
+        self.chat
+            .with_untracked(|c| {
+                c.conversation().and_then(|conversation| {
+                    conversation::asks(conversation)
+                        .into_iter()
+                        .find(|ask| ask.key() == key)
+                })
+            })
+            .ok_or_else(|| "This card was settled meanwhile.".to_owned())
+    }
+
+    /// The first row of the loaded chat that `pick` takes.
+    fn find_row<T>(&self, pick: impl FnMut(Row) -> Option<T>) -> Option<T> {
+        self.chat.with_untracked(|c| {
+            c.conversation().and_then(|conversation| {
+                conversation::rows(conversation).into_iter().find_map(pick)
+            })
+        })
+    }
+
+    /// The request retrying attempt `attempt` of `turn`.
+    fn retry_request(&self, turn: Uuid, attempt: i64) -> RetryRequest {
+        self.retries
+            .get_or_make(self.owner, (turn, attempt), || signal(Request::Idle))
+    }
 }
 
 /// `bot`'s open chat and the owner it lives under, for the screens built
@@ -168,11 +206,8 @@ pub fn open(bot: Uuid) -> Result<(), String> {
                 pending: signal(Vec::new()),
                 attach_notice: signal(None),
                 quote: signal(None),
-                retries: RefCell::default(),
-                retry_made: signal(0),
-                cards: RefCell::default(),
-                card_saves: signal(HashMap::new()),
-                more: cards_more::More::default(),
+                retries: Keyed::default(),
+                cards: Keyed::default(),
             }
         })
     });
@@ -529,14 +564,7 @@ fn line(row: &Row, registry: &else_client::mention::Registry, room: &Room) -> Ch
 
 fn outcome_item(outcome: &Outcome, room: &Room) -> OutcomeItem {
     let retry = outcome.retry;
-    // A retry made after this ran is read on the next run.
-    let _ = room.retry_made.get();
-    let request = retry.and_then(|r| {
-        room.retries
-            .borrow()
-            .get(&(r.turn, r.attempt))
-            .map(|request| request.get())
-    });
+    let request = retry.map(|r| room.retry_request(r.turn, r.attempt).get());
     OutcomeItem {
         label: outcome.label.clone(),
         failed: outcome.failed,
@@ -578,7 +606,7 @@ pub fn state(bot: Uuid) -> Result<Memo<ChatState>, String> {
                     lines.extend(asks.iter().map(|ask| ChatLine {
                         key: ask.key().to_string(),
                         kind: "ask".into(),
-                        ask: Some(cards::item(ask, &room)),
+                        ask: Some(room.card_item(ask)),
                         ..ChatLine::default()
                     }));
                     if conversation::thinking(conversation) && !waiting {
@@ -751,20 +779,10 @@ pub fn reply_to(bot: Uuid, item: Option<Uuid>) -> Result<(), String> {
     let room = room(bot)?;
     let quote = match item {
         None => None,
-        Some(item) => room.chat.with_untracked(|c| {
-            c.conversation().and_then(|conversation| {
-                conversation::rows(conversation)
-                    .into_iter()
-                    .find_map(|row| match row {
-                        Row::Owner { id, text, .. } if id == item => {
-                            Some(Quote { owner: true, text })
-                        }
-                        Row::Bot { id, text, .. } if id == item => {
-                            Some(Quote { owner: false, text })
-                        }
-                        _ => None,
-                    })
-            })
+        Some(item) => room.find_row(|row| match row {
+            Row::Owner { id, text, .. } if id == item => Some(Quote { owner: true, text }),
+            Row::Bot { id, text, .. } if id == item => Some(Quote { owner: false, text }),
+            _ => None,
         }),
     };
     room.quote.set(quote);
@@ -776,16 +794,9 @@ pub fn reply_to(bot: Uuid, item: Option<Uuid>) -> Result<(), String> {
 pub async fn react(bot: Uuid, item: Uuid, up: bool) -> Result<(), String> {
     let room = room(bot)?;
     let text = room
-        .chat
-        .with_untracked(|c| {
-            c.conversation().and_then(|conversation| {
-                conversation::rows(conversation)
-                    .into_iter()
-                    .find_map(|row| match row {
-                        Row::Bot { id, text, .. } if id == item => Some(text),
-                        _ => None,
-                    })
-            })
+        .find_row(|row| match row {
+            Row::Bot { id, text, .. } if id == item => Some(text),
+            _ => None,
         })
         .ok_or("This message is no longer in the chat.")?;
     let kind = if up {
@@ -842,16 +853,7 @@ pub async fn react(bot: Uuid, item: Uuid, up: bool) -> Result<(), String> {
 pub fn retry(bot: Uuid, turn: Uuid, attempt: i64) -> Result<(), String> {
     let room = room(bot)?;
     let client = session::current()?.client.clone();
-    let existing = room.retries.borrow().get(&(turn, attempt)).copied();
-    let request = match existing {
-        Some(request) => request,
-        None => {
-            let made = room.owner.run(|| signal(Request::Idle));
-            room.retries.borrow_mut().insert((turn, attempt), made);
-            room.retry_made.update(|n| *n += 1);
-            made
-        }
-    };
+    let request = room.retry_request(turn, attempt);
     room.owner.run(|| {
         session::submit(
             request,
@@ -1005,16 +1007,9 @@ pub fn remove_file(bot: Uuid, file: Uuid) -> Result<(), String> {
 pub async fn local_file(bot: Uuid, file: Uuid) -> Result<String, String> {
     let room = room(bot)?;
     let attachment = room
-        .chat
-        .with_untracked(|c| {
-            c.conversation().and_then(|conversation| {
-                conversation::rows(conversation)
-                    .into_iter()
-                    .find_map(|row| match row {
-                        Row::Owner { files, .. } => files.into_iter().find(|f| f.id == file),
-                        _ => None,
-                    })
-            })
+        .find_row(|row| match row {
+            Row::Owner { files, .. } => files.into_iter().find(|f| f.id == file),
+            _ => None,
         })
         .ok_or("This file is no longer in the chat.")?;
     crate::files::fetch(bot, &attachment)

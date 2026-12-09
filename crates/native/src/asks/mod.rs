@@ -9,7 +9,7 @@ pub mod social;
 use nsh_core::prelude::*;
 
 use crate::ids::{card_key, parse_id};
-use crate::room::{self, SkillFiles};
+use crate::room::SkillFiles;
 use crate::tsx::SecretValue;
 
 /// The actions of a chat's skill, social and connection cards, by the
@@ -26,7 +26,7 @@ impl Asks {
         scope: String,
         _cx: &mut ModuleCx,
     ) -> Result<(), String> {
-        room::set_skill_scope(parse_id(&bot, "bot")?, card_key(&key)?, &scope)
+        crate::room::room(parse_id(&bot, "bot")?)?.set_skill_scope(card_key(&key)?, &scope)
     }
 
     /// Installs a skill with the keys typed: every one, or none to add them
@@ -39,17 +39,19 @@ impl Asks {
         _cx: &mut ModuleCx,
     ) -> Result<bool, String> {
         let typed = keys.into_iter().map(|k| (k.name, k.value)).collect();
-        room::install_skill(parse_id(&bot, "bot")?, card_key(&key)?, typed)
+        crate::room::room(parse_id(&bot, "bot")?)?.install_skill(card_key(&key)?, typed)
     }
 
     /// Declines a skill.
     pub fn decline_skill(bot: String, key: String, _cx: &mut ModuleCx) -> Result<(), String> {
-        room::decline_skill(parse_id(&bot, "bot")?, card_key(&key)?)
+        crate::room::room(parse_id(&bot, "bot")?)?.decline_skill(card_key(&key)?)
     }
 
     /// A skill card's files to review, fetched by the server.
     pub async fn skill_files(bot: String, key: String) -> Result<SkillFiles, String> {
-        room::skill_files(parse_id(&bot, "bot")?, card_key(&key)?).await
+        crate::room::room(parse_id(&bot, "bot")?)?
+            .skill_files(card_key(&key)?)
+            .await
     }
 
     /// Creates a Telegram or Discord connection with `token`, then finishes
@@ -60,7 +62,7 @@ impl Asks {
         token: String,
         _cx: &mut ModuleCx,
     ) -> Result<(), String> {
-        room::connect_social(parse_id(&bot, "bot")?, card_key(&key)?, token)
+        crate::room::room(parse_id(&bot, "bot")?)?.connect_social(card_key(&key)?, token)
     }
 
     /// Finishes a setup with `connection`: one already connected, or
@@ -71,21 +73,18 @@ impl Asks {
         connection: String,
         _cx: &mut ModuleCx,
     ) -> Result<(), String> {
-        room::use_connection(
-            parse_id(&bot, "bot")?,
-            card_key(&key)?,
-            parse_id(&connection, "connection")?,
-        )
+        crate::room::room(parse_id(&bot, "bot")?)?
+            .use_connection(card_key(&key)?, parse_id(&connection, "connection")?)
     }
 
     /// Declines a social setup.
     pub fn decline_social(bot: String, key: String, _cx: &mut ModuleCx) -> Result<(), String> {
-        room::decline_social(parse_id(&bot, "bot")?, card_key(&key)?)
+        crate::room::room(parse_id(&bot, "bot")?)?.decline_social(card_key(&key)?)
     }
 
     /// Asks WhatsApp for a new code.
     pub fn new_pairing(bot: String, key: String, _cx: &mut ModuleCx) -> Result<(), String> {
-        room::new_pairing(parse_id(&bot, "bot")?, card_key(&key)?)
+        crate::room::room(parse_id(&bot, "bot")?)?.new_pairing(card_key(&key)?)
     }
 
     /// Does what a connection card's main button says; `password` is the
@@ -96,11 +95,11 @@ impl Asks {
         password: String,
         _cx: &mut ModuleCx,
     ) -> Result<(), String> {
-        room::connection_press(parse_id(&bot, "bot")?, card_key(&key)?, password)
+        crate::room::room(parse_id(&bot, "bot")?)?.connection_press(card_key(&key)?, password)
     }
 
     /// Declines a connection card.
     pub fn decline_connection(bot: String, key: String, _cx: &mut ModuleCx) -> Result<(), String> {
-        room::decline_connection(parse_id(&bot, "bot")?, card_key(&key)?)
+        crate::room::room(parse_id(&bot, "bot")?)?.decline_connection(card_key(&key)?)
     }
 }
