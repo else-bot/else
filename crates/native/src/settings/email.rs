@@ -551,6 +551,7 @@ impl SettingsEmail {
         })
     }
 
+    /// The pane, live.
     pub fn state(pane: Lease, _cx: &mut ModuleCx) -> Result<Memo<EmailState>, String> {
         forms::state(pane, |opened: &Opened| opened.pane.state(opened.bot))
     }
@@ -595,7 +596,7 @@ impl SettingsEmail {
 
     /// Chooses the form's provider (`"gmail"`, `"microsoft"`, `"yahoo"`,
     /// `"icloud"`, `"imap"`).
-    pub fn choose(pane: Lease, provider: String) -> Result<(), String> {
+    pub fn choose(pane: Lease, provider: String, _cx: &mut ModuleCx) -> Result<(), String> {
         let pane = &forms::get::<Opened>(pane)?.pane;
         if pane.adding.get_untracked().busy() {
             return Ok(());
@@ -690,7 +691,7 @@ impl SettingsEmail {
     }
 
     /// Stops the browser sign-in under way, or closes the form.
-    pub fn cancel(pane: Lease) -> Result<(), String> {
+    pub fn cancel(pane: Lease, _cx: &mut ModuleCx) -> Result<(), String> {
         let pane = &forms::get::<Opened>(pane)?.pane;
         pane.stop_signin();
         if pane.adding.get_untracked() != Adding::Completing {
@@ -762,7 +763,7 @@ impl SettingsEmail {
     }
 
     /// Closes the pane; a browser sign-in under way is cancelled.
-    pub fn close(pane: Lease) {
+    pub fn close(pane: Lease, _cx: &mut ModuleCx) {
         if let Ok(opened) = forms::get::<Opened>(pane) {
             opened.pane.stop_signin();
         }

@@ -247,12 +247,13 @@ impl SettingsSkills {
         forms::open(Pane::new)
     }
 
+    /// The pane, live.
     pub fn state(pane: Lease, _cx: &mut ModuleCx) -> Result<Memo<SkillsState>, String> {
         forms::state(pane, Pane::state)
     }
 
     /// Narrows the list to the skills whose name or description holds `query`.
-    pub fn set_query(pane: Lease, query: String) -> Result<(), String> {
+    pub fn set_query(pane: Lease, query: String, _cx: &mut ModuleCx) -> Result<(), String> {
         forms::get::<Pane>(pane)?.query.set(query);
         Ok(())
     }
@@ -271,7 +272,7 @@ impl SettingsSkills {
     }
 
     /// Opens skill `id`'s row, or closes it when it is open.
-    pub fn toggle(pane: Lease, id: String) -> Result<(), String> {
+    pub fn toggle(pane: Lease, id: String, _cx: &mut ModuleCx) -> Result<(), String> {
         let pane = forms::get::<Pane>(pane)?;
         if pane.request.with_untracked(Request::busy) {
             return Ok(());
@@ -289,7 +290,7 @@ impl SettingsSkills {
     }
 
     /// Shows the key fields of the open row, to replace its stored key.
-    pub fn edit_key(pane: Lease) -> Result<(), String> {
+    pub fn edit_key(pane: Lease, _cx: &mut ModuleCx) -> Result<(), String> {
         let pane = forms::get::<Pane>(pane)?;
         pane.open.update(|open| {
             if let Open::Row { replacing, .. } = open {
@@ -431,7 +432,8 @@ impl SettingsSkills {
         Ok(())
     }
 
-    pub fn close(pane: Lease) {
+    /// Closes the pane; what was typed or loaded goes with it.
+    pub fn close(pane: Lease, _cx: &mut ModuleCx) {
         forms::close(pane);
     }
 }

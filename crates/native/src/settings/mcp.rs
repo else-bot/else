@@ -194,7 +194,7 @@ impl SettingsMcp {
     }
 
     /// Narrows the list to the MCPs whose name or description holds `query`.
-    pub fn set_query(pane: Lease, query: String) -> Result<(), String> {
+    pub fn set_query(pane: Lease, query: String, _cx: &mut ModuleCx) -> Result<(), String> {
         forms::get::<Pane>(pane)?.query.set(query);
         Ok(())
     }
@@ -242,7 +242,7 @@ impl SettingsMcp {
     }
 
     /// Closes the pane.
-    pub fn close(pane: Lease) {
+    pub fn close(pane: Lease, _cx: &mut ModuleCx) {
         forms::close(pane);
     }
 }
