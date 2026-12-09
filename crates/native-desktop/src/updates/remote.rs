@@ -220,8 +220,10 @@ impl Remote {
                 matches!(state.operation, Operation::Unconfirmed(_)),
             )
         };
+        let version = format!("v{}", status.version);
         self.state.send_modify(|snapshot| {
             snapshot.unavailable = status.unavailable;
+            snapshot.installed = Some(version);
             if let Some(check) = check {
                 if !matches!(check, Check::Failed(_)) {
                     snapshot.checked_at = Some(SystemTime::now());
