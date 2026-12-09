@@ -489,6 +489,9 @@ struct Updater {
     /// The task copying its snapshots into [`Snapshots`]; it ends with the
     /// screen that last watched it.
     bridge: Option<Spawned<()>>,
+    /// The rail's copy of its snapshots, under its own owner: it runs while
+    /// the updater does, whatever view asked for it.
+    follower: Option<Owner>,
 }
 
 /// Every watched updater's latest snapshot, by target.
@@ -528,6 +531,7 @@ fn start_updater(target: &Target) -> Result<Updater, String> {
         commands,
         states,
         bridge: None,
+        follower: None,
     })
 }
 
@@ -573,8 +577,40 @@ fn sync_updaters() -> Result<(), String> {
         if let Some(bridge) = updater.bridge.take() {
             bridge.cancel();
         }
+        if let Some(follower) = updater.follower.take() {
+            follower.dispose();
+        }
     }
     Ok(())
+}
+
+/// Whose updater tells about the saved server at `origin`: the local
+/// installation's when it owns that server, as GPUI's `managed_server`.
+fn server_target(origin: &str) -> Result<Target, String> {
+    let wanted = else_client::registry::Origin::parse(origin)?;
+    let registry = launch().store.clone()?.load()?;
+    let saved = registry
+        .servers
+        .iter()
+        .find(|saved| saved.profile.origin == wanted)
+        .ok_or_else(|| format!("{origin} is not a saved server."))?;
+    let managed = launch()
+        .updates
+        .as_ref()
+        .ok()
+        .and_then(|installation| installation.server())
+        .is_some_and(|server| server.owns(&saved.profile));
+    Ok(if managed {
+        Target::LocalServer
+    } else {
+        Target::Remote(origin.to_owned())
+    })
+}
+
+/// Whether a server's last check offers it a newer release: the rail's
+/// update arrow, as GPUI's `ReleaseStatus::Available`.
+fn update_available(snapshot: &Snapshot) -> bool {
+    matches!(snapshot.check, updates::Check::Available { .. })
 }
 
 fn commands(target: &str) -> Result<Commands, String> {
@@ -641,6 +677,51 @@ impl Updates {
                 Some(snapshot) => update_pane(snapshot, &target, name.as_deref()),
                 None => update_pane(&Snapshot::initial(), &target, name.as_deref()),
             })
+        }))
+    }
+
+    /// Whether the saved server at `origin` has an update, live: the
+    /// rail's arrow. The local installation's server asks its installer;
+    /// any other asks the server. It starts that updater, as the GPUI rail
+    /// does for every saved server, and follows it while the caller lives.
+    pub fn available(origin: String, _cx: &mut ModuleCx) -> Result<Memo<bool>, String> {
+        let target = server_target(&origin)?;
+        if let Err(why) = sync_updaters() {
+            log::warn!("{why}");
+        }
+        let snapshots = global::<Snapshots>();
+        UPDATERS.with(|updaters| -> Result<(), String> {
+            let mut updaters = updaters.borrow_mut();
+            if !updaters.contains_key(&target) {
+                updaters.insert(target.clone(), start_updater(&target)?);
+            }
+            let updater = updaters.get_mut(&target).expect("inserted above");
+            if updater.follower.is_some() {
+                return Ok(());
+            }
+            // The Updates pane's copy ends with the pane; the rail's runs
+            // with the updater, so a rebuilt rail icon keeps its arrow.
+            let follower = Owner::detached();
+            let mut states = updater.states.clone();
+            let key = target.clone();
+            follower.run(|| {
+                spawn(async move {
+                    loop {
+                        let snapshot = states.borrow_and_update().clone();
+                        snapshots.update(|all| {
+                            all.0.insert(key.clone(), snapshot);
+                        });
+                        if states.changed().await.is_err() {
+                            return;
+                        }
+                    }
+                })
+            });
+            updater.follower = Some(follower);
+            Ok(())
+        })?;
+        Ok(computed(move || {
+            snapshots.with(|all| all.0.get(&target).is_some_and(update_available))
         }))
     }
 
@@ -756,6 +837,24 @@ impl WindowFrame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_rail_arrow_shows_only_when_a_check_offers_a_newer_release() {
+        let with = |check| Snapshot {
+            check,
+            ..Snapshot::initial()
+        };
+        assert!(update_available(&with(updates::Check::Available {
+            latest: "v0.0.31".into()
+        })));
+        assert!(!update_available(&with(updates::Check::Current {
+            latest: "v0.0.30".into()
+        })));
+        assert!(!update_available(&with(updates::Check::Checking)));
+        assert!(!update_available(&with(updates::Check::Failed(
+            "offline".into()
+        ))));
+    }
 
     #[test]
     fn a_local_failure_reaches_tsx_without_the_owner_key() {

@@ -2,9 +2,11 @@
 // short name under it, in the order the owner drags them into, and Add at
 // the bottom. Each icon carries its server's unread replies (top right),
 // the requests waiting on the owner (bottom left), and its health (bottom
-// right); a server that does not answer shows its last counts dimmed.
+// right); a server that does not answer shows its last counts dimmed. An
+// arrow top left says it has an update, and a ring pulses while it
+// connects or its bots wait on the owner.
 // Primary+1…9 open the first nine; the hover card names each one's keys.
-import { keymap, type PanEvent, signal, Text, View } from "nsh";
+import { Animated, createAnimatedValue, effect, Easing, keymap, lifecycle, type PanEvent, reduceMotion, signal, Text, View } from "nsh";
 import { Button as BaseButton, HoverCard } from "nsh/base";
 import { isAvailable, Menu, type MenuItem } from "nsh/desktop";
 import type { ServerEntry } from "else-native";
@@ -19,6 +21,8 @@ import {
   toggleSwitcher,
 } from "../servers";
 import { Servers } from "else-native";
+import { Updates } from "else-native-desktop";
+import { follow } from "else-native/session";
 import { label } from "../ui/Button";
 import { alertProblem } from "../ui/Dialog";
 import { Icon } from "../ui/Icon";
@@ -76,8 +80,18 @@ function RailItem(props: {
 }) {
   const entry = () => props.entry;
   const dragging = () => props.dragged === entry().id;
+  // The saved server's release check, as GPUI's rail runs one for each.
+  const update = follow<boolean>(Updates.available(props.entry.origin), false);
   const a11y = () =>
-    [entry().name, entry().health === "connecting" ? "Connecting…" : entry().status, entry().summary]
+    [
+      entry().name,
+      entry().health === "connecting"
+        ? "Connecting…"
+        : update() && entry().health === "online"
+          ? `${entry().status} · Update available`
+          : entry().status,
+      entry().summary,
+    ]
       .filter(Boolean)
       .join(". ");
   // A drag moves the server by whole rows once released.
@@ -106,7 +120,7 @@ function RailItem(props: {
       } ${dragging() ? "opacity-50" : ""}`}
     >
       <View>
-        <Face entry={entry()} />
+        <Face entry={entry()} update={update() && entry().health === "online"} />
         <If when={hintsShown() ? entry().slot : null}>
           {(slot) => (
             <View
@@ -138,14 +152,42 @@ function RailItem(props: {
         popupClass="rounded-(--radius) border border-border bg-popover shadow-md"
         trigger={button}
       >
-        <RailCard entry={entry()} />
+        <RailCard entry={entry()} update={update() && entry().health === "online"} />
       </HoverCard>
     </View>
   );
 }
 
+/** The ring around an icon while it connects (primary, fast) or its bots
+ * wait on the owner (warning, slow), breathing as GPUI's does; it holds
+ * still with reduced motion and while the window is not in front. */
+function PulseRing(props: { connecting: boolean; dim: boolean }) {
+  const glow = createAnimatedValue(1);
+  effect(() => {
+    const moving = !reduceMotion() && lifecycle() === "active";
+    const [period, floor] = props.connecting ? [900, 0.55] : [1800, 0.675];
+    if (!moving) {
+      glow.set(1);
+      return;
+    }
+    const half = { duration: period / 2, easing: Easing.inOut(Easing.sin) };
+    const breathe = Animated.loop(
+      Animated.sequence([Animated.timing(glow, { toValue: floor, ...half }), Animated.timing(glow, { toValue: 1, ...half })]),
+    );
+    breathe.start();
+    return () => breathe.stop();
+  });
+  return (
+    <View
+      accessibilityElementsHidden
+      class={`absolute -top-1 -left-1 rounded-[14px] border-2 ${props.connecting ? "border-primary" : "border-warning"}`}
+      style={{ width: ICON + 8, height: ICON + 8, opacity: props.dim ? 0.5 : glow }}
+    />
+  );
+}
+
 /** The icon with its badges. */
-function Face(props: { entry: ServerEntry }) {
+function Face(props: { entry: ServerEntry; update: boolean }) {
   const entry = () => props.entry;
   const dot = () => {
     switch (entry().health) {
@@ -160,9 +202,22 @@ function Face(props: { entry: ServerEntry }) {
   };
   return (
     <View style={{ width: ICON, height: ICON }}>
+      <If when={entry().health === "connecting" || entry().waiting > 0}>
+        <PulseRing connecting={entry().health === "connecting"} dim={entry().stale && entry().health !== "connecting"} />
+      </If>
       <View class={entry().health === "offline" && !entry().active ? "opacity-60" : ""}>
         <ServerIcon face={entry().icon} size={ICON} />
       </View>
+      <If when={props.update}>
+        <View
+          accessibilityElementsHidden
+          class="absolute -top-[5px] -left-[5px] rounded-full bg-rail p-[2px]"
+        >
+          <View class="size-3.5 items-center justify-center rounded-full bg-primary">
+            <Icon name="arrow-up" tone="on-primary" size="2xs" />
+          </View>
+        </View>
+      </If>
       <If when={entry().unreadLabel}>
         {(count) => (
           <View
@@ -207,7 +262,7 @@ function Face(props: { entry: ServerEntry }) {
 }
 
 /** The hover card: name, health, what the bots want, address and keys. */
-function RailCard(props: { entry: ServerEntry }) {
+function RailCard(props: { entry: ServerEntry; update: boolean }) {
   const entry = () => props.entry;
   const more = () => Math.max(entry().requests.length - 3, 0);
   return (
@@ -218,7 +273,11 @@ function RailCard(props: { entry: ServerEntry }) {
           {(slot) => <Text class="text-[11px] text-faint-foreground">{label(`mod+${slot()}`)}</Text>}
         </If>
       </View>
-      <Text class="text-xs text-muted-foreground">{entry().health === "connecting" ? "Connecting…" : detail(entry())}</Text>
+      <Text class="text-xs text-muted-foreground">{entry().health === "connecting"
+          ? "Connecting…"
+          : props.update
+            ? `${entry().status} · Update available${detail(entry()).slice(entry().status.length)}`
+            : detail(entry())}</Text>
       <If when={entry().problem}>{(why) => <Text class="line-clamp-2 text-xs text-destructive">{why()}</Text>}</If>
       {entry()
         .requests.slice(0, 3)
