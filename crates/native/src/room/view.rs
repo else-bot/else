@@ -331,12 +331,14 @@ fn line(
         Row::Bot {
             id,
             text,
+            files,
             streaming,
             reaction,
         } => {
             out.kind = "bot".into();
             out.id = id.to_string();
             out.text = text.clone();
+            out.files = files.iter().map(files::item).collect();
             out.markdown = crate::mentions::markdown(text, registry);
             out.streaming = *streaming;
             out.reaction = reaction.map(|kind| else_client::reply::mark(kind).to_owned());

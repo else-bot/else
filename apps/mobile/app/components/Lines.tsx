@@ -33,7 +33,7 @@ export function Line(props: { bot: string; line: ChatLine }) {
           case "bot":
             return (
               <WithMenu bot={props.bot} line={props.line}>
-                <BotBubble line={props.line} />
+                <BotBubble bot={props.bot} line={props.line} />
               </WithMenu>
             );
           case "note":
@@ -131,10 +131,13 @@ const replyClasses = {
   link: "text-primary",
 };
 
-function BotBubble(props: { line: ChatLine }) {
+function BotBubble(props: { bot: string; line: ChatLine }) {
   const line = () => props.line;
   return (
     <View class="w-full gap-1 px-4 pt-1.5 pb-2.5">
+      <If when={line().files.length > 0}>
+        <Files bot={props.bot} files={line().files} />
+      </If>
       <TextView
         markdown={line().markdown}
         options={{ streaming: line().streaming }}
