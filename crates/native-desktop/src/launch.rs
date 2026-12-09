@@ -1261,8 +1261,10 @@ mod tests {
     async fn a_hung_start_is_killed_and_reaped() {
         let (_reserved, origin) = reserved_origin();
         let fixture = fixture(&origin, "sleep 30 & echo $! >\"$ELSE_HOME/pid\"; wait");
+        // Long enough for a loaded machine's shell to write the pid file
+        // before the limit kills the hung start.
         let limits = Limits {
-            start: Duration::from_millis(400),
+            start: Duration::from_secs(3),
             ..quick()
         };
         let (_, result) = fixture.run(limits).await;
