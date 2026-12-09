@@ -9,6 +9,7 @@ import { details, finding, focusComposer, loadOlder, toggleDetails, toggleFind }
 import { alertProblem } from "../ui/Dialog";
 import { IconButton } from "../ui/Button";
 import { Composer } from "./Composer";
+import { HandoffBar } from "./HandoffBar";
 import { FindBar } from "./FindBar";
 import { PauseStrip } from "./PauseStrip";
 import { Line } from "./Lines";
@@ -104,6 +105,7 @@ export function Conversation(props: { bot: string }) {
       </If>
       <PauseStrip />
       <WaitsTray bot={props.bot} name={name()} />
+      <HandoffBar bot={props.bot} name={name()} />
       <Composer bot={props.bot} state={chat()} />
     </View>
   );
