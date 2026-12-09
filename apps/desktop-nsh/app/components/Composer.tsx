@@ -27,7 +27,10 @@ export function Composer(props: { bot: string; state: ChatState }) {
   const height = signal(20);
   const empty = computed(() => draft().trim() === "" && composer().files.length === 0);
   const canSend = computed(() => !empty() && composer().uploaded && !composer().sending);
-  const showStop = computed(() => props.state.busy && empty());
+  // Stop shows while a turn is at work, beside Send once there is
+  // something to send (as the GPUI app has them); a turn that waits is
+  // stopped from the menu.
+  const stop = computed(() => props.state.stop);
 
   const send = () => {
     if (!canSend()) return;
@@ -101,7 +104,7 @@ export function Composer(props: { bot: string; state: ChatState }) {
   cleanup(() => registerComposer(undefined));
 
   return (
-    <View class="w-full items-center px-6 pb-4">
+    <View class="w-full items-center px-6 pb-3">
       <View class="w-full max-w-[760px] gap-2">
         <If when={notice()}>{(text) => <Text class="text-xs leading-4 text-destructive">{text()}</Text>}</If>
         <If when={offers().length > 0}>
@@ -126,9 +129,9 @@ export function Composer(props: { bot: string; state: ChatState }) {
               e.files.filter((f) => f.status === "tooLarge"),
             )
           }
-          class={`gap-2 rounded-(--radius-lg) border bg-background px-3 py-2.5 shadow-sm ${
-            focused() ? "border-ring" : "border-input"
-          }`}
+          // As the GPUI composer: no focus ring; in light a white field
+          // on the page, in dark a hairline.
+          class="gap-2 rounded-(--radius-lg) border border-border bg-popover px-3 py-2.5 shadow-sm dark:border-foreground/8 dark:bg-background"
         >
           <If when={composer().quoteTitle}>
             {(title) => (
@@ -221,32 +224,40 @@ export function Composer(props: { bot: string; state: ChatState }) {
               onPress={() => Chats.attach(props.bot, "files").catch(alertProblem("Couldn't attach the files"))}
             />
             <View class="flex-1" />
-            <If
-              when={showStop()}
-              else={
-                <BaseButton
-                  onPress={send}
-                  disabled={!canSend()}
-                  accessibilityLabel="Send message"
-                  testID="send"
-                  class={`size-7 items-center justify-center rounded-full bg-primary disabled:opacity-35 ${
-                    canSend() ? "cursor-pointer hover:bg-primary-hover" : ""
-                  }`}
-                >
-                  <Icon name="arrow-up" tone="on-primary" size="md" />
-                </BaseButton>
-              }
-            >
+            <If when={stop() !== "hidden"}>
               <BaseButton
                 onPress={() => Chats.stop(props.bot).catch(alertProblem("Couldn't stop the work"))}
-                accessibilityLabel="Stop"
-                class="size-7 cursor-pointer items-center justify-center rounded-full bg-foreground hover:opacity-85"
+                disabled={stop() === "stopping"}
+                accessibilityLabel={stop() === "stopping" ? "Stopping work" : "Stop work"}
+                class="size-8 cursor-pointer items-center justify-center rounded-full bg-foreground hover:opacity-85 disabled:opacity-50"
               >
                 <Icon name="square" tone="background" size="xs" />
               </BaseButton>
             </If>
+            <If when={stop() === "hidden" || !empty()}>
+              <BaseButton
+                onPress={send}
+                disabled={!canSend()}
+                accessibilityLabel="Send message"
+                testID="send"
+                class={`size-8 items-center justify-center rounded-full bg-primary disabled:opacity-35 ${
+                  canSend() ? "cursor-pointer hover:bg-primary-hover" : ""
+                }`}
+              >
+                <Icon name="arrow-up" tone="on-primary" size="md" />
+              </BaseButton>
+            </If>
           </View>
         </View>
+        {/* The keys' hint shows only while it helps: focused and empty. Its
+            line stays reserved so the composer never moves. */}
+        <Text
+          class={`-mt-0.5 px-[22px] text-[11.5px] leading-4 text-faint-foreground ${
+            focused() && draft() === "" ? "" : "opacity-0"
+          }`}
+        >
+          Enter to send · Shift+Enter for a new line
+        </Text>
       </View>
     </View>
   );

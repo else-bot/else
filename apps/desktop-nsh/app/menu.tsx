@@ -32,7 +32,7 @@ export function menuItems(): MenuItem[] {
         { type: "separator" },
         { label: "Settings…", shortcut: "mod+,", disabled: !connected, onSelect: () => openSettings() },
         { type: "separator" },
-        { label: "Bot Details", shortcut: "mod+shift+b", checked: details(), disabled: noBot, onSelect: toggleDetails },
+        { label: "Bot details", shortcut: "mod+shift+b", checked: details(), disabled: noBot, onSelect: toggleDetails },
         { type: "separator" },
         { role: "hide", label: "Hide else.bot" },
         { role: "hideOthers" },

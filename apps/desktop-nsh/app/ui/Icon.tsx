@@ -11,6 +11,7 @@ import clock from "../../assets/icons/clock.svg";
 import copy from "../../assets/icons/copy.svg";
 import download from "../../assets/icons/download.svg";
 import fileText from "../../assets/icons/file-text.svg";
+import hand from "../../assets/icons/hand.svg";
 import folderPlus from "../../assets/icons/folder-plus.svg";
 import hourglass from "../../assets/icons/hourglass.svg";
 import laptop from "../../assets/icons/laptop.svg";
@@ -62,6 +63,7 @@ const ICONS = {
   download,
   "file-text": fileText,
   "folder-plus": folderPlus,
+  hand,
   hourglass,
   laptop,
   "loader-circle": loaderCircle,
@@ -129,10 +131,10 @@ const TONES: Record<IconTone, () => string> = {
   background: () => token("background"),
 };
 
-/** Icon sizes in points: 12 (xs), 14 (sm, the default), 16 (md), 20 (lg). */
-export type IconSize = "xs" | "sm" | "md" | "lg";
+/** Icon sizes in points: 10 (2xs, inside badges), 12 (xs), 14 (sm, the default), 16 (md), 20 (lg). */
+export type IconSize = "2xs" | "xs" | "sm" | "md" | "lg";
 
-const SIZES: Record<IconSize, string> = { xs: "size-3", sm: "size-3.5", md: "size-4", lg: "size-5" };
+const SIZES: Record<IconSize, string> = { "2xs": "size-2.5", xs: "size-3", sm: "size-3.5", md: "size-4", lg: "size-5" };
 
 export function Icon(props: { name: IconName; tone?: IconTone; size?: IconSize; label?: string }) {
   return (
