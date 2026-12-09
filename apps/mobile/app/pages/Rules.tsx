@@ -79,8 +79,7 @@ const NO_VERSION: VersionState = {
   words: null,
   diff: [],
   restore: null,
-  busy: false,
-  problem: null,
+  request: { busy: false, problem: null },
 };
 
 /** One version: who changed what, its diff, and Undo or Restore. */
@@ -148,7 +147,7 @@ export function RulesVersion(props: { bot: string; version: number }) {
                       <ActionRow
                         title={offered().label}
                         destructive={offered().destructive}
-                        enabled={!state().busy}
+                        enabled={!state().request.busy}
                         onPress={restore}
                       />
                     </Card>
@@ -157,7 +156,7 @@ export function RulesVersion(props: { bot: string; version: number }) {
               </View>
             );
           }}
-          <If when={state().problem}>{(problem) => <Footnote>{problem()}</Footnote>}</If>
+          <If when={state().request.problem}>{(problem) => <Footnote>{problem()}</Footnote>}</If>
         </View>
       </Scroll>
     </NavPage>

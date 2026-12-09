@@ -17,7 +17,7 @@ use super::model::{ProfileInfo, summary};
 
 use super::automation::{self, Gone, TriggerKind};
 use super::bot::{self, OpenBot};
-use super::problem;
+use super::{RequestStatus, problem};
 use crate::ids::parse_id;
 use crate::session::{self, Bots, Chat};
 use crate::tsx::wire_name;
@@ -68,14 +68,19 @@ pub fn rules_detail(file: Option<&RulesFile>, failed: bool) -> (String, bool) {
     }
 }
 
-/// The Category row's value: the bot's category, or "Unassigned".
-pub fn category_name(bots: &Bots, bot: Uuid) -> String {
-    let id = bots
-        .list
+/// The category `bot` is in: none for Unassigned, or one the list no
+/// longer has.
+pub fn category_of(bots: &Bots, bot: Uuid) -> Option<Uuid> {
+    bots.list
         .iter()
         .find(|it| it.id == bot)
-        .and_then(|it| else_client::layout::known_category(&bots.categories, it.category_id));
-    id.and_then(|id| bots.categories.iter().find(|c| c.id == id))
+        .and_then(|it| else_client::layout::known_category(&bots.categories, it.category_id))
+}
+
+/// The Category row's value: the bot's category, or "Unassigned".
+pub fn category_name(bots: &Bots, bot: Uuid) -> String {
+    category_of(bots, bot)
+        .and_then(|id| bots.categories.iter().find(|c| c.id == id))
         .map_or_else(|| "Unassigned".to_owned(), |c| c.name.clone())
 }
 
@@ -218,10 +223,8 @@ pub struct DetailsState {
     pub mute_note: String,
     /// The server's main bot, which cannot be deleted.
     pub main: bool,
-    /// The delete is under way.
-    pub delete_busy: bool,
-    /// Why the delete failed.
-    pub delete_problem: Option<String>,
+    /// The bot's delete.
+    pub delete: RequestStatus,
     /// The lists: `"loading"`, `"failed"` or `"ready"`.
     pub lists: String,
     /// Why they failed to load.
@@ -315,10 +318,7 @@ fn details_state(bot: Uuid, page: &OpenBot) -> DetailsState {
         state.mute_busy = r.busy();
         state.mute_note = problem(r).unwrap_or_else(|| MUTE_NOTE.to_owned());
     });
-    page.delete.with(|r| {
-        state.delete_busy = r.busy();
-        state.delete_problem = problem(r);
-    });
+    state.delete = page.delete.with(RequestStatus::of);
     let lists = page.chat(|chat| match chat {
         Chat::Loading => ("loading", None, false, Vec::new()),
         Chat::Failed(message) => ("failed", Some(message.clone()), false, Vec::new()),

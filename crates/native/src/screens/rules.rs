@@ -12,8 +12,8 @@ use else_client::request::Request;
 use else_wire::rules::DiffOp;
 use nsh_core::prelude::*;
 
+use super::RequestStatus;
 use super::bot;
-use super::problem;
 use crate::ids::parse_id;
 
 /// What a restore's confirmation says.
@@ -145,9 +145,8 @@ pub struct VersionState {
     pub diff: Vec<DiffItem>,
     /// Undo or Restore; none when there is nothing to go back to.
     pub restore: Option<RestoreAction>,
-    /// The restore is under way.
-    pub busy: bool,
-    pub problem: Option<String>,
+    /// The restore.
+    pub request: RequestStatus,
 }
 
 fn rules_state(bot: Uuid, file: Option<&RulesFile>) -> RulesState {
@@ -210,8 +209,7 @@ fn version_state(bot: Uuid, number: i64, file: Option<&RulesFile>) -> VersionSta
             expected: file.version as f64,
             confirm_note: RESTORE_NOTE.to_owned(),
         }),
-        busy: false,
-        problem: None,
+        request: RequestStatus::default(),
     }
 }
 
@@ -247,10 +245,7 @@ impl BotRules {
         Ok(page.owner().run(move || {
             computed(move || {
                 let mut state = rules.with(|file| version_state(bot, number, file));
-                request.with(|r| {
-                    state.busy = r.busy();
-                    state.problem = problem(r);
-                });
+                state.request = request.with(RequestStatus::of);
                 state
             })
         }))

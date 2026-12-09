@@ -17,11 +17,10 @@ wording of every screen, and TSX lays them out.
   pages: the transcript, the composer, uploads, reactions, retries, and
   each card's state by the card's key, one file per kind of card in
   `src/room/cards/` (their wording in `src/asks/`).
-- `src/screens/` (`Details`, `BotRules`, `BotRoutines`,
-  `BotModel`, `Search`,
-  `Mail`, `Waits`), `src/bot_forms.rs` (`BotForms`) and
-  `src/categories.rs` (`Categories`): the other screens. `src/forms.rs`
-  keeps a form's state while its page shows.
+- `src/screens/` (`Details`, `BotRules`, `BotRoutines`, `BotModel`,
+  `BotForms`, `Categories`, `Search`, `Mail`, `Waits`): the other screens.
+  `src/scopes.rs` keeps what a page opened in Rust, counted by its pages,
+  and `src/forms.rs` keeps a form's state while its page shows.
 - `src/avatar.rs`: bot avatars, drawn in Rust; TSX places them as
   `<BotAvatar shape color size />`. `QrCode` draws WhatsApp's pairing code.
 - TSX calls that touch the state take `ModuleCx` or are `async`, so TSX

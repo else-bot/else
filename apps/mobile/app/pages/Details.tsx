@@ -23,8 +23,7 @@ const EMPTY: DetailsState = {
   muteBusy: false,
   muteNote: "",
   main: true,
-  deleteBusy: false,
-  deleteProblem: null,
+  delete: { busy: false, problem: null },
   lists: "loading",
   listsProblem: null,
   stale: false,
@@ -124,11 +123,11 @@ export function DetailsPage(props: { bot: string }) {
                 <ActionRow
                   title="Delete Bot"
                   destructive
-                  enabled={!state().deleteBusy}
+                  enabled={!state().delete.busy}
                   onPress={() => confirmDelete(bot, state().name)}
                 />
               </Card>
-              <If when={state().deleteProblem}>{(problem) => <Footnote>{problem()}</Footnote>}</If>
+              <If when={state().delete.problem}>{(problem) => <Footnote>{problem()}</Footnote>}</If>
             </View>
           </If>
         </View>

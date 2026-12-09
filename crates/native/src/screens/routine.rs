@@ -14,8 +14,8 @@ use std::rc::Rc;
 
 use else_client::request::Request;
 
+use super::RequestStatus;
 use super::bot::{self, OpenBot};
-use super::problem;
 use crate::ids::parse_id;
 use crate::scopes::Scope;
 use crate::session::{self, Chat};
@@ -153,9 +153,8 @@ pub struct RoutineState {
     pub missing: String,
     /// The routine, when it is shown.
     pub routine: Option<RoutineView>,
-    /// A change is under way.
-    pub busy: bool,
-    pub problem: Option<String>,
+    /// The latest change.
+    pub request: RequestStatus,
 }
 
 /// A routine or reminder on the lists, as its page shows it.
@@ -236,8 +235,7 @@ fn routine_state(current: Option<&Routine>, loaded: bool) -> RoutineState {
         presence: Presence::Shown,
         missing: GONE.to_owned(),
         routine: Some(view),
-        busy: false,
-        problem: None,
+        request: RequestStatus::default(),
     }
 }
 
@@ -316,10 +314,7 @@ impl BotRoutines {
                 let loaded = held.chat(|c| matches!(c, Chat::Ready(_))).unwrap_or(false);
                 let current = find_routine(&held, id);
                 let mut state = routine_state(current.as_ref(), loaded);
-                request.with(|r| {
-                    state.busy = r.busy();
-                    state.problem = problem(r);
-                });
+                state.request = request.with(RequestStatus::of);
                 state
             })
         }))

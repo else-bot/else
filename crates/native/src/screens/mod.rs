@@ -5,7 +5,9 @@
 
 pub mod automation;
 mod bot;
+pub mod bot_forms;
 pub mod bot_model;
+pub mod categories;
 pub mod details;
 pub mod mail;
 pub mod model;
@@ -16,6 +18,7 @@ pub mod search;
 pub mod waits;
 
 use else_client::request::Request;
+use nsh_core::prelude::*;
 
 use crate::session;
 
@@ -23,6 +26,24 @@ use crate::session;
 /// belongs to the old server.
 pub(crate) fn close_all() {
     bot::close_all();
+}
+
+/// Where a request is, as a screen shows it.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct RequestStatus {
+    /// It is under way.
+    pub busy: bool,
+    /// Why it failed, without the owner key.
+    pub problem: Option<String>,
+}
+
+impl RequestStatus {
+    pub fn of<Op>(request: &Request<Op>) -> Self {
+        Self {
+            busy: request.busy(),
+            problem: problem(request),
+        }
+    }
 }
 
 /// What a request's footnote says: why it failed, without the owner key.

@@ -6,9 +6,7 @@
 mod api;
 mod asks;
 mod avatar;
-mod bot_forms;
 mod bots;
-mod categories;
 mod conversation;
 mod files;
 mod forms;
@@ -29,8 +27,8 @@ fn native(registry: &mut nsh_core::prelude::Registry) {
         .module::<tsx::Session>()
         .module::<room::Chats>()
         .module::<room::Cards>()
-        .module::<bot_forms::BotForms>()
-        .module::<categories::Categories>()
+        .module::<screens::bot_forms::BotForms>()
+        .module::<screens::categories::Categories>()
         .module::<screens::search::Search>()
         .module::<screens::mail::Mail>()
         .module::<screens::waits::Waits>()

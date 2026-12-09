@@ -9,6 +9,7 @@ use else_wire::bots::Category;
 use nsh_core::prelude::*;
 use uuid::Uuid;
 
+use super::details::category_of;
 use crate::forms;
 use crate::ids::parse_id;
 use crate::session;
@@ -257,13 +258,7 @@ struct Picker {
 
 impl Picker {
     fn current(&self) -> Option<Uuid> {
-        let bot = self.bot;
-        session::bots().with(|b| {
-            b.list
-                .iter()
-                .find(|it| it.id == bot)
-                .and_then(|it| else_client::layout::known_category(&b.categories, it.category_id))
-        })
+        session::bots().with(|bots| category_of(bots, self.bot))
     }
 }
 

@@ -15,8 +15,7 @@ const NONE: RoutineState = {
   presence: "missing",
   missing: "",
   routine: null,
-  busy: false,
-  problem: null,
+  request: { busy: false, problem: null },
 };
 
 export function Routine(props: { bot: string; routine: string }) {
@@ -33,7 +32,7 @@ export function Routine(props: { bot: string; routine: string }) {
   effect(() => {
     if (state().presence === "gone") leave();
   });
-  const idle = () => !state().busy;
+  const idle = () => !state().request.busy;
   const remove = async (deleteNote: string) => {
     const { title } = state();
     const { action } = await AlertDialog.show({
@@ -50,7 +49,7 @@ export function Routine(props: { bot: string; routine: string }) {
     <NavPage title={state().title} headerLargeTitle={false}>
       <Scroll class="flex-1 bg-background">
         <View class="gap-4 py-6">
-          <If when={state().problem}>{(problem) => <Footnote>{problem()}</Footnote>}</If>
+          <If when={state().request.problem}>{(problem) => <Footnote>{problem()}</Footnote>}</If>
           <If when={state().routine} else={<Footnote>{state().missing}</Footnote>}>
             {(shown) => <Shown bot={bot} routine={routine} view={shown()} idle={idle()} onDelete={remove} />}
           </If>

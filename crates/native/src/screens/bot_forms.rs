@@ -14,10 +14,10 @@ use else_wire::settings::{ProfileChoice, ProviderInfo};
 use nsh_core::prelude::*;
 use uuid::Uuid;
 
+use super::profile::{self, PickList, ProfileLists};
 use crate::api::CreateBotRequest;
 use crate::forms;
 use crate::ids::parse_id;
-use crate::screens::profile::{self, PickList, ProfileLists};
 use crate::session;
 use crate::tsx::wire_name;
 
@@ -66,9 +66,7 @@ pub fn model_detail(
     match (providers, picked) {
         (None, _) => ("Loading…".to_owned(), false),
         (Some(Err(())), _) => ("The server's default".to_owned(), false),
-        (Some(Ok(providers)), Some(choice)) => {
-            (crate::screens::model::summary(providers, choice), true)
-        }
+        (Some(Ok(providers)), Some(choice)) => (super::model::summary(providers, choice), true),
         (Some(Ok([])), None) => ("No provider lists models".to_owned(), false),
         (Some(Ok(_)), None) => ("Choose".to_owned(), true),
     }
