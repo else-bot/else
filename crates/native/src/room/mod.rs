@@ -23,9 +23,14 @@ use crate::session::{self, Chat};
 
 mod cards;
 mod composer;
+mod paste;
+mod quoted;
+mod reading;
 mod tsx;
 mod turns;
 mod view;
+mod warm;
+mod window;
 pub use tsx::{Cards, Chats};
 pub(crate) use view::FileItem;
 
@@ -33,6 +38,7 @@ use cards::{AskItem, SkillFiles};
 use view::ChatState;
 
 use composer::{Outgoing, Pending, Quote};
+use reading::{Policy, Reading};
 use turns::RetryRequest;
 
 /// Values of a room by key, each made under the room's owner the first
@@ -71,6 +77,12 @@ pub(crate) struct Room {
     retries: Keyed<(Uuid, i64), RetryRequest>,
     /// Each card's state, by the card's key.
     cards: Keyed<AskKey, cards::CardState>,
+    /// What the owner has seen of it.
+    reading: Signal<reading::Reading>,
+    /// The no-news routine runs the owner opened.
+    unfolded: Signal<crate::conversation::fold::Unfolded>,
+    /// Loading a stretch of messages not loaded yet.
+    gap: Signal<window::GapLoad>,
 }
 
 thread_local! {
@@ -139,13 +151,27 @@ pub(crate) fn chat(bot: Uuid) -> Result<(Owner, Signal<Chat>), String> {
 }
 
 /// Opens `bot`'s chat, or shares it when it is open; the page's lease.
+/// The chat keeps its bot read while it is open.
 pub fn open(bot: Uuid) -> Result<Lease, String> {
+    open_with(bot, Policy::WhileOpen)
+}
+
+/// Opens `bot`'s chat read by sight: a reply is read once its end shows
+/// (`Room::seeing`). A chat open already reads by sight from now on.
+pub fn open_read_when_seen(bot: Uuid) -> Result<Lease, String> {
+    let lease = open_with(bot, Policy::WhenSeen)?;
+    room(bot)?.read_when_seen();
+    Ok(lease)
+}
+
+fn open_with(bot: Uuid, policy: Policy) -> Result<Lease, String> {
     if ROOMS.get(&bot).is_err() {
         session::current()?;
     }
     ROOMS.open(bot, || {
         let chat = session::open_chat(bot);
-        keep_read(bot, chat);
+        let reading = signal(Reading::of(policy, reading::unread_since(bot)));
+        keep_read(bot, chat, reading);
         Ok(Rc::new(Room {
             bot,
             owner: Owner::current(),
@@ -156,7 +182,11 @@ pub fn open(bot: Uuid) -> Result<Lease, String> {
             quote: signal(None),
             retries: Keyed::default(),
             cards: Keyed::default(),
+            reading,
+            unfolded: signal(Default::default()),
+            gap: signal(Default::default()),
         }))
+        .inspect(|room| reading::keep_read_when_seen(room))
     })
 }
 
@@ -169,13 +199,15 @@ pub fn close(lease: Lease) {
 /// Closes every chat, as a switch of servers does.
 pub fn close_all() {
     turns::forget_reactions();
+    reading::forget();
+    warm::forget();
     ROOMS.close_all();
 }
 
 /// Marks the bot read through its newest reply while its loaded chat is
-/// open. Repeating a read is harmless, so a newer position simply sends
-/// again.
-fn keep_read(bot: Uuid, chat: Signal<Chat>) {
+/// open and read while open. Repeating a read is harmless, so a newer
+/// position simply sends again.
+fn keep_read(bot: Uuid, chat: Signal<Chat>, reading: Signal<Reading>) {
     let loaded = computed(move || chat.with(|c| c.conversation().is_some()));
     let unread_through = computed(move || {
         session::bots().with(|b| {
@@ -188,6 +220,9 @@ fn keep_read(bot: Uuid, chat: Signal<Chat>) {
         })
     });
     effect(move || {
+        if reading.get() != Reading::WhileOpen {
+            return;
+        }
         let Some(position) = unread_through.get().filter(|_| loaded.get()) else {
             return;
         };

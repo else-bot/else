@@ -14,6 +14,8 @@ pub mod origin;
 pub mod registry;
 pub mod reply;
 pub mod request;
+#[cfg(unix)]
+pub mod saved_conversations;
 pub mod turn_status;
 pub mod waits;
 

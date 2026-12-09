@@ -6,7 +6,7 @@
 import { Clipboard, computed, type JSX, signal, Text, View } from "nsh";
 import { Button as BaseButton, TextView } from "nsh/base";
 import { isAvailable, Menu, type MenuItem } from "nsh/desktop";
-import { type ChatLine, Chats, type ExchangeItem, type MailItem, type OutcomeItem } from "else-native";
+import { type ChatLine, Chats, type ExchangeItem, Links, type MailItem, type OutcomeItem } from "else-native";
 import { AskCard } from "../cards/AskCard";
 import { focusComposer, select } from "../store";
 import { Button, IconButton } from "../ui/Button";
@@ -14,12 +14,19 @@ import { alertProblem } from "../ui/Dialog";
 import { Icon } from "../ui/Icon";
 import { Files } from "./Files";
 import { MailDialog } from "./MailDialog";
+import { flashed, revealMessage } from "./reveal";
+import { switchModel } from "./switchModel";
 
 /** A message that shows its actions while the pointer is over it (a
  * native hover style: nothing to keep per cell as cells are reused). */
 function Hoverable(props: { bot: string; line: ChatLine; children: JSX.Element }) {
+  // A message Find or a quote jumped to flashes for a moment.
+  const lit = computed(() => flashed() === props.line.id);
   return (
-    <View onContextMenu={(e) => openMessageMenu(props.bot, props.line, e.pagePosition)} class="group relative">
+    <View
+      onContextMenu={(e) => openMessageMenu(props.bot, props.line, e.pagePosition)}
+      class={`group relative rounded-(--radius-lg) ${lit() ? "bg-selected" : ""}`}
+    >
       {props.children}
       <MessageActions bot={props.bot} line={props.line} />
     </View>
@@ -80,12 +87,29 @@ export function Line(props: { bot: string; line: ChatLine }) {
             return <Mail mails={props.line.mails} />;
           case "ask":
             return <AskCard bot={props.bot} ask={props.line.ask!} />;
+          case "gap":
+            return <Gap bot={props.bot} line={props.line} />;
+          case "quiet":
+            return <QuietRuns bot={props.bot} line={props.line} />;
+          case "divider":
+            return <Divider text={props.line.text} />;
+          case "end":
+            // Where the latest reply ends; the transcript watches it.
+            return <View class="h-px" />;
           default:
             return <Typing />;
         }
       }}
     </View>
   );
+}
+
+/** Goes to the message the reply `item` quotes and flashes it, loading
+ * the messages around it first when they are not loaded. */
+function goToQuoted(bot: string, item: string) {
+  Chats.findQuoted(bot, item)
+    .then((spot) => Chats.reveal(bot, spot.item, spot.seq).then(() => revealMessage(bot, spot.item)))
+    .catch(alertProblem("Couldn't go to the original message"));
 }
 
 /** Quotes `line` in the next message, and goes to the composer. */
@@ -127,9 +151,13 @@ function OwnerMessage(props: { bot: string; line: ChatLine }) {
           {/* A reply shows the message it quotes above the owner's words. */}
           <If when={line().quoted}>
             {(quoted) => (
-              <View class="border-l-2 border-border pl-2">
+              <BaseButton
+                onPress={() => goToQuoted(props.bot, line().id)}
+                accessibilityLabel={`Go to the original message: ${quoted()}`}
+                class="cursor-pointer border-l-2 border-border pl-2 hover:opacity-80"
+              >
                 <Text class="line-clamp-3 text-[13px] leading-[18px] text-muted-foreground">{quoted()}</Text>
-              </View>
+              </BaseButton>
             )}
           </If>
           {/* Mentions of bots show in bold, the rest exactly as typed. */}
@@ -155,6 +183,9 @@ function Outcome(props: { bot: string; outcome: OutcomeItem }) {
   return (
     <View class="items-end gap-1">
       <Text class={`text-xs ${outcome().failed ? "text-destructive" : "text-muted-foreground"}`}>{outcome().label}</Text>
+      <If when={outcome().switchModel}>
+        <Button label="Switch model" size="sm" variant="ghost" onPress={() => switchModel(props.bot)} />
+      </If>
       <If when={outcome().retryTurn}>
         <Button
           label={outcome().retrying ? "Retrying…" : "Retry"}
@@ -183,6 +214,14 @@ export const replyClasses = {
   link: "text-primary",
 };
 
+/** What every reply's Markdown does: its code blocks carry Copy, and a
+ * link opens where it goes (a web page in the browser, a local file in
+ * its default app). */
+export const copyCode = [{ id: "copy", label: "Copy code" }];
+export function openLink({ url }: { url: string }) {
+  Links.open(url).catch(alertProblem("Couldn't open the link"));
+}
+
 function BotMessage(props: { bot: string; line: ChatLine }) {
   const line = () => props.line;
   return (
@@ -195,6 +234,8 @@ function BotMessage(props: { bot: string; line: ChatLine }) {
         options={{ streaming: line().streaming }}
         selectable
         classes={replyClasses}
+        codeBlockActions={copyCode}
+        onLinkPress={openLink}
         class="w-full text-sm leading-[22px] text-foreground"
       />
       <If when={line().reaction}>
@@ -204,6 +245,50 @@ function BotMessage(props: { bot: string; line: ChatLine }) {
           </Text>
         )}
       </If>
+    </View>
+  );
+}
+
+/** Messages not loaded between two loaded ones; a press loads them. */
+function Gap(props: { bot: string; line: ChatLine }) {
+  return (
+    <View class="items-center py-1">
+      <Button
+        label={props.line.text}
+        size="sm"
+        variant="ghost"
+        onPress={() => Chats.loadGap(props.bot, props.line.id).catch(alertProblem("Couldn't load earlier messages"))}
+      />
+    </View>
+  );
+}
+
+/** Routine runs with no news, folded to one line; a press shows their messages. */
+function QuietRuns(props: { bot: string; line: ChatLine }) {
+  const line = () => props.line;
+  return (
+    <BaseButton
+      onPress={() => Chats.toggleQuiet(props.bot, line().key).catch(alertProblem("Couldn't show these runs"))}
+      accessibilityLabel={`${line().text} ${line().detail}, ${line().meta}. ${line().open ? "Hide" : "Show"} the run's replies`}
+      class="cursor-pointer flex-row items-center gap-2 rounded-(--radius) px-2 py-1.5 hover:bg-hover"
+    >
+      <Icon name="hourglass" tone="muted" size="xs" />
+      <Text class="text-xs text-muted-foreground">{line().text}</Text>
+      <Text class="line-clamp-1 shrink text-xs font-medium text-foreground">{line().detail}</Text>
+      <View class="flex-1" />
+      <Text class="text-xs text-muted-foreground">{line().meta}</Text>
+      <Icon name={line().open ? "chevron-down" : "chevron-right"} tone="muted" size="xs" />
+    </BaseButton>
+  );
+}
+
+/** "New messages", above the replies unread when the chat opened. */
+function Divider(props: { text: string }) {
+  return (
+    <View class="flex-row items-center gap-3 py-2">
+      <View class="h-px flex-1 bg-primary opacity-60" />
+      <Text class="text-[11px] font-semibold text-primary">{props.text}</Text>
+      <View class="h-px flex-1 bg-primary opacity-60" />
     </View>
   );
 }
@@ -252,6 +337,8 @@ function Exchange(props: { exchange: ExchangeItem }) {
             markdown={!unfolded() && exchange().answerFolded ? exchange().answerFolded! : exchange().answer}
             selectable
             classes={replyClasses}
+            codeBlockActions={copyCode}
+        onLinkPress={openLink}
             class="text-[13px] leading-5 text-foreground"
           />
           <If when={exchange().answerFolded}>
