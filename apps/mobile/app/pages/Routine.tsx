@@ -4,32 +4,17 @@
 // the routine from the open chat, so it follows live updates.
 import { effect, Scroll, Text, View } from "nsh";
 import { AlertDialog, NavPage } from "nsh/base";
-import { BotRoutines, type RoutineState } from "else-native";
+import { BotRoutines, type RoutineState, type RoutineView } from "else-native";
 import { ActionRow, Card, Footnote, Section, separated, Separator, SwitchRow } from "../components/List";
 import { follow } from "../follow";
 import { nav } from "../nav";
 import { openDetails } from "./Details";
 
 const NONE: RoutineState = {
-  found: false,
-  gone: false,
-  missing: "",
   title: "Routine",
-  reminder: false,
-  whenTitle: "",
-  when: [],
-  last: null,
-  task: "",
-  enabled: false,
-  quiet: false,
-  note: "",
-  canRetry: false,
-  retryLabel: "",
-  retrying: false,
-  failed: false,
-  failureRevision: 0,
-  deleteLabel: "",
-  deleteNote: "",
+  presence: "missing",
+  missing: "",
+  routine: null,
   busy: false,
   problem: null,
 };
@@ -46,11 +31,11 @@ export function Routine(props: { bot: string; routine: string }) {
   // Gone from the loaded lists (deleted elsewhere, or run once): the page
   // closes.
   effect(() => {
-    if (state().gone) leave();
+    if (state().presence === "gone") leave();
   });
   const idle = () => !state().busy;
-  const remove = async () => {
-    const { title, deleteNote } = state();
+  const remove = async (deleteNote: string) => {
+    const { title } = state();
     const { action } = await AlertDialog.show({
       title: `Delete ${title}?`,
       description: deleteNote,
@@ -66,68 +51,86 @@ export function Routine(props: { bot: string; routine: string }) {
       <Scroll class="flex-1 bg-background">
         <View class="gap-4 py-6">
           <If when={state().problem}>{(problem) => <Footnote>{problem()}</Footnote>}</If>
-          <If when={state().found} else={<Footnote>{state().missing}</Footnote>}>
-            <View class="gap-6">
-              <Section title={state().whenTitle} footer={state().last}>
-                <View>
-                  {() =>
-                    separated(
-                      state().when.map((line) => <Text class="px-4 py-[11px] text-[17px] text-foreground">{line}</Text>),
-                    )
-                  }
-                </View>
-              </Section>
-              <Section title="Task">
-                <Text class="select-text px-4 py-[11px] text-[15px] leading-5 text-foreground">{state().task}</Text>
-              </Section>
-              <View>
-                <Card>
-                  <SwitchRow
-                    title="On"
-                    checked={state().enabled}
-                    enabled={idle()}
-                    onChange={(on) => BotRoutines.setRoutine(bot, routine, "enable", on)}
-                  />
-                  <If when={!state().reminder}>
-                    <Separator />
-                    <SwitchRow
-                      title="Only Post News"
-                      checked={state().quiet}
-                      enabled={idle()}
-                      onChange={(on) => BotRoutines.setRoutine(bot, routine, "quiet", on)}
-                    />
-                  </If>
-                </Card>
-                <Footnote>{state().note}</Footnote>
-              </View>
-              <If when={state().canRetry || state().failed}>
-                <Card>
-                  <If when={state().canRetry}>
-                    <ActionRow
-                      title={state().retryLabel}
-                      enabled={idle() && !state().retrying}
-                      onPress={() => BotRoutines.retryRoutine(bot, routine)}
-                    />
-                  </If>
-                  <If when={state().canRetry && state().failed}>
-                    <Separator />
-                  </If>
-                  <If when={state().failed}>
-                    <ActionRow
-                      title="Clear Failures"
-                      enabled={idle()}
-                      onPress={() => BotRoutines.clearFailures(bot, routine, state().failureRevision)}
-                    />
-                  </If>
-                </Card>
-              </If>
-              <Card>
-                <ActionRow title={state().deleteLabel} destructive enabled={idle()} onPress={remove} />
-              </Card>
-            </View>
+          <If when={state().routine} else={<Footnote>{state().missing}</Footnote>}>
+            {(shown) => <Shown bot={bot} routine={routine} view={shown()} idle={idle()} onDelete={remove} />}
           </If>
         </View>
       </Scroll>
     </NavPage>
+  );
+}
+
+/** The routine on the lists: when it runs, its task and its controls. */
+function Shown(props: {
+  bot: string;
+  routine: string;
+  view: RoutineView;
+  idle: boolean;
+  onDelete: (deleteNote: string) => void;
+}) {
+  const { bot, routine } = props;
+  const view = () => props.view;
+  return (
+    <View class="gap-6">
+      <Section title={view().whenTitle} footer={view().last}>
+        <View>
+          {() =>
+            separated(view().when.map((line) => <Text class="px-4 py-[11px] text-[17px] text-foreground">{line}</Text>))
+          }
+        </View>
+      </Section>
+      <Section title="Task">
+        <Text class="select-text px-4 py-[11px] text-[15px] leading-5 text-foreground">{view().task}</Text>
+      </Section>
+      <View>
+        <Card>
+          <SwitchRow
+            title="On"
+            checked={view().enabled}
+            enabled={props.idle}
+            onChange={(on) => BotRoutines.setRoutine(bot, routine, "enable", on)}
+          />
+          <If when={!view().reminder}>
+            <Separator />
+            <SwitchRow
+              title="Only Post News"
+              checked={view().quiet}
+              enabled={props.idle}
+              onChange={(on) => BotRoutines.setRoutine(bot, routine, "quiet", on)}
+            />
+          </If>
+        </Card>
+        <Footnote>{view().note}</Footnote>
+      </View>
+      <If when={view().canRetry || view().failed}>
+        <Card>
+          <If when={view().canRetry}>
+            <ActionRow
+              title={view().retryLabel}
+              enabled={props.idle && !view().retrying}
+              onPress={() => BotRoutines.retryRoutine(bot, routine)}
+            />
+          </If>
+          <If when={view().canRetry && view().failed}>
+            <Separator />
+          </If>
+          <If when={view().failed}>
+            <ActionRow
+              title="Clear Failures"
+              enabled={props.idle}
+              onPress={() => BotRoutines.clearFailures(bot, routine, view().failureRevision)}
+            />
+          </If>
+        </Card>
+      </If>
+      <Card>
+        <ActionRow
+          title={view().deleteLabel}
+          destructive
+          enabled={props.idle}
+          onPress={() => props.onDelete(view().deleteNote)}
+        />
+      </Card>
+    </View>
   );
 }

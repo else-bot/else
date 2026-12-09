@@ -61,23 +61,61 @@ pub fn reordered(seen: &[Uuid], id: Uuid, by: isize) -> Option<Vec<Uuid>> {
     Some(ids)
 }
 
-/// What the editor asks of the server.
+/// What the editor asks of the server. Only Create needs no category:
+/// the others name the one the editor opened on.
 #[derive(Debug, Clone, PartialEq)]
 enum Edit {
     /// Under its request ID, so a resend creates it once.
     Create(Uuid, String),
-    Rename(String),
+    Rename(Uuid, String),
     /// Under its request ID, the new order and the order it was made from.
     Reorder(Uuid, Vec<Uuid>, Vec<Uuid>),
-    Delete,
+    Delete(Uuid),
 }
 
-/// A category's editor, or New Category's (`category` none).
+impl Edit {
+    /// The server took it: the editor's page goes. A move stays.
+    fn leaves(&self) -> bool {
+        !matches!(self, Self::Reorder(..))
+    }
+}
+
+/// What an editor edits.
+#[derive(Debug, Clone, PartialEq)]
+enum Target {
+    /// New Category's.
+    New,
+    /// A category the server has, and the name it opened with.
+    Existing { id: Uuid, before: String },
+}
+
+impl Target {
+    fn existing(&self) -> Option<Uuid> {
+        match self {
+            Self::New => None,
+            Self::Existing { id, .. } => Some(*id),
+        }
+    }
+
+    /// The category a delete removes; New Category has none.
+    fn deletable(&self) -> Result<Uuid, String> {
+        self.existing()
+            .ok_or_else(|| "New Category has nothing to delete.".to_owned())
+    }
+
+    /// The name it opened with; none for New Category.
+    fn before(&self) -> &str {
+        match self {
+            Self::New => "",
+            Self::Existing { before, .. } => before,
+        }
+    }
+}
+
+/// A category's editor, or New Category's.
 #[derive(Clone)]
 struct Editor {
-    category: Option<Uuid>,
-    /// The name it opened with.
-    before: String,
+    target: Target,
     name: Signal<String>,
     request: Signal<Request<Edit>>,
     /// The server took a save or the delete: the page goes.
@@ -91,43 +129,42 @@ impl Editor {
 
     fn changed(&self) -> bool {
         let now = self.name.with(|n| n.trim().to_owned());
-        !now.is_empty() && now != self.before
+        !now.is_empty() && now != self.target.before()
     }
 
     /// Its place in the order, and how many there are.
     fn place(&self) -> (Option<usize>, usize) {
         let ids: Vec<Uuid> = session::bots().with(|b| b.categories.iter().map(|c| c.id).collect());
         let at = self
-            .category
+            .target
+            .existing()
             .and_then(|id| ids.iter().position(|c| *c == id));
         (at, ids.len())
     }
 
-    fn send(&self, edit: Edit, leave: bool) -> Result<(), String> {
+    fn send(&self, edit: Edit) -> Result<(), String> {
         let server = session::current()?;
         let client = server.client.clone();
-        let (category, request, done) = (self.category, self.request, self.done);
+        let (request, done) = (self.request, self.done);
+        let leave = edit.leaves();
         session::submit(
             request,
             edit,
             move |edit| async move {
-                match (edit, category) {
-                    (Edit::Create(request_id, name), _) => {
+                match edit {
+                    Edit::Create(request_id, name) => {
                         client.create_category(request_id, name).await.map(|_| None)
                     }
-                    (Edit::Rename(name), Some(id)) => {
-                        client.rename_category(id, name).await.map(|_| None)
-                    }
-                    (Edit::Reorder(request_id, ids, seen), _) => client
+                    Edit::Rename(id, name) => client.rename_category(id, name).await.map(|_| None),
+                    Edit::Reorder(request_id, ids, seen) => client
                         .reorder_categories(request_id, ids, seen)
                         .await
                         .map(Some),
-                    (Edit::Delete, Some(id)) => match client.delete_category(id).await {
+                    Edit::Delete(id) => match client.delete_category(id).await {
                         // Deleted by an earlier try whose answer was lost.
                         Err(err) if err.code() == Some("category_not_found") => Ok(None),
                         result => result.map(|()| None),
                     },
-                    _ => Ok(None),
                 }
             },
             move |order: Option<Vec<Category>>| {
@@ -254,15 +291,21 @@ impl Categories {
 
     /// Opens an editor on `category`, or New Category's with none; its id.
     pub fn open_editor(category: Option<String>, _cx: &mut ModuleCx) -> Result<u32, String> {
-        let category = category.map(|id| parse_id(&id, "category")).transpose()?;
-        let before = category
-            .and_then(|id| categories().into_iter().find(|c| c.id == id))
-            .map(|c| c.name)
-            .unwrap_or_default();
+        let target = match category {
+            None => Target::New,
+            Some(id) => {
+                let id = parse_id(&id, "category")?;
+                let before = categories()
+                    .into_iter()
+                    .find(|c| c.id == id)
+                    .map(|c| c.name)
+                    .unwrap_or_default();
+                Target::Existing { id, before }
+            }
+        };
         Ok(forms::open(move || Editor {
-            category,
-            name: signal(before.clone()),
-            before,
+            name: signal(target.before().to_owned()),
+            target,
             request: signal(Request::Idle),
             done: signal(false),
         }))
@@ -273,22 +316,13 @@ impl Categories {
         forms::state::<Editor, _>(form, |e| {
             let idle = e.idle();
             let (at, n) = e.place();
+            let existing = e.target.existing().is_some();
             CategoryEditor {
-                title: if e.category.is_some() {
-                    "Category"
-                } else {
-                    "New Category"
-                }
-                .to_owned(),
+                title: if existing { "Category" } else { "New Category" }.to_owned(),
                 name: e.name.get(),
-                action: if e.category.is_some() {
-                    "Save"
-                } else {
-                    "Create"
-                }
-                .to_owned(),
+                action: if existing { "Save" } else { "Create" }.to_owned(),
                 can_save: e.changed() && idle,
-                existing: e.category.is_some(),
+                existing,
                 can_move_up: idle && at.is_some_and(|at| at > 0),
                 can_move_down: idle && at.is_some_and(|at| at + 1 < n),
                 idle,
@@ -313,15 +347,15 @@ impl Categories {
             return Ok(());
         }
         let wanted = e.name.with_untracked(|n| n.trim().to_owned());
-        match e.category {
-            None => {
+        match &e.target {
+            Target::New => {
                 let request_id = e.request.with_untracked(|r| match r.unconfirmed_op() {
                     Some(Edit::Create(id, unsent)) if *unsent == wanted => *id,
                     _ => Uuid::new_v4(),
                 });
-                e.send(Edit::Create(request_id, wanted), true)
+                e.send(Edit::Create(request_id, wanted))
             }
-            Some(_) => e.send(Edit::Rename(wanted), true),
+            Target::Existing { id, .. } => e.send(Edit::Rename(*id, wanted)),
         }
     }
 
@@ -330,19 +364,19 @@ impl Categories {
     /// order shown now.
     pub fn move_category(form: u32, by: f64, _cx: &mut ModuleCx) -> Result<(), String> {
         let e = forms::get::<Editor>(form)?;
-        let Some(id) = e.category else {
-            return Ok(());
+        let Some(id) = e.target.existing() else {
+            return Err("New Category has no place to move yet.".to_owned());
         };
         let unconfirmed = e.request.with_untracked(|r| match r.unconfirmed_op() {
             Some(op @ Edit::Reorder(..)) => Some(op.clone()),
             _ => None,
         });
         if let Some(op) = unconfirmed {
-            return e.send(op, false);
+            return e.send(op);
         }
         let seen: Vec<Uuid> = untracked(categories).iter().map(|c| c.id).collect();
         match reordered(&seen, id, by as isize) {
-            Some(ids) => e.send(Edit::Reorder(Uuid::new_v4(), ids, seen), false),
+            Some(ids) => e.send(Edit::Reorder(Uuid::new_v4(), ids, seen)),
             None => Ok(()),
         }
     }
@@ -350,9 +384,7 @@ impl Categories {
     /// What Delete Category asks first.
     pub fn delete_prompt(form: u32, _cx: &mut ModuleCx) -> Result<DeletePrompt, String> {
         let e = forms::get::<Editor>(form)?;
-        let id = e
-            .category
-            .ok_or_else(|| "New Category has nothing to delete.".to_owned())?;
+        let id = e.target.deletable()?;
         let label = untracked(categories)
             .into_iter()
             .find(|c| c.id == id)
@@ -367,10 +399,8 @@ impl Categories {
     /// Deletes the category; its bots move to Unassigned. Confirm first.
     pub fn delete_category(form: u32, _cx: &mut ModuleCx) -> Result<(), String> {
         let e = forms::get::<Editor>(form)?;
-        if e.category.is_none() {
-            return Ok(());
-        }
-        e.send(Edit::Delete, true)
+        let id = e.target.deletable()?;
+        e.send(Edit::Delete(id))
     }
 
     /// Opens `bot`'s category picker; its id.
@@ -452,6 +482,29 @@ mod tests {
         assert_eq!(
             delete_description(3),
             "Only the grouping is deleted. Its 3 bots move to Unassigned."
+        );
+    }
+
+    #[test]
+    fn saving_or_deleting_leaves_the_editor_and_a_move_stays() {
+        let id = Uuid::from_u128(1);
+        assert!(Edit::Create(id, "Work".into()).leaves());
+        assert!(Edit::Rename(id, "Work".into()).leaves());
+        assert!(Edit::Delete(id).leaves());
+        assert!(!Edit::Reorder(id, vec![], vec![]).leaves());
+    }
+
+    #[test]
+    fn only_an_existing_category_can_be_deleted() {
+        let id = Uuid::from_u128(1);
+        let existing = Target::Existing {
+            id,
+            before: "Work".into(),
+        };
+        assert_eq!(existing.deletable(), Ok(id));
+        assert_eq!(
+            Target::New.deletable(),
+            Err("New Category has nothing to delete.".into())
         );
     }
 

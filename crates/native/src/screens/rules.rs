@@ -110,6 +110,21 @@ pub struct DiffItem {
     pub tone: String,
 }
 
+/// A version's Undo or Restore.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct RestoreAction {
+    /// Its button ("Undo This Change", "Restore v2", "Clear All Rules").
+    pub label: String,
+    /// It clears every rule: in red.
+    pub destructive: bool,
+    /// What `restore` takes: the version it brings back, and the rules'
+    /// version it was offered on.
+    pub target: f64,
+    pub expected: f64,
+    /// What the confirmation says.
+    pub confirm_note: String,
+}
+
 /// One version's screen.
 #[derive(Debug, Clone, Default, PartialEq, JsObject)]
 pub struct VersionState {
@@ -120,15 +135,8 @@ pub struct VersionState {
     /// What the owner said, quoted.
     pub words: Option<String>,
     pub diff: Vec<DiffItem>,
-    /// Undo or Restore's button ("Undo This Change", "Restore v2").
-    pub action: Option<String>,
-    /// It clears every rule: in red.
-    pub destructive: bool,
-    /// What `restore` takes.
-    pub target: f64,
-    pub expected: f64,
-    /// What the confirmation says.
-    pub confirm_note: String,
+    /// Undo or Restore; none when there is nothing to go back to.
+    pub restore: Option<RestoreAction>,
     /// The restore is under way.
     pub busy: bool,
     pub problem: Option<String>,
@@ -166,7 +174,6 @@ fn version_state(bot: Uuid, number: i64, file: Option<&RulesFile>) -> VersionSta
     else {
         return VersionState::default();
     };
-    let action = target(file, number);
     let words = version.owner_words.trim();
     VersionState {
         found: true,
@@ -188,11 +195,13 @@ fn version_state(bot: Uuid, number: i64, file: Option<&RulesFile>) -> VersionSta
                 }
             })
             .collect(),
-        destructive: action.as_ref().is_some_and(|(target, _)| *target == 0),
-        target: action.as_ref().map_or(0.0, |(target, _)| *target as f64),
-        action: action.map(|(_, label)| label),
-        expected: file.version as f64,
-        confirm_note: RESTORE_NOTE.to_owned(),
+        restore: target(file, number).map(|(target, label)| RestoreAction {
+            label,
+            destructive: target == 0,
+            target: target as f64,
+            expected: file.version as f64,
+            confirm_note: RESTORE_NOTE.to_owned(),
+        }),
         busy: false,
         problem: None,
     }
@@ -290,6 +299,37 @@ mod tests {
             "version": version, "markdown": "", "sections": [], "history": [],
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn a_version_offers_undo_or_restore_on_the_version_shown() {
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let history: Vec<_> = [1, 2]
+            .map(|version| {
+                json!({
+                    "version": version, "section": "Mail", "change": "added",
+                    "owner_words": "", "author": "owner", "restored_from": null,
+                    "diff": [], "created_at": "2026-12-01T09:00:00Z",
+                })
+            })
+            .into();
+        let file: RulesFile = serde_json::from_value(json!({
+            "version": 2, "markdown": "", "sections": [], "history": history,
+        }))
+        .unwrap();
+        let restore = |number| version_state(Uuid::nil(), number, Some(&file)).restore;
+        let action = |label: &str, destructive, target| RestoreAction {
+            label: label.into(),
+            destructive,
+            target,
+            expected: 2.0,
+            confirm_note: RESTORE_NOTE.into(),
+        };
+        assert_eq!(restore(2), Some(action("Undo This Change", false, 1.0)));
+        assert_eq!(restore(1), Some(action("Restore v1", false, 1.0)));
+        let gone = version_state(Uuid::nil(), 7, Some(&file));
+        assert!(!gone.found && gone.restore.is_none(), "not in the history");
     }
 
     #[test]

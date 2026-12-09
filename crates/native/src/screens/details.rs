@@ -152,15 +152,22 @@ pub struct DetailsItem {
     pub warning: Option<String>,
     /// Its task or instructions, cut to three lines.
     pub body: Option<String>,
-    /// A trigger wakes the bot now: its sheet offers Turn Off, else Turn On.
-    pub on: bool,
     /// Its action sheet's title.
     pub sheet_title: String,
-    /// Its sheet's delete action ("Delete Trigger", "Delete Webhook"); none
-    /// for a watcher, which is stopped.
-    pub delete_label: Option<String>,
+    /// A trigger's or webhook's sheet actions; none for a routine, which
+    /// opens its page, or a watcher, which is stopped.
+    pub trigger: Option<TriggerActions>,
+}
+
+/// What a trigger's or webhook's action sheet offers.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct TriggerActions {
+    /// It wakes the bot now: the sheet offers Turn Off, else Turn On.
+    pub on: bool,
+    /// The delete action ("Delete Trigger", "Delete Webhook").
+    pub delete_label: String,
     /// What the delete's confirmation says under "Delete <sheet title>?".
-    pub delete_note: Option<String>,
+    pub delete_note: String,
 }
 
 /// One list of the details: its title, then its items or what to ask the

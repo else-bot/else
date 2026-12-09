@@ -78,11 +78,7 @@ const NO_VERSION: VersionState = {
   byline: "",
   words: null,
   diff: [],
-  action: null,
-  destructive: false,
-  target: 0,
-  expected: 0,
-  confirmNote: "",
+  restore: null,
   busy: false,
   problem: null,
 };
@@ -96,14 +92,15 @@ export function RulesVersion(props: { bot: string; version: number }) {
     () => NO_VERSION,
   );
   const restore = async () => {
-    const { action, target, expected, confirmNote } = state();
-    if (!action) return;
+    const offered = state().restore;
+    if (!offered) return;
+    const { label, target, expected, confirmNote } = offered;
     const { action: chosen } = await AlertDialog.show({
-      title: `${action}?`,
+      title: `${label}?`,
       description: confirmNote,
       actions: [
         { id: "cancel", label: "Cancel", role: "cancel" },
-        { id: "restore", label: action },
+        { id: "restore", label },
       ],
     });
     if (chosen === "restore") await BotRules.restore(bot, props.version, target, expected);
@@ -145,12 +142,12 @@ export function RulesVersion(props: { bot: string; version: number }) {
                     </View>
                   </Section>
                 </If>
-                <If when={now.action}>
-                  {(action) => (
+                <If when={now.restore}>
+                  {(offered) => (
                     <Card>
                       <ActionRow
-                        title={action()}
-                        destructive={state().destructive}
+                        title={offered().label}
+                        destructive={offered().destructive}
                         enabled={!state().busy}
                         onPress={restore}
                       />

@@ -122,17 +122,36 @@ pub fn delete_note(reminder: bool) -> &'static str {
 /// What a page shows once the routine left the lists.
 pub const GONE: &str = "This routine is no longer on the list.";
 
+/// Where a routine's page stands with the loaded lists.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PropEnum)]
+pub enum Presence {
+    /// On the lists: the page shows it.
+    Shown,
+    /// Not on the lists, which are still loading.
+    #[default]
+    Missing,
+    /// It left the loaded lists: its page closes.
+    Gone,
+}
+
 /// One routine's or reminder's screen.
 #[derive(Debug, Clone, Default, PartialEq, JsObject)]
 pub struct RoutineState {
-    /// It is on the loaded lists.
-    pub found: bool,
-    /// It left the loaded lists: its page closes.
-    pub gone: bool,
-    /// What shows when it is not found.
-    pub missing: String,
     /// The page's title: its name.
     pub title: String,
+    pub presence: Presence,
+    /// What shows while it is not shown.
+    pub missing: String,
+    /// The routine, when it is shown.
+    pub routine: Option<RoutineView>,
+    /// A change is under way.
+    pub busy: bool,
+    pub problem: Option<String>,
+}
+
+/// A routine or reminder on the lists, as its page shows it.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct RoutineView {
     pub reminder: bool,
     /// "When" or "Schedule".
     pub when_title: String,
@@ -158,28 +177,25 @@ pub struct RoutineState {
     pub delete_label: String,
     /// What the delete's confirmation says.
     pub delete_note: String,
-    /// A change is under way.
-    pub busy: bool,
-    pub problem: Option<String>,
 }
 
 fn routine_state(current: Option<&Routine>, loaded: bool) -> RoutineState {
     let Some(r) = current else {
         return RoutineState {
-            gone: loaded,
-            missing: GONE.to_owned(),
             title: "Routine".to_owned(),
+            presence: if loaded {
+                Presence::Gone
+            } else {
+                Presence::Missing
+            },
+            missing: GONE.to_owned(),
             ..RoutineState::default()
         };
     };
     let reminder = r.run_at.is_some();
     let mut when = vec![r.schedule()];
     when.extend(r.next_run());
-    RoutineState {
-        found: true,
-        gone: false,
-        missing: String::new(),
-        title: r.name.clone(),
+    let view = RoutineView {
         reminder,
         when_title: if reminder { "When" } else { "Schedule" }.to_owned(),
         when,
@@ -205,6 +221,12 @@ fn routine_state(current: Option<&Routine>, loaded: bool) -> RoutineState {
         }
         .to_owned(),
         delete_note: delete_note(reminder).to_owned(),
+    };
+    RoutineState {
+        title: r.name.clone(),
+        presence: Presence::Shown,
+        missing: GONE.to_owned(),
+        routine: Some(view),
         busy: false,
         problem: None,
     }
@@ -373,6 +395,23 @@ mod tests {
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
         serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn a_routine_off_the_loaded_lists_is_gone_and_one_still_loading_missing() {
+        let shown = routine_state(Some(&routine(json!({}))), true);
+        assert_eq!(shown.presence, Presence::Shown);
+        assert_eq!(shown.title, "Digest");
+        assert_eq!(
+            shown.routine.map(|r| r.when_title).as_deref(),
+            Some("Schedule")
+        );
+        let loading = routine_state(None, false);
+        assert_eq!(
+            (loading.presence, loading.routine),
+            (Presence::Missing, None)
+        );
+        assert_eq!(routine_state(None, true).presence, Presence::Gone);
     }
 
     #[test]

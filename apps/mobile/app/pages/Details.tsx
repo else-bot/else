@@ -218,12 +218,14 @@ async function act(bot: string, item: DetailsItem) {
     if (action === "stop") await Details.stopWatcher(bot, item.id).catch(couldntSave);
     return;
   }
+  const trigger = item.trigger;
+  if (!trigger) return;
   const { action } = await AlertDialog.show({
     title: item.sheetTitle,
     presentation: "actionSheet",
     actions: [
-      item.on ? { id: "off", label: "Turn Off" } : { id: "on", label: "Turn On" },
-      { id: "delete", label: item.deleteLabel ?? "Delete", role: "destructive" },
+      trigger.on ? { id: "off", label: "Turn Off" } : { id: "on", label: "Turn On" },
+      { id: "delete", label: trigger.deleteLabel, role: "destructive" },
       { id: "cancel", label: "Cancel", role: "cancel" },
     ],
   });
@@ -233,7 +235,7 @@ async function act(bot: string, item: DetailsItem) {
   if (action === "delete") {
     const { action: confirmed } = await AlertDialog.show({
       title: `Delete ${item.sheetTitle}?`,
-      description: item.deleteNote ?? null,
+      description: trigger.deleteNote,
       actions: [
         { id: "cancel", label: "Cancel", role: "cancel" },
         { id: "delete", label: "Delete", role: "destructive" },

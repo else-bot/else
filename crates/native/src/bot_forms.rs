@@ -102,10 +102,62 @@ enum Providers {
     /// Without them, the bot is created with the defaults; the chat's Model
     /// screen changes them later.
     Failed,
-    Loaded {
-        offered: Vec<ProviderInfo>,
-        defaults: Option<ProfileChoice>,
-    },
+    Loaded(Box<Offered>),
+}
+
+/// The providers the server offers, and its defaults.
+#[derive(Debug, Clone, PartialEq)]
+struct Offered {
+    offered: Vec<ProviderInfo>,
+    /// The server's defaults, as it reports them.
+    defaults: Option<ProfileChoice>,
+    /// The defaults as the catalog applies them now: what the Model row
+    /// shows before the owner picks one.
+    shown: Option<ProfileChoice>,
+}
+
+impl Providers {
+    fn loaded(offered: Vec<ProviderInfo>, defaults: Option<ProfileChoice>) -> Self {
+        let shown = defaults.as_ref().and_then(|wanted| {
+            offered
+                .iter()
+                .find(|p| p.state.id == wanted.provider_id)
+                .and_then(|p| p.choice(Some(wanted)))
+        });
+        Self::Loaded(Box::new(Offered {
+            offered,
+            defaults,
+            shown,
+        }))
+    }
+
+    /// The profile the form shows: the owner's pick, else the defaults.
+    fn choice(&self, pick: Option<&ProfileChoice>) -> Option<ProfileChoice> {
+        match self {
+            Self::Loaded(loaded) => pick.or(loaded.shown.as_ref()).cloned(),
+            _ => pick.cloned(),
+        }
+    }
+
+    /// The owner picked a profile other than the one shown at first.
+    fn changed(&self, pick: Option<&ProfileChoice>) -> bool {
+        match self {
+            Self::Loaded(loaded) => pick.is_some_and(|p| Some(p) != loaded.shown.as_ref()),
+            _ => pick.is_some(),
+        }
+    }
+
+    /// The profile a new bot is created with: only a pick that differs from
+    /// the server's defaults, so a bot without one keeps following them,
+    /// however the catalog applies them meanwhile, and a resend of a create
+    /// whose answer was lost stays the same request.
+    fn created_with(&self, pick: Option<ProfileChoice>) -> Option<ProfileChoice> {
+        let defaults = match self {
+            Self::Loaded(loaded) => loaded.defaults.as_ref(),
+            _ => None,
+        };
+        pick.filter(|p| Some(p) != defaults)
+    }
 }
 
 /// What the form saves, and its request.
@@ -115,15 +167,9 @@ enum Kind {
         start: Avatar,
         request: Signal<Request<CreateBotRequest>>,
         providers: Signal<Providers>,
-        /// The profile picked, starting at the defaults as the catalog
-        /// applies them now.
-        model: Signal<Option<ProfileChoice>>,
-        /// The model shown before the owner picks one.
-        first_model: Signal<Option<ProfileChoice>>,
-        /// The owner picked a model. Until then the bot follows the
-        /// defaults, however the catalog applies them meanwhile, so a resend
-        /// of a create whose answer was lost stays the same request.
-        picked: Signal<bool>,
+        /// The profile the owner picked; none while the bot follows the
+        /// server's defaults.
+        pick: Signal<Option<ProfileChoice>>,
     },
     Edit {
         bot: Uuid,
@@ -180,13 +226,13 @@ impl BotForm {
         let unsaved = match self.kind {
             Kind::New {
                 start,
-                model,
-                first_model,
+                providers,
+                pick,
                 ..
             } => {
                 !self.trimmed().is_empty()
                     || self.avatar() != start
-                    || model.get() != first_model.get()
+                    || pick.with(|pick| providers.with(|p| p.changed(pick.as_ref())))
             }
             // Any change counts, an emptied name too, though it cannot be
             // saved.
@@ -282,8 +328,8 @@ fn parse<T: serde::de::DeserializeOwned>(name: &str) -> Result<T, String> {
 fn new_parts(form: u32) -> Result<(Signal<Providers>, Signal<Option<ProfileChoice>>), String> {
     match forms::get::<BotForm>(form)?.kind {
         Kind::New {
-            providers, model, ..
-        } => Ok((providers, model)),
+            providers, pick, ..
+        } => Ok((providers, pick)),
         Kind::Edit { .. } => Err("Edit Bot has no model.".to_owned()),
     }
 }
@@ -302,28 +348,11 @@ impl BotForms {
         Ok(forms::open(move || {
             let start = random_avatar();
             let providers = signal(Providers::Loading);
-            let model = signal(None::<ProfileChoice>);
-            let first_model = signal(None::<ProfileChoice>);
             spawn(async move {
                 let loaded = match client.capabilities().await {
-                    Ok(caps) => Providers::Loaded {
-                        offered: caps.offered(),
-                        defaults: caps.defaults,
-                    },
+                    Ok(caps) => Providers::loaded(caps.offered(), caps.defaults),
                     Err(_) => Providers::Failed,
                 };
-                // Shown as the catalog applies the defaults now. When that
-                // differs from the raw defaults, the shown one is sent.
-                if let Providers::Loaded { offered, defaults } = &loaded {
-                    let shown = defaults.as_ref().and_then(|wanted| {
-                        offered
-                            .iter()
-                            .find(|p| p.state.id == wanted.provider_id)
-                            .and_then(|p| p.choice(Some(wanted)))
-                    });
-                    first_model.try_set(shown.clone());
-                    model.try_set(shown);
-                }
                 providers.try_set(loaded);
             });
             BotForm {
@@ -331,9 +360,7 @@ impl BotForms {
                     start,
                     request: signal(Request::Idle),
                     providers,
-                    model,
-                    first_model,
-                    picked: signal(false),
+                    pick: signal(None),
                 },
                 name: signal(String::new()),
                 shape: signal(start.shape),
@@ -381,14 +408,14 @@ impl BotForms {
             };
             let model = match f.kind {
                 Kind::New {
-                    providers, model, ..
+                    providers, pick, ..
                 } => Some(providers.with(|providers| {
-                    let picked = model.get();
+                    let picked = pick.with(|pick| providers.choice(pick.as_ref()));
                     let (detail, opens) = match providers {
                         Providers::Loading => model_detail(None, picked.as_ref()),
                         Providers::Failed => model_detail(Some(Err(())), picked.as_ref()),
-                        Providers::Loaded { offered, .. } => {
-                            model_detail(Some(Ok(offered)), picked.as_ref())
+                        Providers::Loaded(loaded) => {
+                            model_detail(Some(Ok(&loaded.offered)), picked.as_ref())
                         }
                     };
                     ModelRow { detail, opens }
@@ -455,11 +482,13 @@ impl BotForms {
 
     /// New Bot's model picker, live.
     pub fn profile_picker(form: u32, _cx: &mut ModuleCx) -> Result<Memo<ProfileLists>, String> {
-        let (providers, model) = new_parts(form)?;
+        let (providers, pick) = new_parts(form)?;
         forms::state::<BotForm, _>(form, move |_| {
-            let picked = model.get();
             providers.with(|providers| match providers {
-                Providers::Loaded { offered, .. } => profile::lists(offered, picked.as_ref()),
+                Providers::Loaded(loaded) => {
+                    let choice = pick.with(|pick| providers.choice(pick.as_ref()));
+                    profile::lists(&loaded.offered, choice.as_ref())
+                }
                 _ => ProfileLists::default(),
             })
         })
@@ -473,17 +502,15 @@ impl BotForms {
         id: String,
         _cx: &mut ModuleCx,
     ) -> Result<(), String> {
-        let (providers, model) = new_parts(form)?;
+        let (providers, pick) = new_parts(form)?;
         let next = providers.with_untracked(|providers| match providers {
-            Providers::Loaded { offered, .. } => {
-                profile::pick(offered, model.get_untracked().as_ref(), list, &id)
+            Providers::Loaded(loaded) => {
+                let current = pick.with_untracked(|pick| providers.choice(pick.as_ref()));
+                profile::pick(&loaded.offered, current.as_ref(), list, &id)
             }
             _ => Err("The providers have not loaded.".to_owned()),
         })?;
-        model.set(Some(next));
-        if let Kind::New { picked, .. } = forms::get::<BotForm>(form)?.kind {
-            picked.set(true);
-        }
+        pick.set(Some(next));
         Ok(())
     }
 
@@ -503,19 +530,10 @@ impl BotForms {
             Kind::New {
                 request,
                 providers,
-                model,
-                picked,
+                pick,
                 ..
             } => {
-                // Only a change from the defaults is sent: a bot without its
-                // own profile keeps following the server's defaults.
-                let defaults = providers.with_untracked(|p| match p {
-                    Providers::Loaded { defaults, .. } => defaults.clone(),
-                    _ => None,
-                });
-                let profile = model
-                    .get_untracked()
-                    .filter(|m| picked.get_untracked() && Some(m) != defaults.as_ref());
+                let profile = providers.with_untracked(|p| p.created_with(pick.get_untracked()));
                 let op = request
                     .with_untracked(|r| create_request(r.unconfirmed_op(), name, avatar, profile));
                 session::submit(
@@ -632,6 +650,32 @@ mod tests {
             Some(choice("a", "m1", "high", "default")),
         );
         assert_ne!(other_model.request_id, first.request_id);
+    }
+
+    #[test]
+    fn a_new_bot_follows_the_defaults_until_the_owner_picks_another() {
+        let offered = vec![provider(
+            "a",
+            true,
+            &[("m1", &["medium", "high"], &["default", FAST_TIER])],
+        )];
+        // The catalog applies a default it does not offer as it can.
+        let defaults = choice("a", "m1", "max", "default");
+        let shown = choice("a", "m1", "medium", "default");
+        let loaded = Providers::loaded(offered, Some(defaults.clone()));
+        assert_eq!(loaded.choice(None), Some(shown.clone()));
+        assert!(!loaded.changed(None));
+        assert_eq!(loaded.created_with(None), None, "follows the defaults");
+        // Picking what shows already, or the raw defaults, changes nothing.
+        assert!(!loaded.changed(Some(&shown)));
+        assert_eq!(loaded.created_with(Some(defaults)), None);
+        let high = choice("a", "m1", "high", "default");
+        assert_eq!(loaded.choice(Some(&high)), Some(high.clone()));
+        assert!(loaded.changed(Some(&high)));
+        assert_eq!(loaded.created_with(Some(high.clone())), Some(high));
+        // Without the providers, nothing shows and nothing is picked.
+        assert_eq!(Providers::Failed.choice(None), None);
+        assert_eq!(Providers::Failed.created_with(None), None);
     }
 
     #[test]

@@ -16,7 +16,7 @@ use else_wire::schedule::{
 use else_wire::socials::Trigger;
 use uuid::Uuid;
 
-use super::details::{DetailsItem, Lines, item};
+use super::details::{DetailsItem, Lines, TriggerActions, item};
 use crate::api::ClientError;
 use crate::session;
 
@@ -165,13 +165,16 @@ pub fn watching(extras: &BotExtras, now: DateTime<Utc>, today: NaiveDate) -> Vec
 
 /// The Triggers list's items: mail, then social triggers, then webhooks.
 pub fn triggers(extras: &BotExtras) -> Vec<DetailsItem> {
-    let trigger = |mut item: DetailsItem, on: bool, sheet: String, delete: &str, note: &str| {
-        item.on = on;
-        item.sheet_title = sheet;
-        item.delete_label = Some(delete.to_owned());
-        item.delete_note = Some(note.to_owned());
-        item
-    };
+    let trigger =
+        |item: DetailsItem, on: bool, sheet: String, delete: &str, note: &str| DetailsItem {
+            sheet_title: sheet,
+            trigger: Some(TriggerActions {
+                on,
+                delete_label: delete.to_owned(),
+                delete_note: note.to_owned(),
+            }),
+            ..item
+        };
     let mail = extras.mail_triggers.iter().map(|t| {
         trigger(
             item(
@@ -256,6 +259,27 @@ pub async fn delete_trigger(bot: Uuid, kind: &str, id: Uuid) -> Result<(), Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_webhook_offers_its_sheet_actions() {
+        let extras: BotExtras = serde_json::from_value(serde_json::json!({
+            "webhooks": [{
+                "id": Uuid::nil(), "name": "Deploys", "prompt": "Check it",
+                "enabled": false, "min_interval_minutes": 0, "last_wake": null,
+            }],
+        }))
+        .unwrap();
+        let items = triggers(&extras);
+        assert_eq!(items[0].sheet_title, "Deploys");
+        assert_eq!(
+            items[0].trigger,
+            Some(TriggerActions {
+                on: false,
+                delete_label: "Delete Webhook".into(),
+                delete_note: DELETE_WEBHOOK.into(),
+            })
+        );
+    }
 
     #[test]
     fn lines_start_with_a_capital() {
