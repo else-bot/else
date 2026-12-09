@@ -436,3 +436,31 @@ fn messages_not_loaded_between_two_loaded_ones_show_as_a_gap() {
         size: GapSize::Counted(4)
     }));
 }
+
+#[test]
+fn a_bot_message_shows_its_files_apart_from_its_text() {
+    let mut conversation = conversation();
+    apply(
+        &mut conversation,
+        5,
+        json!({ "event": "item.upsert", "data": { "item": {
+            "id": "00000000-0000-0000-0000-000000000009", "seq": 2, "turn_id": TURN,
+            "request_id": REQUEST, "kind": "assistant",
+            "text": "Sales by month:\n[File: sales.html]", "provider_id": "codex",
+            "parts": [
+                { "type": "text", "text": "Sales by month:\n" },
+                { "type": "file", "file": {
+                    "id": "00000000-0000-0000-0000-00000000000f", "name": "sales.html",
+                    "media_type": "application/vnd.else.visual+html", "size": 1200,
+                }},
+            ],
+        }}}),
+    );
+    let rows = rows(&conversation);
+    let Some(Row::Bot { text, files, .. }) = rows.last() else {
+        panic!("expected the bot's message, got {rows:?}");
+    };
+    assert_eq!(text, "Sales by month:");
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].name, "sales.html");
+}
