@@ -2,7 +2,7 @@
 // category's editor and the picker that moves a bot (`Categories`). One
 // shows at a time (`dialog()` in the store); each opens its form in Rust
 // with the dialog and closes it with the dialog.
-import { type Accessor, effect, type JSX, Scroll, signal, untracked, View } from "nsh";
+import { type Accessor, effect, type JSX, Scroll, signal, Text, untracked, View } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import {
   type AvatarChoice,
@@ -18,11 +18,12 @@ import {
 } from "else-native";
 import { bots } from "else-native/session";
 import { type Form, useScope } from "else-native/scope";
-import { divided, Group, LinkRow, OptionRow } from "../panels/Rows";
+import { divided, Group, OptionRow } from "../panels/Rows";
 import { closeDialog, dialog, type DialogRoute, select } from "../store";
 import { Button } from "../ui/Button";
 import { alertProblem, confirm, Dialog } from "../ui/Dialog";
 import { Field } from "../ui/Field";
+import { Select } from "../ui/Select";
 import { Note, Problem, SectionLabel } from "../ui/Text";
 
 export function Dialogs() {
@@ -66,11 +67,14 @@ const NO_FORM: BotFormState = {
   shapes: [],
   colors: [],
   model: null,
+  categories: [],
   done: null,
 };
 
-/** New Bot, or Edit Bot (rename and avatar). Closing with unsaved changes
- * asks first; while it saves it stays, so the server's answer finds it. */
+/** Create bot, or Edit Bot (rename and avatar). Closing with unsaved
+ * changes asks first; while it saves it stays, so the server's answer
+ * finds it. Create bot is GPUI's two columns: the avatar studio, then the
+ * name, the category and the model. */
 function BotFormDialog(props: { route: Extract<DialogRoute, { kind: "new-bot" | "edit-bot" }> }) {
   const route = props.route;
   const isNew = route.kind === "new-bot";
@@ -81,7 +85,6 @@ function BotFormDialog(props: { route: Extract<DialogRoute, { kind: "new-bot" | 
     NO_FORM,
   );
   const state = form.state;
-  const picking = signal(false);
   const close = () => closeIf(route);
   // The server took the form: the dialog closes and a new bot shows.
   effect(() => {
@@ -121,12 +124,81 @@ function BotFormDialog(props: { route: Extract<DialogRoute, { kind: "new-bot" | 
       name.set(untracked(state).name);
     }
   });
+  const setName = (value: string) => {
+    name.set(value);
+    form.act((id) => BotForms.setName(id, value));
+  };
+  if (isNew) {
+    return (
+      <Dialog
+        open
+        large
+        testID="bot-form"
+        title="Create bot"
+        description="A new bot for whatever you have in mind."
+        onOpenChange={(open) => {
+          if (!open) cancel();
+        }}
+        footer={
+          <>
+            <Button label="Cancel" disabled={state().closing === "saving"} onPress={cancel} />
+            <Button
+              label={state().closing === "saving" ? "Creating…" : "Create bot"}
+              variant="primary"
+              disabled={!state().ready}
+              onPress={submit}
+            />
+          </>
+        }
+      >
+        <View class="flex-row gap-8">
+          <AvatarStudio form={form} />
+          <View class="flex-1 gap-5">
+            <Field
+              label="Bot name"
+              placeholder="e.g. Research"
+              value={name()}
+              autoFocus
+              readonly={state().locked}
+              onChange={setName}
+              onSubmit={submit}
+            />
+            <If when={state().categories.length > 0}>
+              <Select
+                label="Category"
+                value={state().categories.find((option) => option.picked)?.id ?? UNASSIGNED}
+                placeholder="Unassigned"
+                items={state().categories.map((option) => ({ value: option.id ?? UNASSIGNED, title: option.label }))}
+                disabled={state().locked}
+                onChange={(value) =>
+                  form.act((id) =>
+                    BotForms.setCategory(id, value === UNASSIGNED ? null : value).catch(alertProblem("Couldn't pick it")),
+                  )
+                }
+              />
+            </If>
+            <If when={state().model}>
+              {(row) => (
+                <View class="gap-1.5">
+                  <SectionLabel text="Model" />
+                  <If when={row().opens} else={<Note text={row().detail} />}>
+                    <ProfilePicker form={form} locked={state().locked} />
+                  </If>
+                </View>
+              )}
+            </If>
+            <If when={state().problem}>{(problem) => <Problem text={problem()} />}</If>
+          </View>
+        </View>
+      </Dialog>
+    );
+  }
   return (
     <Dialog
       open
       wide
       testID="bot-form"
-      title={isNew ? "New Bot" : "Edit Bot"}
+      title="Edit Bot"
       onOpenChange={(open) => {
         if (!open) cancel();
       }}
@@ -134,7 +206,7 @@ function BotFormDialog(props: { route: Extract<DialogRoute, { kind: "new-bot" | 
         <>
           <Button label="Cancel" disabled={state().closing === "saving"} onPress={cancel} />
           <Button
-            label={state().action || (isNew ? "Create" : "Save")}
+            label={state().action || "Save"}
             variant="primary"
             disabled={!state().ready}
             onPress={submit}
@@ -150,10 +222,7 @@ function BotFormDialog(props: { route: Extract<DialogRoute, { kind: "new-bot" | 
             value={name()}
             autoFocus
             readonly={state().locked}
-            onChange={(value) => {
-              name.set(value);
-              form.act((id) => BotForms.setName(id, value));
-            }}
+            onChange={setName}
             onSubmit={submit}
           />
           <If when={state().problem}>{(problem) => <Problem text={problem()} />}</If>
@@ -183,23 +252,66 @@ function BotFormDialog(props: { route: Extract<DialogRoute, { kind: "new-bot" | 
           )}
         />
       </View>
-      <If when={state().model}>
-        {(row) => (
-          <View class="gap-1.5">
-            <Group note="Starts at the server's default provider and model. Change it later from the bot's details.">
-              <LinkRow
-                title="Model"
-                value={row().detail}
-                onPress={row().opens && !state().locked ? () => picking.update((open) => !open) : null}
-              />
-            </Group>
-            <If when={picking() && !state().locked}>
-              <ProfilePicker form={form} />
-            </If>
-          </View>
-        )}
-      </If>
     </Dialog>
+  );
+}
+
+/** The Select's value for Unassigned, which has no id. */
+const UNASSIGNED = "unassigned";
+
+/** Create bot's avatar studio: the 120 pt preview and its "Color · Shape"
+ * caption, then the compact picker, as GPUI's `AvatarPicker::compact`. */
+function AvatarStudio(props: { form: Form<BotFormState> }) {
+  const state = props.form.state;
+  const label = (choices: AvatarChoice[]) => choices.find((choice) => choice.picked)?.label ?? "";
+  const plain = () => state().shape === "star" && state().color === "blue";
+  return (
+    <View class="w-[256px] items-center gap-5">
+      <View class="items-center gap-2">
+        <BotAvatar shape={state().shape} color={state().color} size={120} live />
+        <Text class="text-xs text-muted-foreground">{`${label(state().colors)} · ${label(state().shapes)}`}</Text>
+      </View>
+      <View class="w-[256px] gap-2">
+        <View class="h-7 flex-row items-center justify-between">
+          <SectionLabel text="Shape" />
+          <Button
+            label="Reset"
+            size="sm"
+            variant="ghost"
+            icon="undo"
+            accessibilityLabel="Reset avatar"
+            disabled={state().locked || plain()}
+            onPress={() =>
+              props.form.act(async (id) => {
+                await BotForms.setShape(id, "star");
+                await BotForms.setColor(id, "blue");
+              })
+            }
+          />
+        </View>
+        <Choices
+          choices={state().shapes}
+          locked={state().locked}
+          onPick={(id) => props.form.act((f) => BotForms.setShape(f, id))}
+          draw={(choice) => <BotAvatar shape={choice.id} color={state().color} size={28} />}
+        />
+        <View class="mt-2 h-7 flex-row items-center">
+          <SectionLabel text="Color" />
+        </View>
+        <Choices
+          choices={state().colors}
+          locked={state().locked}
+          onPick={(id) => props.form.act((f) => BotForms.setColor(f, id))}
+          draw={(choice) => (
+            <View
+              class={`size-[22px] rounded-full ${choice.edge ? "border border-border" : ""}`}
+              // A swatch is data: the color the server names.
+              style={{ backgroundColor: choice.rgb }}
+            />
+          )}
+        />
+      </View>
+    </View>
   );
 }
 
@@ -233,7 +345,7 @@ function Choices(props: {
 const NO_PICKER: ProfileLists = { providers: [], models: [], efforts: [], speeds: [] };
 
 /** The provider, model, reasoning and speed the new bot starts with. */
-function ProfilePicker(props: { form: Form<BotFormState> }) {
+function ProfilePicker(props: { form: Form<BotFormState>; locked: boolean }) {
   const reader = signal<Accessor<ProfileLists> | null>(null);
   props.form.act((id) => BotForms.profilePicker(id).then(reader.set));
   const picker = () => reader()?.() ?? NO_PICKER;
@@ -244,7 +356,7 @@ function ProfilePicker(props: { form: Form<BotFormState> }) {
           label={option.label}
           detail={option.detail}
           picked={option.picked}
-          enabled={option.enabled}
+          enabled={option.enabled && !props.locked}
           fresh={option.fresh}
           onRecheck={
             list === "provider"
