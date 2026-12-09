@@ -8,6 +8,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::UNIX_EPOCH;
 
 use else_client::api::Client;
+use else_client::origin::OwnerToken;
 use else_client::registry::Profile;
 use nsh_core::prelude::*;
 use tokio::sync::{oneshot, watch};
@@ -120,6 +121,12 @@ fn card() -> Signal<Card> {
 thread_local! {
     /// Dropping it abandons the running attempt at once.
     static ABANDON: RefCell<Option<oneshot::Sender<()>>> = const { RefCell::new(None) };
+}
+
+/// `text` without the local owner key, for an error the server, a proxy
+/// or the client may have quoted a request in, before TSX sees it.
+fn redact(text: String, token: &OwnerToken) -> String {
+    text.replace(token.expose(), "<owner key>")
 }
 
 fn key_state(local: &LocalServer) -> KeyState {
@@ -244,6 +251,7 @@ impl Local {
         let client = match Client::new(local.origin().clone(), &token, runtime::handle().clone()) {
             Ok(client) => Arc::new(client),
             Err(why) => {
+                let why = redact(why, &token);
                 card().update(|card| {
                     card.finish(revision, KeyState::Loaded, Err(why.clone()));
                 });
@@ -266,7 +274,9 @@ impl Local {
                         return Ok(None);
                     }
                 }
-                Some(Step::Done(result)) => break result.map_err(|err| err.to_string()),
+                Some(Step::Done(result)) => {
+                    break result.map_err(|err| redact(err.to_string(), &token));
+                }
                 None => break Err("The local connection was interrupted.".into()),
             }
         };
@@ -671,6 +681,24 @@ impl WindowFrame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_local_failure_reaches_tsx_without_the_owner_key() {
+        let token = OwnerToken::parse(&"t".repeat(43)).unwrap();
+        let unexpected = crate::launch::LocalError::Unexpected(format!(
+            "proxy refused Authorization: Bearer {}",
+            "t".repeat(43)
+        ));
+        assert_eq!(
+            redact(unexpected.to_string(), &token),
+            "proxy refused Authorization: Bearer <owner key>"
+        );
+        // Rejected: text without the key stays as it was.
+        assert_eq!(
+            redact("Nothing answers.".into(), &token),
+            "Nothing answers."
+        );
+    }
 
     #[test]
     fn missing_local_states_name_the_next_step() {
