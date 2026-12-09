@@ -276,6 +276,21 @@ esac
         reaper.join(timeout=5)
         self.assertIsNotNone(process.returncode)
 
+    def test_running_nsh_app_is_stopped(self):
+        for runner in ('versions/app/app/else.bot/elsebot', 'versions/app/app/else.bot.app/Contents/MacOS/elsebot'):
+            with self.subTest(runner=runner):
+                self.setUp()
+                binary = self.installation / runner
+                binary.parent.mkdir(parents=True)
+                shutil.copy('/bin/sleep', binary)
+                process = subprocess.Popen([str(binary), '60'])
+                self.addCleanup(lambda: process.poll() is None and process.kill())
+                reaper = threading.Thread(target=process.wait)
+                reaper.start()
+                self.assert_removed(self.run_cli('remove', '--yes'))
+                reaper.join(timeout=5)
+                self.assertIsNotNone(process.returncode)
+
     def test_desktop_launched_through_a_symlinked_home_is_stopped(self):
         shutil.copy('/bin/sleep', self.installation / 'versions/app/bin/else-desktop')
         alias = self.root / 'alias'
