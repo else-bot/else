@@ -11,10 +11,12 @@ import copy from "../../assets/icons/copy.svg";
 import fileText from "../../assets/icons/file-text.svg";
 import folderPlus from "../../assets/icons/folder-plus.svg";
 import hourglass from "../../assets/icons/hourglass.svg";
+import laptop from "../../assets/icons/laptop.svg";
 import mail from "../../assets/icons/mail.svg";
 import panelRight from "../../assets/icons/panel-right.svg";
 import paperclip from "../../assets/icons/paperclip.svg";
 import pencil from "../../assets/icons/pencil.svg";
+import plus from "../../assets/icons/plus.svg";
 import reply from "../../assets/icons/reply.svg";
 import search from "../../assets/icons/search.svg";
 import server from "../../assets/icons/server.svg";
@@ -36,10 +38,12 @@ const ICONS = {
   "file-text": fileText,
   "folder-plus": folderPlus,
   hourglass,
+  laptop,
   mail,
   "panel-right": panelRight,
   paperclip,
   pencil,
+  plus,
   reply,
   search,
   server,

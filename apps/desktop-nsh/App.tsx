@@ -3,7 +3,7 @@
 // conversation and the details panel. The server's state is Rust's
 // (`else-native`); the desktop keeps its servers in the desktop registry
 // the GPUI app keeps them in, so an upgrade keeps them.
-import { computed, mount, platform, signal, View } from "nsh";
+import { computed, mount, platform, signal, untracked, View } from "nsh";
 import { isAvailable, Window } from "nsh/desktop";
 import { Session } from "else-native";
 import { link, ready } from "else-native/session";
@@ -12,6 +12,7 @@ import { ApplicationMenu } from "./app/menu";
 import { Connect } from "./app/pages/Connect";
 import { Shell } from "./app/pages/Shell";
 import { TitleBar } from "./app/components/TitleBar";
+import { ServerWindow } from "./app/components/ServerWindow";
 
 /** How the start went: still going, done, or why the saved servers could
  * not be read (the connect screen says it). */
@@ -32,8 +33,10 @@ open().then(
   (error) => start.set({ kind: "failed", problem: message(error) }),
 );
 
-// A new session with a server rebuilds the screens; 0 is none.
+// A new session with a server rebuilds the screens; 0 is none. The server
+// rail around them stays.
 const session = computed(() => link().session);
+const connected = computed(() => session() !== 0);
 
 function App() {
   return (
@@ -43,7 +46,15 @@ function App() {
         {() => {
           const now = start();
           if (now.kind === "starting") return null;
-          if (session()) return <Shell />;
+          if (connected())
+            return (
+              <ServerWindow>
+                {() => {
+                  session();
+                  return untracked(() => <Shell />);
+                }}
+              </ServerWindow>
+            );
           return <Connect problem={now.kind === "failed" ? now.problem : null} />;
         }}
       </View>
