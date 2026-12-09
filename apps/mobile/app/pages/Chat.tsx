@@ -17,6 +17,7 @@ const EMPTY: ChatState = {
   problem: null,
   lines: [],
   busy: false,
+  notice: null,
   composer: {
     sending: false,
     problem: null,

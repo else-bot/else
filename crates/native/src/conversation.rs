@@ -3,7 +3,7 @@
 //! conversation itself, its pages and the live events applied on top, is
 //! the shared `else_client::model::Conversation` the desktop uses too.
 
-use else_client::model::Conversation;
+use else_client::model::{Conversation, GapSize};
 use else_wire::email::TurnMail;
 use else_wire::items::{Attachment, BotReplyStatus, Item, ItemKind, MessagePart, ReactionKind};
 use else_wire::notices::{OwnerNotice, OwnerNoticeStatus};
@@ -58,6 +58,17 @@ pub enum Row {
     Exchange(Box<Exchange>),
     /// Email that woke the bot, before what it did with it.
     Mail { turn: Uuid, mails: Vec<TurnMail> },
+    /// Messages not loaded, just below the loaded item `above`; a press
+    /// loads them.
+    Gap { above: i64, size: GapSize },
+    /// Routine runs that completed with no news, folded to one line
+    /// (`fold::quiet`): one run, or consecutive runs of one routine.
+    Quiet {
+        /// The runs' turns, oldest first.
+        runs: Vec<Uuid>,
+        /// Their messages show below it.
+        open: bool,
+    },
 }
 
 /// One side of a task between bots, as a card.
@@ -203,6 +214,11 @@ impl Row {
             Self::Owner { id, .. } | Self::Bot { id, .. } | Self::Note { id, .. } => id.to_string(),
             Self::Exchange(exchange) => exchange.id.to_string(),
             Self::Mail { turn, .. } => format!("mail-{turn}"),
+            Self::Gap { above, .. } => format!("gap-{above}"),
+            Self::Quiet { runs, .. } => match runs.as_slice() {
+                [run] => format!("quiet-{run}"),
+                runs => format!("quiet-runs-{}", runs.first().copied().unwrap_or_default()),
+            },
         }
     }
 }
@@ -231,6 +247,12 @@ pub fn rows(conversation: &Conversation) -> Vec<Row> {
         }
         let first_of_turn = previous != Some(item.turn_id);
         previous = Some(item.turn_id);
+        if let Some(size) = conversation.gap_below(item.seq) {
+            rows.push(Row::Gap {
+                above: item.seq,
+                size,
+            });
+        }
         let turn = conversation.turn(item.turn_id);
         // A turn new mail woke opens with that mail.
         if first_of_turn
@@ -537,6 +559,8 @@ fn outcome(turn: &Turn) -> Option<Outcome> {
         retry,
     })
 }
+
+pub mod fold;
 
 #[cfg(test)]
 mod tests;
