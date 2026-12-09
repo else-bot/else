@@ -26,6 +26,8 @@ export function IconEditor(props: { server: string; onClose: () => void }) {
   const start = entry()?.choice ?? { kind: "default", style: null, letters: null, hue: null, emoji: null };
   const choice = signal<IconChoice>({ ...start });
   const problem = signal<string | null>(null);
+  // A save on its way: a second press must not send another.
+  const saving = signal(false);
   const hues = Servers.hues();
   const swatches: Record<number, string> = Object.fromEntries(hues.map((hue) => [hue, Servers.swatch(hue)]));
   const emoji = Servers.emoji();
@@ -36,11 +38,15 @@ export function IconEditor(props: { server: string; onClose: () => void }) {
   };
 
   async function save() {
+    if (saving()) return;
+    saving.set(true);
     try {
       await Servers.setIcon(props.server, choice());
       props.onClose();
     } catch (error) {
       problem.set(error instanceof Error ? error.message : String(error));
+    } finally {
+      saving.set(false);
     }
   }
 
@@ -70,7 +76,7 @@ export function IconEditor(props: { server: string; onClose: () => void }) {
       footer={
         <>
           <Button label="Cancel" variant="ghost" onPress={props.onClose} />
-          <Button label="Save" variant="primary" onPress={save} testID="icon-save" />
+          <Button label="Save" variant="primary" disabled={saving()} onPress={save} testID="icon-save" />
         </>
       }
     >
