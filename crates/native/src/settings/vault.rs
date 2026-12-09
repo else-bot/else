@@ -44,7 +44,12 @@ enum Phase {
     Saving {
         original: Option<VaultEntry>,
     },
-    Revealing(String),
+    /// Reveal `attempt` of entry `name` is under way; only its own answer
+    /// lands.
+    Revealing {
+        name: String,
+        attempt: u64,
+    },
     Revealed {
         name: String,
         env: BTreeMap<String, String>,
@@ -64,7 +69,11 @@ impl std::fmt::Debug for Phase {
             Self::Browsing => f.write_str("Browsing"),
             Self::Editing { .. } => f.write_str("Editing"),
             Self::Saving { .. } => f.write_str("Saving"),
-            Self::Revealing(name) => f.debug_tuple("Revealing").field(name).finish(),
+            Self::Revealing { name, attempt } => f
+                .debug_struct("Revealing")
+                .field("name", name)
+                .field("attempt", attempt)
+                .finish(),
             Self::Deleting(name) => f.debug_tuple("Deleting").field(name).finish(),
             Self::Unconfirmed(why) => f.debug_tuple("Unconfirmed").field(why).finish(),
         }
@@ -79,6 +88,27 @@ impl Phase {
             Self::Browsing | Self::Revealed { .. } | Self::Unconfirmed(_)
         )
     }
+
+    /// The phase once the search changed. A filter can hide the revealed
+    /// row and its Hide button, so revealed values and a reveal under way
+    /// go instead of waiting for the query to clear.
+    fn searched(self) -> Self {
+        match self {
+            Self::Revealing { .. } | Self::Revealed { .. } => Self::Browsing,
+            other => other,
+        }
+    }
+
+    /// Whether the answer to reveal `attempt` of `name` may land: it is
+    /// still the one under way, not one the search or another action ended.
+    fn awaits_reveal(&self, name: &str, attempt: u64) -> bool {
+        matches!(self, Self::Revealing { name: n, attempt: a } if n == name && *a == attempt)
+    }
+}
+
+thread_local! {
+    /// Numbers each reveal, so a late answer never lands on a later one.
+    static REVEALS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// One revealed value.
@@ -326,7 +356,7 @@ fn row(entry: &VaultEntry, phase: &Phase, now: chrono::DateTime<chrono::Utc>) ->
             )
         }),
         revealed,
-        revealing: matches!(phase, Phase::Revealing(name) if *name == entry.name),
+        revealing: matches!(phase, Phase::Revealing { name, .. } if *name == entry.name),
     }
 }
 
@@ -477,9 +507,15 @@ impl SettingsVault {
     }
 
     /// Narrows the list to entries whose title, slug, website or a field
-    /// name holds `query`.
+    /// name holds `query`. Revealed values hide, and a reveal under way is
+    /// dropped.
     pub fn set_query(pane: Lease, query: String, _cx: &mut ModuleCx) -> Result<(), String> {
-        forms::get::<Pane>(pane)?.query.set(query);
+        let pane = forms::get::<Pane>(pane)?;
+        if pane.query.get_untracked() != query {
+            pane.phase
+                .update(|phase| *phase = std::mem::replace(phase, Phase::Browsing).searched());
+            pane.query.set(query);
+        }
         Ok(())
     }
 
@@ -599,14 +635,24 @@ impl SettingsVault {
     pub fn reveal(pane: Lease, name: String, _cx: &mut ModuleCx) -> Result<(), String> {
         let pane = forms::get::<Pane>(pane)?;
         let client = session::current()?.client.clone();
-        if !pane.begin(Phase::Revealing(name.clone())) {
+        let attempt = REVEALS.with(|n| {
+            n.set(n.get() + 1);
+            n.get()
+        });
+        if !pane.begin(Phase::Revealing {
+            name: name.clone(),
+            attempt,
+        }) {
             return Ok(());
         }
         let (phase, error) = (pane.phase, pane.error);
         pane.owner.run(|| {
             spawn(async move {
                 let result = client.reveal_secret(name.clone()).await;
-                if phase.try_get() != Some(Phase::Revealing(name.clone())) {
+                if !phase
+                    .try_get()
+                    .is_some_and(|now| now.awaits_reveal(&name, attempt))
+                {
                     return;
                 }
                 match result {
@@ -727,6 +773,39 @@ mod tests {
         );
         assert_eq!(shown.updated.as_deref(), Some("Updated Dec 9, 2026"));
         assert!(!format!("{revealed:?}").contains("hunter22"));
+    }
+
+    #[test]
+    fn a_search_hides_revealed_values_and_drops_a_reveal_under_way() {
+        let revealed = Phase::Revealed {
+            name: "x_login".into(),
+            env: BTreeMap::from([("PASSWORD".to_owned(), "hunter22".to_owned())]),
+        };
+        assert_eq!(revealed.searched(), Phase::Browsing);
+        let revealing = Phase::Revealing {
+            name: "x_login".into(),
+            attempt: 4,
+        };
+        assert!(revealing.awaits_reveal("x_login", 4));
+        let searched = revealing.searched();
+        assert_eq!(searched, Phase::Browsing);
+        // Its late answer lands nowhere, nor on a later reveal of the entry.
+        assert!(!searched.awaits_reveal("x_login", 4));
+        let again = Phase::Revealing {
+            name: "x_login".into(),
+            attempt: 5,
+        };
+        assert!(!again.awaits_reveal("x_login", 4));
+        assert!(!again.awaits_reveal("other", 5));
+        // Rejected: the editor and an action under way stay as they are.
+        let editing = Phase::Editing { original: None };
+        assert_eq!(editing.clone().searched(), editing);
+        let deleting = Phase::Deleting("x_login".into());
+        assert_eq!(deleting.clone().searched(), deleting);
+        assert_eq!(
+            Phase::Unconfirmed(SAVE_UNKNOWN).searched(),
+            Phase::Unconfirmed(SAVE_UNKNOWN)
+        );
     }
 
     #[test]
