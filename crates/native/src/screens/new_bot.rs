@@ -1,39 +1,8 @@
 //! New Bot's provider and model: the server's providers as the form
 //! loads them, the profile it shows and the one it creates the bot with,
-//! the Model row's wording, and the create request a resend reuses.
+//! and the Model row's wording.
 
-use else_wire::bots::Avatar;
 use else_wire::settings::{ProfileChoice, ProviderInfo};
-use uuid::Uuid;
-
-use crate::api::CreateBotRequest;
-
-/// The request that creates the bot the owner asked for: the one whose
-/// outcome is unknown when it asks for the same bot again, which the server
-/// takes once under its request ID, else a new one.
-pub fn create_request(
-    unconfirmed: Option<&CreateBotRequest>,
-    name: String,
-    avatar: Avatar,
-    profile: Option<ProfileChoice>,
-) -> CreateBotRequest {
-    match unconfirmed {
-        Some(request)
-            if request.name == name
-                && request.avatar == Some(avatar)
-                && request.profile == profile =>
-        {
-            request.clone()
-        }
-        _ => CreateBotRequest {
-            request_id: Uuid::new_v4(),
-            name,
-            profile,
-            category_id: None,
-            avatar: Some(avatar),
-        },
-    }
-}
 
 /// What the Model row says and whether it opens the picker, from the
 /// server's providers (none while they load, `Err` when they failed) and
@@ -123,31 +92,7 @@ impl Providers {
 mod tests {
     use super::*;
     use crate::screens::profile::tests::{choice, provider};
-    use else_wire::bots::{AvatarColor, AvatarShape};
     use else_wire::settings::FAST_TIER;
-
-    fn avatar() -> Avatar {
-        Avatar {
-            shape: AvatarShape::ALL[0],
-            color: AvatarColor::ALL[0],
-        }
-    }
-
-    #[test]
-    fn creating_the_same_bot_again_resends_the_unconfirmed_request() {
-        let first = create_request(None, "Ada".into(), avatar(), None);
-        let again = create_request(Some(&first), "Ada".into(), avatar(), None);
-        assert_eq!(again.request_id, first.request_id);
-        let renamed = create_request(Some(&first), "Bea".into(), avatar(), None);
-        assert_ne!(renamed.request_id, first.request_id, "another bot");
-        let other_model = create_request(
-            Some(&first),
-            "Ada".into(),
-            avatar(),
-            Some(choice("a", "m1", "high", "default")),
-        );
-        assert_ne!(other_model.request_id, first.request_id);
-    }
 
     #[test]
     fn a_new_bot_follows_the_defaults_until_the_owner_picks_another() {

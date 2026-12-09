@@ -60,6 +60,7 @@ const NO_FORM: BotFormState = {
   color: "",
   action: "",
   ready: false,
+  locked: false,
   closing: "clean",
   problem: null,
   shapes: [],
@@ -148,6 +149,7 @@ function BotFormDialog(props: { route: Extract<DialogRoute, { kind: "new-bot" | 
             label="Name"
             value={name()}
             autoFocus
+            readonly={state().locked}
             onChange={(value) => {
               name.set(value);
               form.act((id) => BotForms.setName(id, value));
@@ -161,6 +163,7 @@ function BotFormDialog(props: { route: Extract<DialogRoute, { kind: "new-bot" | 
         <SectionLabel text="Shape" />
         <Choices
           choices={state().shapes}
+          locked={state().locked}
           onPick={(id) => form.act((f) => BotForms.setShape(f, id))}
           draw={(choice) => <BotAvatar shape={choice.id} color={state().color} size={24} />}
         />
@@ -169,6 +172,7 @@ function BotFormDialog(props: { route: Extract<DialogRoute, { kind: "new-bot" | 
         <SectionLabel text="Color" />
         <Choices
           choices={state().colors}
+          locked={state().locked}
           onPick={(id) => form.act((f) => BotForms.setColor(f, id))}
           draw={(choice) => (
             <View
@@ -186,10 +190,10 @@ function BotFormDialog(props: { route: Extract<DialogRoute, { kind: "new-bot" | 
               <LinkRow
                 title="Model"
                 value={row().detail}
-                onPress={row().opens ? () => picking.update((open) => !open) : null}
+                onPress={row().opens && !state().locked ? () => picking.update((open) => !open) : null}
               />
             </Group>
-            <If when={picking()}>
+            <If when={picking() && !state().locked}>
               <ProfilePicker form={form} />
             </If>
           </View>
@@ -199,9 +203,11 @@ function BotFormDialog(props: { route: Extract<DialogRoute, { kind: "new-bot" | 
   );
 }
 
-/** A wrapping row of choices, the picked one ringed. */
+/** A wrapping row of choices, the picked one ringed; a locked row only
+ * shows the pick. */
 function Choices(props: {
   choices: AvatarChoice[];
+  locked: boolean;
   onPick: (id: string) => void;
   draw: (choice: AvatarChoice) => JSX.Element;
 }) {
@@ -210,11 +216,12 @@ function Choices(props: {
       {props.choices.map((choice) => (
         <BaseButton
           accessibilityLabel={choice.label}
-          accessibilityState={{ selected: choice.picked }}
+          accessibilityState={{ selected: choice.picked, disabled: props.locked }}
+          disabled={props.locked}
           onPress={() => props.onPick(choice.id)}
-          class={`size-8 cursor-pointer items-center justify-center rounded-full border-2 hover:bg-hover ${
-            choice.picked ? "border-primary" : "border-transparent"
-          }`}
+          class={`size-8 items-center justify-center rounded-full border-2 ${
+            props.locked ? (choice.picked ? "" : "opacity-40") : "cursor-pointer hover:bg-hover"
+          } ${choice.picked ? "border-primary" : "border-transparent"}`}
         >
           {props.draw(choice)}
         </BaseButton>

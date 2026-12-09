@@ -15,6 +15,8 @@ export function Field(props: {
   masked?: boolean;
   multiline?: boolean;
   autoFocus?: boolean;
+  /** Shows the value but takes no typing. */
+  readonly?: boolean;
   mono?: boolean;
   testID?: string;
   ref?: (input: InputRef) => void;
@@ -33,6 +35,7 @@ export function Field(props: {
         masked={props.masked}
         multiline={props.multiline}
         autoFocus={props.autoFocus}
+        readonly={props.readonly}
         autoCapitalize="none"
         autoCorrect={false}
         accessibilityLabel={props.label}
