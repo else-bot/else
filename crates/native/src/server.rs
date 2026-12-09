@@ -217,7 +217,7 @@ struct Chosen(Option<ProfileStore>);
 pub use else_client::registry::ProfileStore;
 
 /// The desktop's registry in use, if the app chose it.
-fn registry() -> Option<ProfileStore> {
+pub(crate) fn registry() -> Option<ProfileStore> {
     nsh_core::prelude::global::<Chosen>().get_untracked().0
 }
 

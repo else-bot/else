@@ -16,6 +16,7 @@ mod room;
 mod scopes;
 mod screens;
 mod server;
+mod servers;
 mod session;
 mod tsx;
 
@@ -25,6 +26,7 @@ fn native(registry: &mut nsh_core::prelude::Registry) {
     registry
         .register::<avatar::BotAvatar>()
         .module::<tsx::Session>()
+        .module::<servers::Servers>()
         .module::<room::Chats>()
         .module::<room::Cards>()
         .module::<screens::bot_forms::BotForms>()

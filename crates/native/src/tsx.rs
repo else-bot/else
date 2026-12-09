@@ -149,6 +149,11 @@ fn list_view() -> Signal<ListView> {
     global::<ListView>()
 }
 
+/// Forgets the list's search and folded sections: another server opened.
+pub(crate) fn reset_list_view() {
+    list_view().set(ListView::default());
+}
+
 /// What `toggleSection` names a section by: its category, or `""` for the
 /// bots in none.
 fn section_key(category: Option<Uuid>) -> String {
