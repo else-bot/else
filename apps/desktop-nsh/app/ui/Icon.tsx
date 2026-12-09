@@ -33,13 +33,16 @@ import terminal from "../../assets/icons/terminal.svg";
 import thumbsDown from "../../assets/icons/thumbs-down.svg";
 import thumbsUp from "../../assets/icons/thumbs-up.svg";
 import triangleAlert from "../../assets/icons/triangle-alert.svg";
+import eye from "../../assets/icons/eye.svg";
+import gauge from "../../assets/icons/gauge.svg";
+import maximize2 from "../../assets/icons/maximize-2.svg";
+import minimize2 from "../../assets/icons/minimize-2.svg";
+import cloud from "../../assets/icons/cloud.svg";
 import x from "../../assets/icons/x.svg";
 // The Settings sheet's.
 import cloudUpload from "../../assets/icons/cloud-upload.svg";
 import cpu from "../../assets/icons/cpu.svg";
 import eyeOff from "../../assets/icons/eye-off.svg";
-import eye from "../../assets/icons/eye.svg";
-import gauge from "../../assets/icons/gauge.svg";
 import lock from "../../assets/icons/lock.svg";
 import messageSquare from "../../assets/icons/message-square.svg";
 import monitor from "../../assets/icons/monitor.svg";
@@ -80,13 +83,16 @@ const ICONS = {
   "thumbs-down": thumbsDown,
   "thumbs-up": thumbsUp,
   "triangle-alert": triangleAlert,
+  eye,
+  gauge,
+  "maximize-2": maximize2,
+  "minimize-2": minimize2,
+  cloud,
   x,
   // The Settings sheet's.
   "cloud-upload": cloudUpload,
   cpu,
   "eye-off": eyeOff,
-  eye,
-  gauge,
   lock,
   "message-square": messageSquare,
   monitor,

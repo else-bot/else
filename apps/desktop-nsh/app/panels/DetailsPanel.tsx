@@ -7,12 +7,15 @@ import { type Accessor, effect, Scroll, signal, Text, untracked, View } from "ns
 import { isAvailable, Menu } from "nsh/desktop";
 import { BotAvatar, type DetailsItem, type DetailsState, Details } from "else-native";
 import { type Scope, useScope } from "else-native/scope";
+import { detailsTab, showDetailsTab } from "../computer";
 import { deleteBot, editBot, moveToCategory, setDetails } from "../store";
 import { Button, IconButton } from "../ui/Button";
 import { alertProblem, confirm } from "../ui/Dialog";
 import { Switch } from "../ui/Switch";
+import { Segments } from "../ui/Segments";
 import { Note, Problem } from "../ui/Text";
 import { modelRequest } from "../components/switchModel";
+import { ComputerPanel } from "./ComputerTab";
 import { ModelView } from "./ModelView";
 import { RoutineView } from "./RoutineView";
 import { RulesView, VersionView } from "./RulesView";
@@ -94,6 +97,20 @@ export function DetailsPanel(props: { bot: string }) {
         </Text>
         <IconButton icon="x" label="Close details" shortcut="mod+shift+b" onPress={() => setDetails(false)} />
       </View>
+      <If when={stack().length === 1}>
+        <View class="border-b border-sidebar-border px-3 py-2">
+          <Segments
+            label="Details or computer"
+            grow
+            value={detailsTab()}
+            onChange={showDetailsTab}
+            items={[
+              { value: "details", label: "Details", testID: "details-tab" },
+              { value: "computer", label: "Computer", icon: "laptop", testID: "computer-tab-button" },
+            ]}
+          />
+        </View>
+      </If>
       <View class="flex-1">
         {() => {
           const now = top();
@@ -107,7 +124,7 @@ export function DetailsPanel(props: { bot: string }) {
             case "routine":
               return <RoutineView bot={bot} routine={now.routine} onGone={back} />;
             default:
-              return <DetailsView bot={bot} onOpen={push} />;
+              return detailsTab() === "computer" ? <ComputerPanel bot={bot} /> : <DetailsView bot={bot} onOpen={push} />;
           }
         }}
       </View>
