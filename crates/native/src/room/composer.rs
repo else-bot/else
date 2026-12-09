@@ -14,22 +14,36 @@ use crate::api::{ClientError, Message};
 use crate::conversation::Row;
 use crate::session;
 
-/// The message the next one replies to: who wrote it and its text.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Quote {
-    pub owner: bool,
-    pub text: String,
+/// Who wrote a quoted message.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Author {
+    Owner,
+    Bot,
 }
 
-impl Quote {
-    /// How the reply names it, as the desktop does.
-    pub fn subject(&self) -> &'static str {
-        if self.owner {
-            "my earlier message"
-        } else {
-            "your earlier message"
+impl Author {
+    /// How a reply names the message, as the desktop does.
+    fn subject(self) -> &'static str {
+        match self {
+            Self::Owner => "my earlier message",
+            Self::Bot => "your earlier message",
         }
     }
+
+    /// What the composer says above the quote.
+    pub(super) fn replying(self) -> &'static str {
+        match self {
+            Self::Owner => "Replying to yourself",
+            Self::Bot => "Replying to the bot",
+        }
+    }
+}
+
+/// The message the next one replies to: who wrote it and its text.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Quote {
+    pub(super) author: Author,
+    pub(super) text: String,
 }
 
 /// The composer's message and the request ID it is sent under. A send
@@ -98,7 +112,7 @@ impl Room {
         let quoted = self.quote.get_untracked();
         // A reply quotes the message it answers, as the desktop writes it.
         let text = match &quoted {
-            Some(q) => else_client::reply::replying_to(q.subject(), &q.text, &typed),
+            Some(q) => else_client::reply::replying_to(q.author.subject(), &q.text, &typed),
             None => typed.clone(),
         };
         let message = Message {
@@ -169,8 +183,14 @@ impl Room {
         let quote = match item {
             None => None,
             Some(item) => self.find_row(|row| match row {
-                Row::Owner { id, text, .. } if id == item => Some(Quote { owner: true, text }),
-                Row::Bot { id, text, .. } if id == item => Some(Quote { owner: false, text }),
+                Row::Owner { id, text, .. } if id == item => Some(Quote {
+                    author: Author::Owner,
+                    text,
+                }),
+                Row::Bot { id, text, .. } if id == item => Some(Quote {
+                    author: Author::Bot,
+                    text,
+                }),
                 _ => None,
             }),
         };

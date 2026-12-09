@@ -401,13 +401,7 @@ fn composer_item(room: &Room) -> ComposerItem {
             })
             .collect(),
         uploaded: pending.iter().all(|item| item.upload == Upload::Done),
-        quote_title: quote.as_ref().map(|q| {
-            if q.owner {
-                "Replying to yourself".to_owned()
-            } else {
-                "Replying to the bot".to_owned()
-            }
-        }),
+        quote_title: quote.as_ref().map(|q| q.author.replying().to_owned()),
         quote_preview: quote.map(|q| q.text.split_whitespace().collect::<Vec<_>>().join(" ")),
     })
 }
