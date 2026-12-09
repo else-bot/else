@@ -1,0 +1,95 @@
+// The app's icons: Lucide's, the set the GPUI desktop draws, tinted with a
+// theme token so they follow the appearance.
+import { Image, token } from "nsh";
+import arrowUp from "../../assets/icons/arrow-up.svg";
+import bellOff from "../../assets/icons/bell-off.svg";
+import check from "../../assets/icons/check.svg";
+import chevronDown from "../../assets/icons/chevron-down.svg";
+import chevronLeft from "../../assets/icons/chevron-left.svg";
+import chevronRight from "../../assets/icons/chevron-right.svg";
+import copy from "../../assets/icons/copy.svg";
+import fileText from "../../assets/icons/file-text.svg";
+import folderPlus from "../../assets/icons/folder-plus.svg";
+import hourglass from "../../assets/icons/hourglass.svg";
+import mail from "../../assets/icons/mail.svg";
+import panelRight from "../../assets/icons/panel-right.svg";
+import paperclip from "../../assets/icons/paperclip.svg";
+import pencil from "../../assets/icons/pencil.svg";
+import reply from "../../assets/icons/reply.svg";
+import search from "../../assets/icons/search.svg";
+import server from "../../assets/icons/server.svg";
+import square from "../../assets/icons/square.svg";
+import squarePen from "../../assets/icons/square-pen.svg";
+import star from "../../assets/icons/star.svg";
+import thumbsDown from "../../assets/icons/thumbs-down.svg";
+import thumbsUp from "../../assets/icons/thumbs-up.svg";
+import x from "../../assets/icons/x.svg";
+
+const ICONS = {
+  "arrow-up": arrowUp,
+  "bell-off": bellOff,
+  check,
+  "chevron-down": chevronDown,
+  "chevron-left": chevronLeft,
+  "chevron-right": chevronRight,
+  copy,
+  "file-text": fileText,
+  "folder-plus": folderPlus,
+  hourglass,
+  mail,
+  "panel-right": panelRight,
+  paperclip,
+  pencil,
+  reply,
+  search,
+  server,
+  square,
+  "square-pen": squarePen,
+  star,
+  "thumbs-down": thumbsDown,
+  "thumbs-up": thumbsUp,
+  x,
+} as const;
+
+export type IconName = keyof typeof ICONS;
+
+/** What color an icon takes: a role of the theme. */
+export type IconTone =
+  | "foreground"
+  | "muted"
+  | "faint"
+  | "primary"
+  | "on-primary"
+  | "warning"
+  | "destructive"
+  | "star"
+  | "background";
+
+const TONES: Record<IconTone, () => string> = {
+  foreground: () => token("foreground"),
+  muted: () => token("muted-foreground"),
+  faint: () => token("faint-foreground"),
+  primary: () => token("primary"),
+  "on-primary": () => token("primary-foreground"),
+  warning: () => token("warning"),
+  destructive: () => token("destructive"),
+  star: () => token("star"),
+  background: () => token("background"),
+};
+
+/** Icon sizes in points: 12 (xs), 14 (sm, the default), 16 (md), 20 (lg). */
+export type IconSize = "xs" | "sm" | "md" | "lg";
+
+const SIZES: Record<IconSize, string> = { xs: "size-3", sm: "size-3.5", md: "size-4", lg: "size-5" };
+
+export function Icon(props: { name: IconName; tone?: IconTone; size?: IconSize; label?: string }) {
+  return (
+    <Image
+      src={ICONS[props.name]}
+      accessibilityLabel={props.label}
+      accessibilityElementsHidden={!props.label}
+      class={SIZES[props.size ?? "sm"]}
+      style={{ tintColor: TONES[props.tone ?? "foreground"]() }}
+    />
+  );
+}

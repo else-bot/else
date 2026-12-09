@@ -1,0 +1,14 @@
+{
+  "name": "else.bot",
+  "id": "bot.else.desktop",
+  "version": "0.0.30",
+  "build": 1,
+  "icon": "icon.png",
+  "appearance": "system",
+  "theme": "theme.json",
+  "dependencies": {
+    "else-native": {
+      "path": "../../crates/native"
+    }
+  }
+}
