@@ -89,6 +89,13 @@ pub(crate) fn leased(lease: Lease) -> Result<(Rc<Room>, Owner), String> {
     Ok((Rc::clone(&**lent), lent.page()))
 }
 
+/// The chat `lease` holds and the page's owner, for a screen that reads
+/// the chat itself (a computer's take-over request).
+pub(crate) fn leased_chat(lease: Lease) -> Result<(Signal<Chat>, Owner), String> {
+    let (room, page) = leased(lease)?;
+    Ok((room.chat, page))
+}
+
 /// Whether `room` is still `bot`'s open chat, not closed or replaced.
 fn is_open(bot: Uuid, room: &Room) -> bool {
     ROOMS

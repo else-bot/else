@@ -7,6 +7,7 @@ mod api;
 mod asks;
 mod avatar;
 mod bots;
+mod computer;
 mod conversation;
 mod files;
 mod forms;
@@ -39,5 +40,7 @@ fn native(registry: &mut nsh_core::prelude::Registry) {
         .module::<screens::rules::BotRules>()
         .module::<screens::routine::BotRoutines>()
         .module::<screens::bot_model::BotModel>()
-        .module::<screens::welcome::WelcomeStep>();
+        .module::<screens::welcome::WelcomeStep>()
+        .module::<computer::Computer>()
+        .register::<computer::ComputerScreen>();
 }
