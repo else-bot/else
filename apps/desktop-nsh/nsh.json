@@ -9,6 +9,9 @@
   "dependencies": {
     "else-native": {
       "path": "../../crates/native"
+    },
+    "else-native-desktop": {
+      "path": "../../crates/native-desktop"
     }
   }
 }
