@@ -230,29 +230,49 @@ impl Room {
         }
         for picked in picked {
             if picked.status == PickedStatus::TooLarge || picked.len > MAX_FILE_BYTES as u64 {
-                self.attach_notice.try_set(Some(format!(
-                    "{} is larger than {} MB.",
-                    picked.name,
-                    MAX_FILE_BYTES / (1024 * 1024)
-                )));
+                self.too_large(&picked.name);
                 continue;
             }
-            let data = Arc::new(picked.data.bytes().to_vec());
-            let file = Attachment {
-                id: Uuid::new_v4(),
-                name: picked.name,
-                media_type: picked.mime,
-                size: data.len() as u64,
-            };
-            session::try_update(self.pending, |p| {
-                p.push(Pending {
-                    file: file.clone(),
-                    upload: Upload::Uploading,
-                })
-            });
-            self.upload(file, data);
+            self.add_file(picked.name, picked.mime, picked.data.bytes().to_vec());
         }
         Ok(())
+    }
+
+    /// Says `name` is too large to send.
+    pub(super) fn too_large(&self, name: &str) {
+        self.attach_notice.try_set(Some(format!(
+            "{name} is larger than {} MB.",
+            MAX_FILE_BYTES / (1024 * 1024)
+        )));
+    }
+
+    /// Adds a file to the next message and starts its upload; refused with
+    /// a notice past the most files a message carries or the largest file.
+    pub(super) fn add_file(&self, name: String, media_type: String, data: Vec<u8>) {
+        if self.pending.with_untracked(Vec::len) >= MAX_FILES {
+            self.attach_notice.try_set(Some(format!(
+                "A message carries at most {MAX_FILES} files."
+            )));
+            return;
+        }
+        if data.len() > MAX_FILE_BYTES {
+            self.too_large(&name);
+            return;
+        }
+        let data = Arc::new(data);
+        let file = Attachment {
+            id: Uuid::new_v4(),
+            name,
+            media_type,
+            size: data.len() as u64,
+        };
+        session::try_update(self.pending, |p| {
+            p.push(Pending {
+                file: file.clone(),
+                upload: Upload::Uploading,
+            })
+        });
+        self.upload(file, data);
     }
 
     /// Uploads one picked file and records how it went.
