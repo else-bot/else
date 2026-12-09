@@ -178,17 +178,25 @@ pub(crate) fn end_server() {
 /// the removed server's origin.
 pub fn disconnect() -> String {
     let origin = server().profile.origin.as_str().to_owned();
-    // The files first: once the server is forgotten nothing would find them.
-    let _ = std::fs::remove_dir_all(files_dir(&origin));
-    match Profile::forget(&origin).map(resume) {
-        Some(Ok(())) => {}
-        Some(Err(err)) => {
+    match forget_server(&origin).and_then(|next| next.map(resume).transpose()) {
+        Ok(Some(())) => {}
+        Ok(None) => clear(),
+        Err(err) => {
             log::warn!("{err}");
             clear();
         }
-        None => clear(),
     }
     origin
+}
+
+/// Removes the saved server at `origin` from this device: its downloaded
+/// files, its saved pages, its entry and its key. Returns the server in
+/// use afterwards, as saved. Removing the server in use and removing
+/// another one both go through here.
+pub(crate) fn forget_server(origin: &str) -> Result<Option<Profile>, String> {
+    // The files first: once the server is forgotten nothing would find them.
+    let _ = std::fs::remove_dir_all(files_dir(origin));
+    Profile::forget(origin)
 }
 
 fn clear() {
@@ -242,6 +250,26 @@ pub fn submit<Op, T, F>(
     T: 'static,
     F: std::future::Future<Output = Result<T, ClientError>> + 'static,
 {
+    submit_settled(request, op, send, move |settle, _, result| {
+        if let (Settle::Settled, Ok(value)) = (settle, result) {
+            done(value);
+        }
+    });
+}
+
+/// [`submit`], with `settled` getting every answer: how it settled
+/// `request`, the request as it settled (as it was, for a stale answer),
+/// and the server's answer.
+pub(crate) fn submit_settled<Op, T, F>(
+    request: Signal<Request<Op>>,
+    op: Op,
+    send: impl FnOnce(Op) -> F + 'static,
+    settled: impl FnOnce(Settle, &Request<Op>, Result<T, ClientError>) + 'static,
+) where
+    Op: Clone + PartialEq + 'static,
+    T: 'static,
+    F: std::future::Future<Output = Result<T, ClientError>> + 'static,
+{
     // The view that holds `request` may be gone, such as a card a live
     // update replaced while its confirmation was open: then nothing is sent.
     let mut started = None;
@@ -258,6 +286,7 @@ pub fn submit<Op, T, F>(
     spawn_held(async move {
         let result = send(op).await;
         let mut settle = Settle::Stale;
+        let mut now = None;
         try_update(request, |r| {
             settle = r.settle(attempt, &result);
             // A rejected key leaves the request idle; say why, unless an
@@ -267,10 +296,9 @@ pub fn submit<Op, T, F>(
                     "The server rejected the owner key. Add the server again with its current key.",
                 );
             }
+            now = Some(r.clone());
         });
-        if let (Settle::Settled, Ok(value)) = (settle, result) {
-            done(value);
-        }
+        settled(settle, &now.unwrap_or_default(), result);
     });
 }
 
@@ -852,6 +880,63 @@ mod tests {
             problem(&failed, RETRY_SAFE).as_deref(),
             Some("400: bad token <owner key>")
         );
+    }
+
+    /// `Servers.remove` forgets the server in use (through `disconnect`)
+    /// and any other one through `forget_server`.
+    #[test]
+    fn removing_a_saved_server_takes_its_files_and_pages_whether_in_use_or_not() {
+        use std::os::unix::fs::PermissionsExt;
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = dir.path().join("desktop.json");
+        crate::server::use_registry(&path).unwrap();
+        let store = crate::server::registry().unwrap();
+        let run = Uuid::new_v4().simple().to_string();
+        let origins = ["home", "vps", "lab"].map(|name| format!("https://{name}-{run}.example"));
+        let page = r#"{"event_cursor":"srv:bot:1","items":[],"turns":[],
+            "activity":{"phase":"idle","active_turn_id":null,"queued_count":0}}"#;
+        let mut leftovers = Vec::new();
+        for (key, origin) in ['A', 'B', 'C'].into_iter().zip(&origins) {
+            let profile = Profile::parse(origin, &key.to_string().repeat(43)).unwrap();
+            crate::server::desktop::save(&store, &profile).unwrap();
+            let pages = crate::server::saved_pages(&profile.origin).unwrap();
+            pages
+                .save(Uuid::from_u128(7), page, pages.ticket())
+                .unwrap();
+            let files = files_dir(origin);
+            std::fs::create_dir_all(&files).unwrap();
+            std::fs::write(files.join("a.png"), b"png").unwrap();
+            let id = store.load().unwrap().servers.last().unwrap().id;
+            leftovers.push((store.saved_conversations_dir(id), files));
+        }
+        let saved = || -> Vec<String> {
+            store
+                .load()
+                .unwrap()
+                .servers
+                .iter()
+                .map(|s| s.profile.origin.as_str().to_owned())
+                .collect()
+        };
+        let gone = |at: usize| !leftovers[at].0.exists() && !leftovers[at].1.exists();
+        let lab = Profile::parse(&origins[2], &"C".repeat(43)).unwrap();
+        // Another server than the one in use (lab, added last).
+        assert_eq!(forget_server(&origins[0]), Ok(Some(lab)));
+        assert!(gone(0));
+        assert_eq!(saved(), [origins[1].clone(), origins[2].clone()]);
+        // The server in use: the first one left is in use next.
+        let vps = Profile::parse(&origins[1], &"B".repeat(43)).unwrap();
+        assert_eq!(forget_server(&origins[2]), Ok(Some(vps.clone())));
+        assert!(gone(2));
+        assert!(leftovers[1].0.exists() && leftovers[1].1.exists());
+        // Rejected: nothing is saved there; nothing else changes.
+        assert_eq!(forget_server(&origins[0]), Ok(Some(vps)));
+        assert_eq!(saved(), [origins[1].clone()]);
+        assert_eq!(forget_server(&origins[1]), Ok(None));
+        assert!(gone(1));
     }
 
     #[test]

@@ -145,6 +145,19 @@ impl Announcer {
         changes
     }
 
+    /// The bots whose notification shows, to take down when the server is
+    /// removed: pressing one would name a server no longer saved.
+    pub fn dismiss(self) -> Vec<Uuid> {
+        let mut shown: Vec<Uuid> = self
+            .bots
+            .into_iter()
+            .filter(|(_, seen)| seen.shown != Shown::Nothing)
+            .map(|(id, _)| id)
+            .collect();
+        shown.sort();
+        shown
+    }
+
     /// Notifications to take down: their reply was read, their ask settled,
     /// or their bot is gone.
     fn settle(&mut self, bots: &[Bot]) -> Vec<Uuid> {
@@ -278,6 +291,23 @@ mod tests {
         announcer.observe(&[bot(1, false, "idle", json!(null))], nobody);
         announcer.observe(&[bot(2, true, "idle", json!(null))], nobody);
         assert_eq!(announcer.observe(&[], nobody).close, [WRITER]);
+    }
+
+    #[test]
+    fn dismissing_a_removed_servers_announcer_takes_down_what_shows() {
+        let reader = Uuid::from_u128(3);
+        let mut quiet = bot(1, false, "idle", json!(null));
+        quiet.id = reader;
+        let mut announcer = Announcer::default();
+        announcer.observe(&[bot(1, false, "idle", json!(null)), quiet.clone()], nobody);
+        let mut again = quiet.clone();
+        again.read_state = bot(2, false, "idle", json!(null)).read_state;
+        announcer.observe(&[bot(2, true, "idle", json!(null)), again], nobody);
+        assert_eq!(announcer.dismiss(), [WRITER]);
+        // Rejected: nothing shows, nothing to take down.
+        let mut settled = Announcer::default();
+        settled.observe(&[bot(1, true, "idle", json!(null))], nobody);
+        assert_eq!(settled.dismiss(), Vec::<Uuid>::new());
     }
 
     #[test]
