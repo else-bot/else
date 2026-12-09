@@ -38,21 +38,25 @@ export function Files(props: { bot: string; files: FileItem[]; trailing?: boolea
   const viewing = signal<number | null>(null);
   return (
     <View class={`flex-row flex-wrap gap-2 ${props.trailing ? "justify-end" : "justify-start"}`}>
-      {props.files.map((file) =>
-        file.mediaType === VISUAL ? (
-          <Visual bot={props.bot} file={file} />
-        ) : file.image ? (
-          <Thumbnail
-            bot={props.bot}
-            file={file}
-            onPress={() => viewing.set(images().findIndex((image) => image.id === file.id))}
-          />
-        ) : (
-          <View onContextMenu={(e) => fileMenu(props.bot, file, e.pagePosition)}>
-            <Chip name={file.name} detail={file.detail} onPress={() => open(props.bot, file)} />
-          </View>
-        ),
-      )}
+      {/* Rows kept by file: a streamed reply delivers new objects for the
+          same files, which must not fetch a thumbnail or draw a visual again. */}
+      <Each of={props.files} key={(file) => `${file.id}:${file.mediaType}:${file.image}`}>
+        {(file) =>
+          file().mediaType === VISUAL ? (
+            <Visual bot={props.bot} file={file()} />
+          ) : file().image ? (
+            <Thumbnail
+              bot={props.bot}
+              file={file()}
+              onPress={() => viewing.set(images().findIndex((image) => image.id === file().id))}
+            />
+          ) : (
+            <View onContextMenu={(e) => fileMenu(props.bot, file(), e.pagePosition)}>
+              <Chip name={file().name} detail={file().detail} onPress={() => open(props.bot, file())} />
+            </View>
+          )
+        }
+      </Each>
       <If when={viewing() !== null}>
         <ImageViewer bot={props.bot} images={images()} start={viewing() ?? 0} onClose={() => viewing.set(null)} />
       </If>
@@ -103,9 +107,11 @@ type Shown = { kind: "loading" } | { kind: "failed"; problem: string } | { kind:
 function Visual(props: { bot: string; file: FileItem }) {
   const shown = signal<Shown>({ kind: "loading" });
   const theme = computed(() => pageTheme());
+  // The file's id, not the file: each streamed update is a new object.
+  const id = computed(() => props.file.id);
   effect(() => {
     const now = theme();
-    Pages.visual(props.bot, props.file.id, now).then(
+    Pages.visual(props.bot, id(), now).then(
       (page) => shown.set({ kind: "shown", page }),
       (error) => shown.set({ kind: "failed", problem: message(error) }),
     );

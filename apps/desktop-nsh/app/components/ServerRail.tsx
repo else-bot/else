@@ -47,11 +47,11 @@ export function ServerRail() {
   return (
     <View role="list" accessibilityLabel="Servers" class="w-[76px] border-r border-sidebar-border bg-rail">
       <View class="flex-1 gap-1 px-1.5 pt-2">
-        {() =>
-          servers().map((entry, at) => (
-            <RailItem entry={entry} at={at} dragged={dragged()} onDrag={(on) => dragged.set(on ? entry.id : null)} />
-          ))
-        }
+        <Each of={servers()} key={(entry) => entry.id}>
+          {(entry, at) => (
+            <RailItem entry={entry()} at={at()} dragged={dragged()} onDrag={(on) => dragged.set(on ? entry().id : null)} />
+          )}
+        </Each>
       </View>
       <BaseButton
         onPress={() => openServerDialog({ kind: "add" })}

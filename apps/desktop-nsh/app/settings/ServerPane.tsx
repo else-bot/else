@@ -35,21 +35,21 @@ export function ServerPane(props: { onClose?: () => void }) {
       <View class="gap-1">
         <SectionLabel text="Saved servers" />
         <View class="overflow-hidden rounded-(--radius-lg) border border-border">
-          {() =>
-            servers().map((entry, at) => (
+          <Each of={servers()} key={(entry) => entry.id}>
+            {(entry, at) => (
               <ServerRow
-                entry={entry}
-                at={at}
+                entry={entry()}
+                at={at()}
                 count={servers().length}
-                editing={editing() === entry.id}
-                onEdit={(open) => editing.set(open ? entry.id : null)}
+                editing={editing() === entry().id}
+                onEdit={(open) => editing.set(open ? entry().id : null)}
                 onOpen={() => {
-                  openServer(entry.id);
+                  openServer(entry().id);
                   props.onClose?.();
                 }}
               />
-            ))
-          }
+            )}
+          </Each>
         </View>
       </View>
       <If
