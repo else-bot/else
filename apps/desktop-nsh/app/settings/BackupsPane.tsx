@@ -4,7 +4,7 @@
 // Settings sheet (another component) lays the pane out; this is the pane
 // alone. The drafts, their saves and the wording are Rust's
 // (`BackupsPane`); the secret never comes back to TSX.
-import { signal, Text, View } from "nsh";
+import { computed, signal, Text, View } from "nsh";
 import { BackupsPane as Pane, type BackupsState, type DestinationForm, type LocalPane, type Run } from "else-native";
 import { useScope } from "else-native/scope";
 import { Button } from "../ui/Button";
@@ -53,6 +53,8 @@ const edit = (field: string, value: string) => call(Pane.edit(field, value));
 export function BackupsPane() {
   const scope = useScope(() => Pane.open(), (lease) => Pane.state(lease), (lease) => Pane.close(lease), EMPTY);
   const state = (): BackupsState => scope.state();
+  const failed = computed(() => scope.failed() ?? (state().view === "failed" ? state().error : null));
+  const view = computed(() => (failed() !== null ? "failed" : state().view === "loading" ? "loading" : "ready"));
   return (
     <View class="gap-5" testID="backups-pane">
       <PaneHeading
@@ -72,18 +74,22 @@ export function BackupsPane() {
         }
       />
       {() => {
-        const now = state();
-        const failed = scope.failed() ?? (now.view === "failed" ? now.error : null);
-        if (failed !== null) {
-          return (
-            <View class="items-start gap-2">
-              <Text class="text-sm text-warning">{failed}</Text>
-              <Button label="Try again" onPress={() => call(Pane.retry())} />
-            </View>
-          );
+        // Only the switch between loading, failed and ready rebuilds: the
+        // ready pane follows `state()` through its prop, so a keystroke's
+        // new state keeps its fields (and their focus).
+        switch (view()) {
+          case "failed":
+            return (
+              <View class="items-start gap-2">
+                <Text class="text-sm text-warning">{failed() ?? ""}</Text>
+                <Button label="Try again" onPress={() => call(Pane.retry())} />
+              </View>
+            );
+          case "loading":
+            return <Text class="text-sm text-muted-foreground">Loading backup settings…</Text>;
+          default:
+            return <Ready state={state()} />;
         }
-        if (now.view === "loading") return <Text class="text-sm text-muted-foreground">Loading backup settings…</Text>;
-        return <Ready state={now} />;
       }}
     </View>
   );
@@ -91,6 +97,12 @@ export function BackupsPane() {
 
 function Ready(props: { state: BackupsState }) {
   const s = () => props.state;
+  // What each section shows, so a new state rebuilds a section only when
+  // that changes, not on every keystroke in its editor.
+  const destination = computed(() =>
+    s().destinationForm ? "editor" : s().hasDestination ? "saved" : "none",
+  );
+  const policyOpen = computed(() => Boolean(s().policyForm));
   return (
     <View class="gap-6">
       <View class="flex-row items-center gap-2">
@@ -134,9 +146,12 @@ function Ready(props: { state: BackupsState }) {
           </View>
         </If>
         {() => {
-          const form = s().destinationForm;
-          if (form) return <DestinationEditor form={form} busy={s().busy} testing={s().testing} saving={s().saving} />;
-          if (s().hasDestination) {
+          if (destination() === "editor") {
+            return (
+              <DestinationEditor form={s().destinationForm!} busy={s().busy} testing={s().testing} saving={s().saving} />
+            );
+          }
+          if (destination() === "saved") {
             return (
               <View class="flex-row items-center gap-3 rounded-(--radius-lg) border border-border p-3">
                 <Icon name="cloud" tone="muted" />
@@ -164,8 +179,8 @@ function Ready(props: { state: BackupsState }) {
           );
         }}
         {() => {
-          const form = s().policyForm;
-          if (form) {
+          if (policyOpen()) {
+            const form = () => s().policyForm!;
             return (
               <View class="gap-3 rounded-(--radius-lg) border border-border p-4">
                 <Text class="text-sm font-medium text-foreground">Schedule & retention</Text>
@@ -173,7 +188,7 @@ function Ready(props: { state: BackupsState }) {
                   <View class="flex-1">
                     <DraftField
                       label="Remote interval (hours)"
-                      value={form.hours}
+                      value={form().hours}
                       onChange={(value) => edit("hours", value)}
                       help="Use 0 hours for manual backups. Local backups keep their existing schedule."
                     />
@@ -181,13 +196,13 @@ function Ready(props: { state: BackupsState }) {
                   <View class="flex-1">
                     <DraftField
                       label="Backups to keep"
-                      value={form.keep}
+                      value={form().keep}
                       onChange={(value) => edit("keep", value)}
                       help="Only complete remote backups count. Older copies are removed after a new backup is verified. The last full workspace backup may be kept in addition to this count."
                     />
                   </View>
                 </View>
-                <If when={form.estimate}>{(text) => <Note text={text()} />}</If>
+                <If when={form().estimate}>{(text) => <Note text={text()} />}</If>
                 <EditorActions saving={s().saving} busy={s().busy} />
               </View>
             );
