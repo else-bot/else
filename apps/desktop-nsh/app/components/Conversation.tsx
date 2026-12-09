@@ -1,0 +1,130 @@
+// The selected bot's conversation: its header (Find, the details toggle),
+// the transcript at reading width, streaming in, the waits tray and the
+// composer. The chat's state is Rust's (`Chats`); this pane shows it.
+import { type Accessor, computed, List, Text, View } from "nsh";
+import { BotAvatar, type ChatLine, type ChatState, Chats } from "else-native";
+import { bots } from "else-native/session";
+import { useScope } from "else-native/scope";
+import { details, finding, loadOlder, toggleDetails, toggleFind } from "../store";
+import { IconButton } from "../ui/Button";
+import { Composer } from "./Composer";
+import { FindBar } from "./FindBar";
+import { Line } from "./Lines";
+import { WaitsTray } from "./Waits";
+
+const EMPTY: ChatState = {
+  status: "loading",
+  problem: null,
+  lines: [],
+  busy: false,
+  composer: {
+    sending: false,
+    problem: null,
+    attachNotice: null,
+    files: [],
+    uploaded: true,
+    quoteTitle: null,
+    quotePreview: null,
+  },
+};
+
+/** Opens `bot`'s chat while the calling component lives; its state, live. */
+export function useChat(bot: string): Accessor<ChatState> {
+  const chat = useScope(
+    () => Chats.open(bot),
+    (lease) => Chats.state(lease),
+    (lease) => Chats.close(lease),
+    EMPTY,
+  );
+  return computed(() => {
+    const problem = chat.failed();
+    return problem ? { ...EMPTY, status: "failed", problem } : chat.state();
+  });
+}
+
+export function Conversation(props: { bot: string }) {
+  const chat = useChat(props.bot);
+  const record = computed(() => bots().find((b) => b.id === props.bot));
+  const name = () => record()?.name ?? "";
+  return (
+    <View class="flex-1 bg-background">
+      <View class="h-14 flex-row items-center gap-2.5 border-b border-border pr-3 pl-5">
+        <If when={record()}>
+          {(bot) => <BotAvatar shape={bot().avatarShape} color={bot().avatarColor} size={28} />}
+        </If>
+        <View class="flex-1">
+          <Text role="header" class="line-clamp-1 text-[15px] font-semibold text-foreground">
+            {name()}
+          </Text>
+          <Text class="line-clamp-1 text-xs text-muted-foreground">{record()?.subtitle ?? ""}</Text>
+        </View>
+        <IconButton icon="search" label="Find in conversation" shortcut="mod+f" selected={finding()} onPress={toggleFind} />
+        <IconButton
+          icon="panel-right"
+          label="Bot details"
+          shortcut="mod+shift+b"
+          selected={details()}
+          onPress={toggleDetails}
+          testID="toggle-details"
+        />
+      </View>
+      <If when={finding()}>
+        <FindBar bot={props.bot} />
+      </If>
+      <View class="flex-1">
+        <If
+          when={chat().status === "ready"}
+          else={
+            <View class="flex-1 items-center justify-center px-6">
+              <Text class="text-center text-[13px] text-muted-foreground">
+                {chat().status === "failed" ? (chat().problem ?? "") : "Loading…"}
+              </Text>
+            </View>
+          }
+        >
+          <Transcript bot={props.bot} lines={chat().lines} />
+        </If>
+      </View>
+      <WaitsTray bot={props.bot} name={name()} />
+      <Composer bot={props.bot} state={chat()} />
+    </View>
+  );
+}
+
+function Transcript(props: { bot: string; lines: ChatLine[] }) {
+  return (
+    <List
+      each={props.lines}
+      keyExtractor={(line) => line.key}
+      estimatedItemSize={80}
+      initialScrollAtEnd
+      alignment="bottom"
+      maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 80 }}
+      onLoadMoreAtStart={() => loadOlder(props.bot)}
+      class="flex-1"
+      contentClass="py-4"
+      empty={
+        <View class="items-center py-16">
+          <Text class="text-[13px] text-muted-foreground">No messages yet. Say hello.</Text>
+        </View>
+      }
+    >
+      {(line) => (
+        <View class="w-full items-center px-6">
+          <View class="w-full max-w-[760px]">
+            <Line bot={props.bot} line={line()} />
+          </View>
+        </View>
+      )}
+    </List>
+  );
+}
+
+/** The pane while no bot is selected. */
+export function NoConversation() {
+  return (
+    <View class="flex-1 items-center justify-center bg-background">
+      <Text class="text-[13px] text-muted-foreground">Select a bot to start a conversation.</Text>
+    </View>
+  );
+}

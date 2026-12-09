@@ -1,0 +1,295 @@
+// The lines of the transcript: the owner's messages on a raised card at the
+// right, the bot's replies as Markdown across the reading width (streaming
+// in), notes, the typing line, work between bots, email and the cards the
+// bot waits on. Hovering a message shows its actions (react, reply, copy);
+// the secondary button outside its text opens the same as a menu.
+import { Clipboard, computed, type JSX, signal, Text, View } from "nsh";
+import { Button as BaseButton, TextView } from "nsh/base";
+import { isAvailable, Menu, type MenuItem } from "nsh/desktop";
+import { type ChatLine, Chats, type ExchangeItem, type MailItem, type OutcomeItem } from "else-native";
+import { AskCard } from "../cards/AskCard";
+import { focusComposer, select } from "../store";
+import { Button, IconButton } from "../ui/Button";
+import { alertProblem } from "../ui/Dialog";
+import { Icon } from "../ui/Icon";
+import { Files } from "./Files";
+import { MailDialog } from "./MailDialog";
+
+/** A message that shows its actions while the pointer is over it (a
+ * native hover style: nothing to keep per cell as cells are reused). */
+function Hoverable(props: { bot: string; line: ChatLine; children: JSX.Element }) {
+  return (
+    <View onContextMenu={(e) => openMessageMenu(props.bot, props.line, e.pagePosition)} class="group relative">
+      {props.children}
+      <MessageActions bot={props.bot} line={props.line} />
+    </View>
+  );
+}
+
+/** A message's actions: Good and Bad Response on the bot's, Reply, Copy. */
+function MessageActions(props: { bot: string; line: ChatLine }) {
+  const line = () => props.line;
+  const react = (up: boolean) =>
+    Chats.react(props.bot, line().id, up).catch(alertProblem("Couldn't confirm the reaction"));
+  return (
+    <View
+      class="absolute -top-2 right-0 hidden flex-row gap-0.5 rounded-(--radius) border border-border bg-popover p-0.5 shadow-sm group-hover:flex"
+    >
+      <If when={line().kind === "bot"}>
+        <IconButton icon="thumbs-up" size="sm" label="Good response" onPress={() => react(true)} />
+        <IconButton icon="thumbs-down" size="sm" label="Bad response" onPress={() => react(false)} />
+      </If>
+      <IconButton icon="reply" size="sm" label="Reply" onPress={() => reply(props.bot, line())} />
+      <IconButton icon="copy" size="sm" label="Copy" onPress={() => Clipboard.writeText(line().text)} />
+    </View>
+  );
+}
+
+export function Line(props: { bot: string; line: ChatLine }) {
+  // A list cell shows other lines as it is reused. Its view is made again
+  // only for a line of another kind or key, so a card keeps what is typed
+  // into it; the views read `props.line` where they use it.
+  const kind = computed(() => props.line.kind);
+  const shape = computed(() => `${kind()}:${props.line.key}`);
+  return (
+    <View>
+      {() => {
+        shape();
+        switch (kind()) {
+          case "owner":
+            return (
+              <Hoverable bot={props.bot} line={props.line}>
+                <OwnerMessage bot={props.bot} line={props.line} />
+              </Hoverable>
+            );
+          case "bot":
+            return (
+              <Hoverable bot={props.bot} line={props.line}>
+                <BotMessage bot={props.bot} line={props.line} />
+              </Hoverable>
+            );
+          case "note":
+            return (
+              <View class="items-center py-2">
+                <Text class="text-center text-xs leading-4 text-muted-foreground">{props.line.text}</Text>
+              </View>
+            );
+          case "exchange":
+            return <Exchange exchange={props.line.exchange!} />;
+          case "mail":
+            return <Mail mails={props.line.mails} />;
+          case "ask":
+            return <AskCard bot={props.bot} ask={props.line.ask!} />;
+          default:
+            return <Typing />;
+        }
+      }}
+    </View>
+  );
+}
+
+/** Quotes `line` in the next message, and goes to the composer. */
+function reply(bot: string, line: ChatLine) {
+  Chats.replyTo(bot, line.id).then(focusComposer, alertProblem("Couldn't reply to this message"));
+}
+
+/** The message's menu at the pointer: react to a bot's message, reply to
+ * either, copy its text. */
+function openMessageMenu(bot: string, line: ChatLine, at?: { x: number; y: number }) {
+  if (!isAvailable) return;
+  const items: (MenuItem | false)[] = [
+    line.kind === "bot" && {
+      label: "Good Response",
+      onSelect: () => Chats.react(bot, line.id, true).catch(alertProblem("Couldn't confirm the reaction")),
+    },
+    line.kind === "bot" && {
+      label: "Bad Response",
+      onSelect: () => Chats.react(bot, line.id, false).catch(alertProblem("Couldn't confirm the reaction")),
+    },
+    line.kind === "bot" && { type: "separator" },
+    { label: "Reply", onSelect: () => reply(bot, line) },
+    { label: "Copy", onSelect: () => Clipboard.writeText(line.text) },
+  ];
+  Menu.popup(items, at);
+}
+
+function OwnerMessage(props: { bot: string; line: ChatLine }) {
+  const line = () => props.line;
+  return (
+    <View class="items-end gap-1 py-1.5">
+      <If when={line().files.length > 0}>
+        <Files bot={props.bot} files={line().files} trailing />
+      </If>
+      <If when={line().text !== ""}>
+        <View
+          class="max-w-[75%] gap-1.5 rounded-(--radius-lg) bg-bubble-owner px-4 py-3"
+        >
+          {/* A reply shows the message it quotes above the owner's words. */}
+          <If when={line().quoted}>
+            {(quoted) => (
+              <View class="border-l-2 border-border pl-2">
+                <Text class="line-clamp-3 text-[13px] leading-[18px] text-muted-foreground">{quoted()}</Text>
+              </View>
+            )}
+          </If>
+          {/* Mentions of bots show in bold, the rest exactly as typed. */}
+          <Text class="select-text text-sm leading-[22px] text-foreground">
+            {line().pieces.map((piece) => (
+              <Text class={piece.mention ? "font-semibold" : ""}>{piece.text}</Text>
+            ))}
+          </Text>
+        </View>
+      </If>
+      <If when={line().outcome}>{(outcome) => <Outcome bot={props.bot} outcome={outcome()} />}</If>
+    </View>
+  );
+}
+
+/** What became of the reply to an owner's message, and Retry. */
+function Outcome(props: { bot: string; outcome: OutcomeItem }) {
+  const outcome = () => props.outcome;
+  const retry = () => {
+    const { retryTurn, retryAttempt } = outcome();
+    if (retryTurn && retryAttempt != null) Chats.retry(props.bot, retryTurn, retryAttempt);
+  };
+  return (
+    <View class="items-end gap-1">
+      <Text class={`text-xs ${outcome().failed ? "text-destructive" : "text-muted-foreground"}`}>{outcome().label}</Text>
+      <If when={outcome().retryTurn}>
+        <Button
+          label={outcome().retrying ? "Retrying…" : "Retry"}
+          size="sm"
+          variant="ghost"
+          disabled={outcome().retrying}
+          accessibilityLabel="Retry this message"
+          onPress={retry}
+        />
+      </If>
+      <If when={outcome().retryError}>{(error) => <Text class="text-xs text-destructive">{error()}</Text>}</If>
+    </View>
+  );
+}
+
+/** How Markdown parts look in replies: code and tables on a quiet fill. */
+export const replyClasses = {
+  root: "gap-3",
+  codeBlock: "rounded-(--radius) bg-muted",
+  codeBlockHeader: "px-3 pt-2",
+  codeBlockCode: "p-3 text-[13px] leading-5",
+  table: "rounded-(--radius) border border-border",
+  tableHead: "bg-muted",
+  tableCell: "border-t border-border px-3 py-1.5",
+  blockquote: "border-l-[3px] border-border pl-3 text-muted-foreground",
+  link: "text-primary",
+};
+
+function BotMessage(props: { bot: string; line: ChatLine }) {
+  const line = () => props.line;
+  return (
+    <View class="w-full gap-1.5 py-2">
+      <If when={line().files.length > 0}>
+        <Files bot={props.bot} files={line().files} />
+      </If>
+      <TextView
+        markdown={line().markdown}
+        options={{ streaming: line().streaming }}
+        selectable
+        classes={replyClasses}
+        class="w-full text-sm leading-[22px] text-foreground"
+      />
+      <If when={line().reaction}>
+        {(mark) => (
+          <Text accessibilityLabel={line().reactionLabel ?? undefined} class="text-sm">
+            {mark()}
+          </Text>
+        )}
+      </If>
+    </View>
+  );
+}
+
+function Typing() {
+  return (
+    <View accessibilityLabel="Typing" class="flex-row items-center gap-1 py-3">
+      <View class="size-1.5 rounded-full bg-primary opacity-80" />
+      <View class="size-1.5 rounded-full bg-primary opacity-60" />
+      <View class="size-1.5 rounded-full bg-primary opacity-40" />
+    </View>
+  );
+}
+
+/** Work handed between bots: its heading opens the other bot; a long answer folds. */
+function Exchange(props: { exchange: ExchangeItem }) {
+  const exchange = () => props.exchange;
+  const unfolded = signal(false);
+  const answered = () => exchange().status !== null;
+  return (
+    <View class="my-2 gap-2 rounded-(--radius-lg) border border-border bg-card p-4">
+      <BaseButton
+        onPress={() => select(exchange().peer)}
+        accessibilityLabel={`${exchange().heading}, open ${exchange().peerName}`}
+        class="cursor-pointer flex-row items-center gap-1.5 self-start"
+      >
+        <Text class="text-[11px] font-semibold tracking-wide text-primary">{exchange().heading.toUpperCase()}</Text>
+        <Icon name="chevron-right" tone="primary" size="xs" />
+      </BaseButton>
+      <If when={exchange().title}>
+        {(title) => <Text class="text-sm font-semibold text-foreground">{title()}</Text>}
+      </If>
+      <If when={exchange().status}>
+        {(status) => (
+          <Text class={`text-xs ${exchange().failed ? "text-destructive" : "text-muted-foreground"}`}>{status()}</Text>
+        )}
+      </If>
+      <Text
+        class={`select-text text-[13px] leading-5 ${answered() ? "line-clamp-2 text-muted-foreground" : "line-clamp-12 text-foreground"}`}
+      >
+        {exchange().prompt}
+      </Text>
+      <If when={exchange().answer.trim() !== ""}>
+        <View class="gap-2 border-t border-border pt-2">
+          <TextView
+            markdown={!unfolded() && exchange().answerFolded ? exchange().answerFolded! : exchange().answer}
+            selectable
+            classes={replyClasses}
+            class="text-[13px] leading-5 text-foreground"
+          />
+          <If when={exchange().answerFolded}>
+            <Button
+              label={unfolded() ? "Show less" : "Show more"}
+              size="sm"
+              variant="ghost"
+              onPress={() => unfolded.update((open) => !open)}
+            />
+          </If>
+        </View>
+      </If>
+    </View>
+  );
+}
+
+/** Email that woke the bot; a press reads it. */
+function Mail(props: { mails: MailItem[] }) {
+  const reading = signal<MailItem | null>(null);
+  return (
+    <View class="my-2 gap-3 rounded-(--radius-lg) border border-border bg-card p-4">
+      <View class="flex-row items-center gap-1.5">
+        <Icon name="mail" tone="primary" size="xs" />
+        <Text class="text-[11px] font-semibold tracking-wide text-primary">NEW EMAIL</Text>
+      </View>
+      {props.mails.map((mail) => (
+        <BaseButton
+          onPress={() => !mail.gone && reading.set(mail)}
+          disabled={mail.gone}
+          accessibilityLabel={`Email ${mail.from.replace(/^From /, "from ")}: ${mail.subject}`}
+          class={`gap-0.5 rounded-(--radius) p-1 ${mail.gone ? "" : "cursor-pointer hover:bg-hover"}`}
+        >
+          <Text class="line-clamp-1 text-xs text-muted-foreground">{mail.from}</Text>
+          <Text class="line-clamp-2 text-[13px] font-semibold text-foreground">{mail.subject}</Text>
+          <If when={mail.place}>{(place) => <Text class="text-xs text-muted-foreground">{place()}</Text>}</If>
+        </BaseButton>
+      ))}
+      <If when={reading()}>{(mail) => <MailDialog mail={mail()} onClose={() => reading.set(null)} />}</If>
+    </View>
+  );
+}

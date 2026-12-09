@@ -1,0 +1,15 @@
+{
+  "version": 2,
+  "packages": [
+    {
+      "name": "else-native",
+      "version": "0.0.30",
+      "path": "../../crates/native",
+      "module": "else-native",
+      "exports": {
+        "else-native/scope": "ts/scope.ts",
+        "else-native/session": "ts/session.ts"
+      }
+    }
+  ]
+}
