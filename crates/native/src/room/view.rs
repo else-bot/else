@@ -8,6 +8,7 @@ use else_wire::items::ReactionKind;
 use nsh_core::prelude::*;
 
 use super::composer::Upload;
+use super::reading::Reading;
 use super::{AskItem, Room};
 use crate::conversation::{self, Outcome, Row};
 use crate::files;
@@ -101,8 +102,10 @@ pub struct MailItem {
 pub struct ChatLine {
     /// Unique in the chat.
     pub key: String,
-    /// `"owner"`, `"bot"`, `"note"`, `"exchange"`, `"mail"`, `"ask"` or
-    /// `"typing"`.
+    /// `"owner"`, `"bot"`, `"note"`, `"exchange"`, `"mail"`, `"ask"`,
+    /// `"typing"`, `"divider"` ("New messages", above the replies unread
+    /// when the chat opened) or `"end"` (a hairline after the latest
+    /// reply: the page reports whether it is in view, `Chats.seeing`).
     pub kind: String,
     /// The message's id (owner and bot lines).
     pub id: String,
@@ -342,11 +345,9 @@ impl Room {
                     let mut lines = Vec::new();
                     let mut busy = false;
                     if let Some(conversation) = chat.conversation() {
-                        lines.extend(
-                            conversation::rows(conversation)
-                                .iter()
-                                .map(|row| line(row, &registry, &room)),
-                        );
+                        let rows = conversation::rows(conversation);
+                        lines.extend(rows.iter().map(|row| line(row, &registry, &room)));
+                        mark_reading(&mut lines, &rows, conversation, room.reading.get());
                         let asks = conversation::asks(conversation);
                         let waiting = !asks.is_empty();
                         lines.extend(asks.iter().map(|ask| ChatLine {
@@ -374,6 +375,53 @@ impl Room {
                 })
             })
         })
+    }
+}
+
+/// Adds the "New messages" divider and the latest reply's end marker of a
+/// chat read by sight to its transcript lines (one per row of `rows`).
+fn mark_reading(
+    lines: &mut Vec<ChatLine>,
+    rows: &[Row],
+    conversation: &else_client::model::Conversation,
+    reading: Reading,
+) {
+    if reading == Reading::WhileOpen {
+        return;
+    }
+    let latest = super::reading::latest_position(conversation).map(|(id, _)| id);
+    if let Some(at) = latest.and_then(|id| {
+        rows.iter()
+            .position(|row| matches!(row, Row::Bot { id: row, .. } if *row == id))
+    }) {
+        lines.insert(
+            at + 1,
+            ChatLine {
+                key: "end".into(),
+                kind: "end".into(),
+                ..ChatLine::default()
+            },
+        );
+    }
+    let Some(since) = reading.divider() else {
+        return;
+    };
+    let first_unread = rows.iter().position(|row| match row {
+        Row::Bot { id, .. } => conversation
+            .item(*id)
+            .is_some_and(|item| item.seq > since.item_seq),
+        _ => false,
+    });
+    if let Some(at) = first_unread {
+        lines.insert(
+            at,
+            ChatLine {
+                key: "divider".into(),
+                kind: "divider".into(),
+                text: "New messages".into(),
+                ..ChatLine::default()
+            },
+        );
     }
 }
 
@@ -410,6 +458,81 @@ fn composer_item(room: &Room) -> ComposerItem {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use else_wire::bots::ReplyPosition;
+    use else_wire::conversation::Snapshot;
+    use serde_json::json;
+
+    const TURN: &str = "00000000-0000-0000-0000-000000000001";
+
+    /// The owner's "hi" (1), the bot's "Old" (2), the owner's "more" (3)
+    /// and the bot's "New" (4).
+    fn conversation() -> else_client::model::Conversation {
+        let item = |n: u8, kind: &str, text: &str| {
+            json!({
+                "id": format!("00000000-0000-0000-0000-0000000000a{n}"), "seq": n,
+                "turn_id": TURN, "request_id": null, "kind": kind, "text": text,
+                "provider_id": "codex",
+            })
+        };
+        let snapshot: Snapshot = serde_json::from_value(json!({
+            "selected_provider_id": null,
+            "event_cursor": "srv:bot:4",
+            "items": [
+                item(1, "user", "hi"), item(2, "assistant", "Old"),
+                item(3, "user", "more"), item(4, "assistant", "New"),
+            ],
+            "turns": [{
+                "id": TURN, "request_id": "00000000-0000-0000-0000-000000000003",
+                "turn_no": 1, "provider_id": "codex", "status": "completed",
+                "error": null, "effect_uncertain": false,
+            }],
+            "activity": { "phase": "idle", "active_turn_id": null, "queued_count": 0 },
+            "older_before_seq": null,
+        }))
+        .unwrap();
+        else_client::model::Conversation::from_snapshot(snapshot).unwrap()
+    }
+
+    fn marked(reading: Reading) -> Vec<String> {
+        let conversation = conversation();
+        let rows = conversation::rows(&conversation);
+        let mut lines: Vec<ChatLine> = rows
+            .iter()
+            .map(|row| ChatLine {
+                key: row.key(),
+                ..ChatLine::default()
+            })
+            .collect();
+        mark_reading(&mut lines, &rows, &conversation, reading);
+        lines.into_iter().map(|line| line.key).collect()
+    }
+
+    #[test]
+    fn a_chat_read_by_sight_marks_the_unread_replies_and_the_latest_ones_end() {
+        let since = ReplyPosition {
+            item_seq: 2,
+            text_bytes: 3,
+        };
+        assert_eq!(
+            marked(Reading::WhenSeen {
+                end_shown: false,
+                divider: Some(since),
+            }),
+            [
+                "00000000-0000-0000-0000-0000000000a1",
+                "00000000-0000-0000-0000-0000000000a2",
+                "00000000-0000-0000-0000-0000000000a3",
+                "divider",
+                "00000000-0000-0000-0000-0000000000a4",
+                "end",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_chat_read_while_open_has_no_marks() {
+        assert_eq!(marked(Reading::WhileOpen).len(), 4);
+    }
 
     #[test]
     fn a_long_answer_folds_at_a_word() {
