@@ -587,7 +587,11 @@ impl Room {
                             });
                         }
                         busy = conversation::active_request(conversation).is_some();
-                        stop = conversation::stop_button(conversation);
+                        stop = conversation::stop_with_sent(
+                            conversation::stop_button(conversation),
+                            room.stopping.get(),
+                            conversation::active_request(conversation),
+                        );
                     }
                     let notice = room.gap.with(|gap| match gap {
                         GapLoad::Failed(why) => Some(why.clone()),
