@@ -6,7 +6,7 @@ import { Scroll, Text, View } from "nsh";
 import { NavPage } from "nsh/base";
 import { BotModel, type ModelState, type OptionItem, type PickList } from "else-native";
 import { useForm } from "../components/forms";
-import { Footnote, OptionRow, Section, separated } from "../components/List";
+import { Footnote, OptionRow, Section, separated } from "../components/Grouped";
 import { nav } from "../nav";
 
 const LOADING: ModelState = {

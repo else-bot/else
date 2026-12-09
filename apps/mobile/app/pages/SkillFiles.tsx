@@ -1,9 +1,9 @@
 // A skill's files to review before installing it, as the server fetched
 // them from the source: a list to open each one from, and each file's text.
-import { Image, Scroll, signal, Text, token, View } from "nsh";
+import { Scroll, signal, Text, View } from "nsh";
 import { Button, NavPage } from "nsh/base";
 import { Cards, type SkillFileItem, type SkillFiles as Files } from "else-native";
-import chevronRight from "../../assets/chevron-right.svg";
+import { Card, Chevron, Section, separated } from "../components/Grouped";
 import { nav } from "../nav";
 
 type Load = { kind: "loading" } | { kind: "failed"; message: string } | { kind: "loaded"; files: Files };
@@ -23,34 +23,21 @@ export function SkillFiles(props: { bot: string; askKey: string; title: string }
             switch (now.kind) {
               case "loading":
                 return (
-                  <View class="mx-4 overflow-hidden rounded-[10px] bg-card">
+                  <Card>
                     <Text class="p-4 text-muted-foreground">Loading files…</Text>
-                  </View>
+                  </Card>
                 );
               case "failed":
                 return (
-                  <View class="mx-4 overflow-hidden rounded-[10px] bg-card">
+                  <Card>
                     <Text class="p-4 text-destructive">{now.message}</Text>
-                  </View>
+                  </Card>
                 );
               case "loaded":
                 return (
-                  <View>
-                    <Text class="mx-4 px-4 pb-1.5 text-[13px] text-muted-foreground">FILES</Text>
-                    <View class="mx-4 overflow-hidden rounded-[10px] bg-card">
-                      {now.files.files.map((file, index) => (
-                        <View>
-                          <If when={index > 0}>
-                            <View class="ml-4 h-[0.5px] bg-border" />
-                          </If>
-                          <FileRow bot={props.bot} file={file} />
-                        </View>
-                      ))}
-                    </View>
-                    <Text class="mx-4 px-4 pt-1.5 text-[13px] leading-[18px] text-muted-foreground">
-                      {now.files.footer}
-                    </Text>
-                  </View>
+                  <Section title="Files" footer={now.files.footer}>
+                    <View>{separated(now.files.files.map((file) => <FileRow bot={props.bot} file={file} />))}</View>
+                  </Section>
                 );
             }
           }}
@@ -75,7 +62,7 @@ function FileRow(props: { bot: string; file: SkillFileItem }) {
       <Text class="line-clamp-1 text-[17px] text-foreground">{props.file.path}</Text>
       <Text class="line-clamp-1 flex-1 text-right text-[17px] text-muted-foreground">{props.file.detail}</Text>
       <If when={body != null}>
-        <Image src={chevronRight} class="size-[13px] opacity-60" style={{ tintColor: token("muted-foreground") }} />
+        <Chevron />
       </If>
     </Button>
   );

@@ -7,7 +7,7 @@ import { type Accessor, effect, Scroll, signal, untracked, View } from "nsh";
 import { AlertDialog, NavPage } from "nsh/base";
 import { type CategoryEditor, type CategoryPicker, type CategoryRow, Categories } from "else-native";
 import { message, useForm } from "../components/forms";
-import { ActionRow, Card, Footnote, LinkRow, NameField, OptionRow, Section } from "../components/Grouped";
+import { ActionRow, Card, Footnote, LinkRow, NameField, OptionRow, Section, separated } from "../components/Grouped";
 import { nav, type Route } from "../nav";
 
 /** The categories, in the owner's order, each opening its editor. */
@@ -19,19 +19,20 @@ export function CategoryList() {
     <NavPage title="Categories" headerLargeTitle={false}>
       <Scroll class="flex-1 bg-background">
         <View class="py-6">
-          <Section
-            rows={[
-              ...list().map((category) => (
-                <LinkRow
-                  title={category.name}
-                  value={category.bots}
-                  onPress={() => nav().push({ name: "category", category: category.id })}
-                />
-              )),
-              <ActionRow title="New Category" onPress={() => nav().push({ name: "category", category: null })} />,
-            ]}
-            footer="Categories group your bots here and on the desktop. Move a bot into one from its details."
-          />
+          <Section footer="Categories group your bots here and on the desktop. Move a bot into one from its details.">
+            <View>
+              {separated([
+                ...list().map((category) => (
+                  <LinkRow
+                    title={category.name}
+                    value={category.bots}
+                    onPress={() => nav().push({ name: "category", category: category.id })}
+                  />
+                )),
+                <ActionRow title="New Category" onPress={() => nav().push({ name: "category", category: null })} />,
+              ])}
+            </View>
+          </Section>
         </View>
       </Scroll>
     </NavPage>
@@ -115,19 +116,23 @@ export function CategoryEditorPage(props: { route: Extract<Route, { name: "categ
                 if (untracked(state).canSave) save();
               }}
             />
-            <If when={state().problem}>{(problem) => <Footnote text={problem()} />}</If>
+            <If when={state().problem}>{(problem) => <Footnote>{problem()}</Footnote>}</If>
           </View>
           <If when={state().existing}>
             <View>
-              <Card
-                rows={[
-                  <ActionRow title="Move Up" enabled={state().canMoveUp} onPress={() => move(-1)} />,
-                  <ActionRow title="Move Down" enabled={state().canMoveDown} onPress={() => move(1)} />,
-                ]}
-              />
-              <Footnote text="The order shows here and on the desktop." />
+              <Card>
+                <View>
+                  {separated([
+                    <ActionRow title="Move Up" enabled={state().canMoveUp} onPress={() => move(-1)} />,
+                    <ActionRow title="Move Down" enabled={state().canMoveDown} onPress={() => move(1)} />,
+                  ])}
+                </View>
+              </Card>
+              <Footnote>The order shows here and on the desktop.</Footnote>
               <View class="pt-6">
-                <Card rows={[<ActionRow title="Delete Category" destructive enabled={state().idle} onPress={remove} />]} />
+                <Card>
+                  <ActionRow title="Delete Category" destructive enabled={state().idle} onPress={remove} />
+                </Card>
               </View>
             </View>
           </If>
@@ -152,21 +157,23 @@ export function CategoryPickerPage(props: { bot: string }) {
     <NavPage title="Category" headerLargeTitle={false}>
       <Scroll class="flex-1 bg-background">
         <View class="py-6">
-          <Section
-            rows={[
-              ...state().options.map((option) => (
-                <OptionRow
-                  label={option.label}
-                  picked={option.picked}
-                  onPress={() =>
-                    form.act((id) => Categories.pickCategory(id, option.id).catch(alertProblem))
-                  }
-                />
-              )),
-              <ActionRow title="New Category" onPress={() => nav().push({ name: "category", category: null })} />,
-            ]}
-          />
-          <If when={state().problem}>{(problem) => <Footnote text={problem()} />}</If>
+          <Section>
+            <View>
+              {separated([
+                ...state().options.map((option) => (
+                  <OptionRow
+                    label={option.label}
+                    picked={option.picked}
+                    onPress={() =>
+                      form.act((id) => Categories.pickCategory(id, option.id).catch(alertProblem))
+                    }
+                  />
+                )),
+                <ActionRow title="New Category" onPress={() => nav().push({ name: "category", category: null })} />,
+              ])}
+            </View>
+          </Section>
+          <If when={state().problem}>{(problem) => <Footnote>{problem()}</Footnote>}</If>
         </View>
       </Scroll>
     </NavPage>

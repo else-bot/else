@@ -6,7 +6,7 @@
 import { Scroll, Text, View } from "nsh";
 import { AlertDialog, NavPage } from "nsh/base";
 import { BotRules, type RulesState, type VersionState } from "else-native";
-import { ActionRow, Card, Footnote, LinkRow, Section, separated } from "../components/List";
+import { ActionRow, Card, Footnote, LinkRow, Section, separated } from "../components/Grouped";
 import { follow } from "../follow";
 import { nav } from "../nav";
 import { openDetails } from "./Details";

@@ -5,7 +5,7 @@
 import { effect, Scroll, Text, View } from "nsh";
 import { AlertDialog, NavPage } from "nsh/base";
 import { BotRoutines, type RoutineState, type RoutineView } from "else-native";
-import { ActionRow, Card, Footnote, Section, separated, Separator, SwitchRow } from "../components/List";
+import { ActionRow, Card, Footnote, Section, separated, Separator, SwitchRow } from "../components/Grouped";
 import { follow } from "../follow";
 import { nav } from "../nav";
 import { openDetails } from "./Details";

@@ -3,7 +3,7 @@
 import { Scroll, signal, Text, View } from "nsh";
 import { NavPage } from "nsh/base";
 import { type EmailView, Mail } from "else-native";
-import { Footnote, Group, LinkRow, Section, ValueRow } from "../components/Grouped";
+import { Footnote, Group, LinkRow, Section, separated, ValueRow } from "../components/Grouped";
 
 type Loaded = { kind: "loading" } | { kind: "failed"; message: string } | { kind: "shown"; email: EmailView };
 
@@ -44,7 +44,9 @@ function Shown(props: { mail: string; email: EmailView }) {
   };
   return (
     <View class="gap-6">
-      <Section rows={email.headers.map((header) => <ValueRow title={header.title} value={header.value} />)} />
+      <Section>
+        <View>{separated(email.headers.map((header) => <ValueRow title={header.title} value={header.value} />))}</View>
+      </Section>
       <View>
         <Group class="p-4">
           <Text class="select-text text-[15px] leading-[21px] text-foreground">{email.text}</Text>
@@ -52,12 +54,15 @@ function Shown(props: { mail: string; email: EmailView }) {
       </View>
       {email.truncatedNote ? <Footnote>{email.truncatedNote}</Footnote> : null}
       {email.files.length > 0 ? (
-        <Section
-          title="Attachments"
-          rows={email.files.map((file, index) => (
-            <LinkRow title={file.title} value={file.value} onPress={() => open(index)} />
-          ))}
-        />
+        <Section title="Attachments">
+          <View>
+            {separated(
+              email.files.map((file, index) => (
+                <LinkRow title={file.title} value={file.value} onPress={() => open(index)} />
+              )),
+            )}
+          </View>
+        </Section>
       ) : null}
       <If when={status()}>{(now) => <Footnote>{now().line}</Footnote>}</If>
     </View>

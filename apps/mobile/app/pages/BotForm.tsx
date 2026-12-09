@@ -11,7 +11,7 @@ import { Haptics } from "nsh/mobile";
 import { type AvatarChoice, BotAvatar, type BotFormState, BotForms, type OptionItem, type PickList, type ProfileLists } from "else-native";
 import { bots } from "else-native/session";
 import { type Form, message, useForm } from "../components/forms";
-import { Group, LinkRow, NameField, OptionRow, Problem, Section } from "../components/Grouped";
+import { Group, LinkRow, NameField, OptionRow, Problem, Section, separated } from "../components/Grouped";
 import { closeSheet, nav, sheet, type SheetRoute } from "../nav";
 
 const EMPTY: BotFormState = {
@@ -180,10 +180,9 @@ function FormPage(props: {
           </Group>
           <If when={state().model}>
             {(row) => (
-              <Section
-                rows={[<LinkRow title="Model" value={row().detail} onPress={row().opens ? props.onModel : null} />]}
-                footer="Starts at the server's default provider and model. Change it later from the bot's chat."
-              />
+              <Section footer="Starts at the server's default provider and model. Change it later from the bot's chat.">
+                <LinkRow title="Model" value={row().detail} onPress={row().opens ? props.onModel : null} />
+              </Section>
             )}
           </If>
         </View>
@@ -254,25 +253,35 @@ function ProfilePage(props: { form: Form<BotFormState> }) {
   form.act((id) => BotForms.profilePicker(id).then(reader.set));
   const picker = () => reader()?.() ?? NO_PICKER;
   const rows = (list: PickList, options: OptionItem[]) =>
-    options.map((option) => (
-      <OptionRow
+    separated(
+      options.map((option) => (
+        <OptionRow
         label={option.label}
         detail={option.detail}
         picked={option.picked}
         enabled={option.enabled}
         onPress={() => form.act((id) => BotForms.pickProfile(id, list, option.id))}
-      />
-    ));
+        />
+      )),
+    );
   return (
     <NavPage title="Model" headerLargeTitle={false}>
       <Scroll class="flex-1 bg-background">
         <View class="gap-6 py-6">
-          <Section title="Provider" rows={rows("provider", picker().providers)} />
+          <Section title="Provider">
+            <View>{rows("provider", picker().providers)}</View>
+          </Section>
           <If when={picker().models.length > 0}>
-            <Section title="Model" rows={rows("model", picker().models)} />
-            <Section title="Reasoning" rows={rows("effort", picker().efforts)} />
+            <Section title="Model">
+              <View>{rows("model", picker().models)}</View>
+            </Section>
+            <Section title="Reasoning">
+              <View>{rows("effort", picker().efforts)}</View>
+            </Section>
             <If when={picker().speeds.length > 0}>
-              <Section title="Speed" rows={rows("speed", picker().speeds)} />
+              <Section title="Speed">
+                <View>{rows("speed", picker().speeds)}</View>
+              </Section>
             </If>
           </If>
         </View>

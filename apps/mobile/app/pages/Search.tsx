@@ -5,7 +5,7 @@
 import { type Accessor, cleanup, computed, List, Scroll, signal, Text, View } from "nsh";
 import { Input, NavPage } from "nsh/base";
 import { type ContextMessage, type MatchView, Search, type SearchView } from "else-native";
-import { Footnote, Group, Section } from "../components/Grouped";
+import { Footnote, Group, Section, separated } from "../components/Grouped";
 import { nav } from "../nav";
 
 const IDLE: SearchView = { note: "Search this chat's messages.", header: null, matches: [], footer: null };
@@ -50,20 +50,22 @@ export function ChatSearch(props: { bot: string }) {
           <If
             when={view().note}
             else={
-              <Section
-                title={view().header}
-                footer={view().footer}
-                rows={view().matches.map((found) => (
-                  <View
-                    role="button"
-                    onPress={() => nav().push({ name: "match", bot: props.bot, item: found.item, seq: found.seq })}
-                    class="gap-0.5 px-4 py-[11px] active:bg-muted"
-                  >
-                    <Text class="text-[13px] font-semibold text-muted-foreground">{found.title}</Text>
-                    <Text class="line-clamp-3 text-[15px] leading-5 text-foreground">{found.snippet}</Text>
-                  </View>
-                ))}
-              />
+              <Section title={view().header} footer={view().footer}>
+                <View>
+                  {separated(
+                    view().matches.map((found) => (
+                      <View
+                        role="button"
+                        onPress={() => nav().push({ name: "match", bot: props.bot, item: found.item, seq: found.seq })}
+                        class="gap-0.5 px-4 py-[11px] active:bg-muted"
+                      >
+                        <Text class="text-[13px] font-semibold text-muted-foreground">{found.title}</Text>
+                        <Text class="line-clamp-3 text-[15px] leading-5 text-foreground">{found.snippet}</Text>
+                      </View>
+                    )),
+                  )}
+                </View>
+              </Section>
             }
           >
             {(note) => <Footnote>{note()}</Footnote>}

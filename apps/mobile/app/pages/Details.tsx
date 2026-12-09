@@ -6,7 +6,7 @@
 import { type Accessor, cleanup, effect, Scroll, Text, View } from "nsh";
 import { AlertDialog, Button, NavPage } from "nsh/base";
 import { BotAvatar, type DetailsItem, type DetailsList, type DetailsState, Details } from "else-native";
-import { ActionRow, Card, Footnote, LinkRow, Section, Separator, SwitchRow } from "../components/List";
+import { ActionRow, Card, Footnote, LinkRow, Section, Separator, SwitchRow } from "../components/Grouped";
 import { follow, message } from "../follow";
 import { nav, type Route } from "../nav";
 
