@@ -10,7 +10,7 @@ import {
   type BotFormState,
   BotForms,
   type CategoryEditor,
-  type CategoryPicker,
+  type MoveDialog,
   Categories,
   type OptionItem,
   type PickList,
@@ -46,7 +46,7 @@ function shown(route: DialogRoute): JSX.Element {
     case "category":
       return <CategoryDialog category={route.category} />;
     case "move":
-      return <MoveDialog bot={route.bot} />;
+      return <MoveBotDialog bot={route.bot} />;
   }
 }
 
@@ -477,43 +477,50 @@ function CategoryDialog(props: { category: string | null }) {
   );
 }
 
-const NO_CHOICES: CategoryPicker = { options: [], problem: null };
+const NO_MOVE: MoveDialog = { title: "", options: [], canMove: false, moving: false, problem: null, done: false };
 
-/** Moves `bot` into a category, or out to Unassigned. */
-function MoveDialog(props: { bot: string }) {
+/** GPUI's "Move {bot}": choose a category, or Unassigned, then Move. */
+function MoveBotDialog(props: { bot: string }) {
   const route = untracked(dialog)!;
   const form = useScope(
     () => Categories.openPicker(props.bot),
-    (id) => Categories.picker(id),
+    (id) => Categories.mover(id),
     (id) => Categories.close(id),
-    NO_CHOICES,
+    NO_MOVE,
   );
-  const name = () => bots().find((bot) => bot.id === props.bot)?.name ?? "the bot";
+  const state = form.state;
+  effect(() => {
+    if (state().done) untracked(() => closeIf(route));
+  });
+  const move = () => form.act((id) => Categories.moveBot(id).catch(alertProblem("Couldn't move the bot")));
   return (
     <Dialog
       open
-      title="Move to Category"
-      description={`Where ${name()} shows in the sidebar.`}
+      title={state().title}
+      description="Only its place in the sidebar changes. Tab to a category, Space to choose, Enter moves, Esc closes."
       onOpenChange={(open) => !open && closeIf(route)}
-      footer={<Button label="Done" variant="primary" onPress={() => closeIf(route)} />}
+      footer={
+        <>
+          <Button label="Cancel" variant="ghost" onPress={() => closeIf(route)} />
+          <Button label="Move" variant="primary" disabled={!state().canMove} onPress={move} />
+        </>
+      }
     >
       <Group>
         <View>
           {divided(
-            form.state().options.map((option) => (
+            state().options.map((option) => (
               <OptionRow
                 label={option.label}
-                picked={option.picked}
-                onPress={() => form.act((id) => Categories.pickCategory(id, option.id ?? null).catch(alertProblem("Couldn't move the bot")))}
+                picked={option.chosen}
+                enabled={!state().moving}
+                onPress={() => form.act((id) => Categories.chooseMove(id, option.id ?? null))}
               />
             )),
           )}
         </View>
       </Group>
-      <If when={form.state().problem}>{(problem) => <Problem text={problem()} />}</If>
-      <If when={form.state().options.length === 1}>
-        <Note text="No categories yet. Create one with New Category." />
-      </If>
+      <If when={state().problem}>{(problem) => <Problem text={problem()} />}</If>
     </Dialog>
   );
 }
