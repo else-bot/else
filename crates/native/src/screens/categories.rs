@@ -129,8 +129,65 @@ impl Editor {
     }
 
     fn changed(&self) -> bool {
-        let now = self.name.with(|n| n.trim().to_owned());
+        let now = self.wanted();
         !now.is_empty() && now != self.target.before()
+    }
+
+    /// The name typed, trimmed.
+    fn wanted(&self) -> String {
+        self.name.with(|n| n.trim().to_owned())
+    }
+
+    /// A create whose outcome is unknown: its request ID and the name it
+    /// sent. Only that create may go again until the server answers.
+    fn unconfirmed_create(&self) -> Option<(Uuid, String)> {
+        self.request.with(|r| match r.unconfirmed_op() {
+            Some(Edit::Create(id, sent)) => Some((*id, sent.clone())),
+            _ => None,
+        })
+    }
+
+    /// A create whose outcome is unknown, while the name typed differs from
+    /// the one it sent: Create would make a second category.
+    fn held_create(&self) -> Option<String> {
+        self.unconfirmed_create()
+            .map(|(_, sent)| sent)
+            .filter(|sent| *sent != self.wanted())
+    }
+
+    /// What Create sends: a create whose outcome is unknown again, under
+    /// its request ID; refused for another name until it is known, as that
+    /// could make two categories; else a new create.
+    fn create(&self) -> Result<Edit, String> {
+        let wanted = self.wanted();
+        match self.unconfirmed_create() {
+            Some((id, sent)) if sent == wanted => Ok(Edit::Create(id, sent)),
+            Some((_, sent)) => Err(held_note(&sent)),
+            None => Ok(Edit::Create(Uuid::new_v4(), wanted)),
+        }
+    }
+
+    /// The editor as its page shows it.
+    fn view(&self) -> CategoryEditor {
+        let idle = self.idle();
+        let (at, n) = self.place();
+        let existing = self.target.existing().is_some();
+        let held = self.held_create();
+        let unconfirmed = held
+            .as_deref()
+            .map_or(session::RETRY_SAFE.to_owned(), held_note);
+        CategoryEditor {
+            title: if existing { "Category" } else { "New Category" }.to_owned(),
+            name: self.name.get(),
+            action: if existing { "Save" } else { "Create" }.to_owned(),
+            can_save: self.changed() && idle && held.is_none(),
+            existing,
+            can_move_up: idle && at.is_some_and(|at| at > 0),
+            can_move_down: idle && at.is_some_and(|at| at + 1 < n),
+            idle,
+            problem: self.request.with(|r| session::problem(r, &unconfirmed)),
+            done: self.done.get(),
+        }
     }
 
     /// Its place in the order, and how many there are.
@@ -183,6 +240,11 @@ impl Editor {
         );
         Ok(())
     }
+}
+
+/// Why Create is held while a create of `sent` may have gone through.
+fn held_note(sent: &str) -> String {
+    format!("It may have created {sent}. To try again, change the name back to {sent}.")
 }
 
 /// A category of the list.
@@ -308,23 +370,7 @@ impl Categories {
 
     /// The editor's state, live.
     pub fn editor(form: u32, _cx: &mut ModuleCx) -> Result<Memo<CategoryEditor>, String> {
-        forms::state::<Editor, _>(form, |e| {
-            let idle = e.idle();
-            let (at, n) = e.place();
-            let existing = e.target.existing().is_some();
-            CategoryEditor {
-                title: if existing { "Category" } else { "New Category" }.to_owned(),
-                name: e.name.get(),
-                action: if existing { "Save" } else { "Create" }.to_owned(),
-                can_save: e.changed() && idle,
-                existing,
-                can_move_up: idle && at.is_some_and(|at| at > 0),
-                can_move_down: idle && at.is_some_and(|at| at + 1 < n),
-                idle,
-                problem: e.request.with(|r| session::problem(r, session::RETRY_SAFE)),
-                done: e.done.get(),
-            }
-        })
+        forms::state::<Editor, _>(form, Editor::view)
     }
 
     /// The owner typed in the editor's name field.
@@ -334,24 +380,19 @@ impl Categories {
     }
 
     /// Creates the category or renames it; `done` says when the server
-    /// took it. The same name again resends a create whose outcome is
-    /// unknown.
+    /// took it. While a create's outcome is unknown, Create resends it
+    /// under its request ID and refuses another name. A rename sets the
+    /// name typed, so resending it, or another, is safe.
     pub fn save_category(form: u32, _cx: &mut ModuleCx) -> Result<(), String> {
         let e = forms::get::<Editor>(form)?;
         if !untracked(|| e.changed()) {
             return Ok(());
         }
-        let wanted = e.name.with_untracked(|n| n.trim().to_owned());
-        match &e.target {
-            Target::New => {
-                let request_id = e.request.with_untracked(|r| match r.unconfirmed_op() {
-                    Some(Edit::Create(id, unsent)) if *unsent == wanted => *id,
-                    _ => Uuid::new_v4(),
-                });
-                e.send(Edit::Create(request_id, wanted))
-            }
-            Target::Existing { id, .. } => e.send(Edit::Rename(*id, wanted)),
-        }
+        let edit = match &e.target {
+            Target::New => untracked(|| e.create())?,
+            Target::Existing { id, .. } => Edit::Rename(*id, untracked(|| e.wanted())),
+        };
+        e.send(edit)
     }
 
     /// Moves the category up (`-1`) or down (`1`) the order. A move whose
@@ -500,6 +541,52 @@ mod tests {
         assert_eq!(
             Target::New.deletable(),
             Err("New Category has nothing to delete.".into())
+        );
+    }
+
+    /// New Category's editor after a create of "Work" under request 7
+    /// went unconfirmed, with `typed` in its field.
+    fn unconfirmed_new(typed: &str) -> Editor {
+        Editor {
+            target: Target::New,
+            name: signal(typed.to_owned()),
+            request: signal(Request::Unconfirmed {
+                op: Edit::Create(Uuid::from_u128(7), "Work".into()),
+                error: "timed out".into(),
+            }),
+            done: signal(false),
+        }
+    }
+
+    #[test]
+    fn an_unconfirmed_create_goes_again_under_its_request_id() {
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let editor = unconfirmed_new(" Work ");
+        assert_eq!(
+            editor.create(),
+            Ok(Edit::Create(Uuid::from_u128(7), "Work".into()))
+        );
+        let view = editor.view();
+        assert!(view.can_save);
+        assert_eq!(
+            view.problem.as_deref(),
+            Some("timed out It may have gone through; trying again is safe.")
+        );
+    }
+
+    #[test]
+    fn an_unconfirmed_create_refuses_another_name() {
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let editor = unconfirmed_new("Team");
+        let held = "It may have created Work. To try again, change the name back to Work.";
+        assert_eq!(editor.create(), Err(held.to_owned()));
+        let view = editor.view();
+        assert!(!view.can_save);
+        assert_eq!(
+            view.problem.as_deref(),
+            Some("timed out It may have created Work. To try again, change the name back to Work.")
         );
     }
 
