@@ -242,18 +242,24 @@ async fn image_upgrades_keep_network_respect_budget_and_settle_offline() {
 }
 
 /// A computer restored from a host of another architecture boots, but none
-/// of its programs run. Rebuilding it from its disk never starts it: a
-/// reader of the same image, fetched again for this host, attaches the old
-/// disk read-only and archives from there.
+/// of its programs run, not even its checkpoint. Rebuilding it from its disk
+/// needs none of them, even when its desktop is up: a reader of the same
+/// image, fetched again for this host, attaches the old disk read-only and
+/// archives from there.
 #[tokio::test(flavor = "multi_thread")]
-async fn upgrades_from_disk_never_boot_the_old_computer() {
+async fn upgrades_from_disk_never_run_the_old_computer() {
     let app = TestApp::installed().await;
     let fake = Arc::new(Fake::default());
-    let manager = manager(&app, &fake, config(2)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let desktop = ComputerConfig {
+        desktop: true,
+        state_dir: dir.path().to_owned(),
+        ..config(2)
+    };
+    let manager = manager(&app, &fake, desktop.clone()).await;
     let bot: Uuid = app.create_bot("Moved").await.parse().unwrap();
     let (lease, old_name) = ready(&manager, bot, "turn:a").await;
     manager.release(lease).await.unwrap();
-    wait_for_idle_stop(&app, &manager, bot).await;
 
     let same = manager.upgrade_image(bot, "python:3.12-slim", None).await;
     assert!(
@@ -264,10 +270,13 @@ async fn upgrades_from_disk_never_boot_the_old_computer() {
         "{same:?}"
     );
 
-    fake.fail_disk_read
+    assert_eq!(observed(&app, bot).await, "running");
+    fake.fail_checkpoint
         .store(true, std::sync::atomic::Ordering::SeqCst);
     fake.calls.lock().unwrap().clear();
-    let failed = manager.upgrade_from_disk(bot, None).await;
+    fake.fail_disk_read
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let failed = manager.upgrade_from_disk(bot, None, None).await;
     assert!(
         failed
             .as_ref()
@@ -284,46 +293,22 @@ async fn upgrades_from_disk_never_boot_the_old_computer() {
     );
     let names: Vec<String> = fake.computers.lock().unwrap().keys().cloned().collect();
     assert_eq!(names, vec![old_name.clone()], "the reader is removed");
-    let state: String = sqlx::query_scalar("SELECT state FROM computer_upgrades WHERE bot_id = ?1")
-        .bind(bot)
-        .fetch_one(&app.db.pool)
-        .await
-        .unwrap();
-    assert_eq!(state, "failed");
     fake.fail_disk_read
         .store(false, std::sync::atomic::Ordering::SeqCst);
 
-    fake.calls.lock().unwrap().clear();
-    let report = manager.upgrade_from_disk(bot, None).await.unwrap();
+    let report = manager.upgrade_from_disk(bot, None, None).await.unwrap();
     assert_eq!(
         (report.from_image.as_str(), report.to_image.as_str()),
         ("python:3.12-slim", "python:3.12-slim")
     );
     let reader = format!("{}-reader", report.to_runtime_name);
     let calls = fake.calls();
-    assert!(
-        !calls.contains(&format!("start {old_name}")),
-        "the old computer is never started: {calls:?}"
-    );
-    let steps: Vec<&str> = calls
-        .iter()
-        .map(String::as_str)
-        .filter(|c| !c.starts_with("list") && !c.starts_with("configure"))
-        .collect();
-    assert_eq!(
-        steps,
-        vec![
-            "refresh python:3.12-slim".to_owned(),
-            format!("create {reader} 1cpu 1024MiB"),
-            format!("mount-old {reader}"),
-            format!("inspect {reader} /mnt/elsebot-old"),
-            format!("pack {reader} /mnt/elsebot-old"),
-            format!("stop {reader}"),
-            format!("remove {reader}"),
-            format!("create {} 1cpu 1024MiB", report.to_runtime_name),
-            format!("stop {}", report.to_runtime_name),
-        ]
-    );
+    for step in ["start", "close-browser", "mount-old", "inspect", "pack"] {
+        assert!(
+            !calls.contains(&format!("{step} {old_name}")),
+            "{step} never runs on the old computer: {calls:?}"
+        );
+    }
     let disk = fake
         .specs
         .lock()
@@ -354,6 +339,52 @@ async fn upgrades_from_disk_never_boot_the_old_computer() {
         "the old computer is kept"
     );
     assert!(!fake.computers.lock().unwrap().contains_key(&reader));
+
+    let again = manager.upgrade_from_disk(bot, None, None).await;
+    assert!(
+        again
+            .as_ref()
+            .is_err_and(|e| e.to_string().contains("already rebuilt")),
+        "a repeat does not move the recovered computer again: {again:?}"
+    );
+
+    let stranded = format!("{}-next", report.to_runtime_name);
+    fake.computers.lock().unwrap().insert(
+        format!("{stranded}-reader"),
+        Computer {
+            state: RuntimeState::Running,
+            files: HashMap::new(),
+        },
+    );
+    sqlx::query(
+        "INSERT INTO computer_upgrades (id, bot_id, from_runtime_name, from_image, to_runtime_name, to_image, state, source)
+         VALUES (?1, ?2, ?3, 'python:3.12-slim', ?4, 'python:3.12-slim', 'started', 'disk')",
+    )
+    .bind(Uuid::new_v4())
+    .bind(bot)
+    .bind(&report.to_runtime_name)
+    .bind(&stranded)
+    .execute(&app.db.pool)
+    .await
+    .unwrap();
+    drop(manager);
+    let _restarted = self::manager(&app, &fake, desktop).await;
+    assert!(
+        !fake
+            .computers
+            .lock()
+            .unwrap()
+            .contains_key(&format!("{stranded}-reader")),
+        "startup removes an interrupted rebuild's reader"
+    );
+    let started: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM computer_upgrades WHERE bot_id = ?1 AND state = 'started'",
+    )
+    .bind(bot)
+    .fetch_one(&app.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(started, 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]

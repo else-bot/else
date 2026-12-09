@@ -164,7 +164,7 @@ async fn a_computer_from_another_architecture_moves_to_this_one_from_its_disk() 
 
     let manager = ComputerManager::new(app.db.pool.clone(), new.clone(), config());
     manager.reconcile_startup().await.unwrap();
-    let report = manager.upgrade_from_disk(bot, None).await.unwrap();
+    let report = manager.upgrade_from_disk(bot, None, None).await.unwrap();
     assert_eq!(
         (report.from_runtime_name.as_str(), report.to_image.as_str()),
         (name.as_str(), INDEX)

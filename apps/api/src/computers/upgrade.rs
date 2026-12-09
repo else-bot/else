@@ -55,6 +55,7 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use super::runtime::{ExecOutput, ReadOnlyDisk, valid_image};
+use super::snapshot::Shutdown;
 use super::state::{self, UpgradeEnd};
 use super::upgrade_queue::Ended;
 use super::{
@@ -66,15 +67,22 @@ const COPY_TIMEOUT: Duration = Duration::from_secs(1800);
 /// Reports the old computer's `elsebot` user ID, then the APT packages
 /// marked manual beyond the image's own list. It writes nothing to the
 /// guest's disk, which may be full: the lists meet through pipes.
-/// It reads the files under its first argument (`/` by default), and the
-/// user ID and image description of the computer it runs in.
+/// It reads the computer under its first argument (`/` by default), and
+/// the image description of the computer it runs in. APT reads that root as
+/// its own architecture, so packages come back unqualified even when it was
+/// built for another one.
 const INSPECT: &str = r#"set -e
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 cd "${1:-/}"
 [ -e home/elsebot ] || [ -e var/lib/elsebot ] || { echo "no user data to copy" >&2; exit 3; }
-id -u elsebot 2>/dev/null || echo none
+if [ "$PWD" = / ]; then
+    id -u elsebot 2>/dev/null || echo none
+else
+    awk -F: '$1 == "elsebot" { print $3; found = 1 } END { if (!found) print "none" }' etc/passwd
+fi
 if command -v jq >/dev/null && jq -e '.manual' /etc/elsebot/image.json >/dev/null 2>&1; then
-    apt-mark -o Dir="$PWD" showmanual | sort -u | comm -23 - <(jq -r '.manual[]' /etc/elsebot/image.json | sort -u)
+    arch=$(dpkg-query --admindir="$PWD/var/lib/dpkg" -W -f='${Architecture}' dpkg 2>/dev/null || true)
+    apt-mark -o Dir="$PWD" ${arch:+-o APT::Architecture="$arch"} showmanual | sort -u | comm -23 - <(jq -r '.manual[]' /etc/elsebot/image.json | sort -u)
 fi"#;
 
 /// Writes the archive to standard output and its SHA-256 as the last line
@@ -211,9 +219,20 @@ struct Copied {
 enum Target<'a> {
     /// Another image: the old computer boots and archives its own data.
     Image(&'a str),
-    /// The computer's own image, resolved again for this host: a reader
-    /// computer of that image archives the old disk without running it.
-    ImageFromDisk,
+    /// The given image, or the computer's own, resolved again for this
+    /// host: a reader computer of that image archives the old disk without
+    /// running it.
+    ImageFromDisk(Option<&'a str>),
+}
+
+impl Target<'_> {
+    /// The stored `computer_upgrades.source`.
+    fn source(self) -> &'static str {
+        match self {
+            Target::Image(_) => "guest",
+            Target::ImageFromDisk(_) => "disk",
+        }
+    }
 }
 
 /// The computer an upgrade creates.
@@ -590,11 +609,37 @@ impl ComputerManager {
     pub async fn upgrade_from_disk(
         &self,
         bot_id: Uuid,
+        image: Option<&str>,
         network: Option<&str>,
     ) -> Result<UpgradeReport, ComputerError> {
+        if image.is_some_and(|image| !valid_image(image)) {
+            return Err(refused("the image reference is not valid"));
+        }
         let op = self.op(bot_id).await;
-        self.upgrade_holding(op, bot_id, Target::ImageFromDisk, network)
+        self.upgrade_holding(op, bot_id, Target::ImageFromDisk(image), network)
             .await
+    }
+
+    /// Whether computer `name` is itself the result of a completed upgrade
+    /// to `image` that read its predecessor's disk, so repeating the same
+    /// rebuild, such as a retry after the switch committed, would only move
+    /// an already recovered computer again.
+    async fn moved_from_disk(
+        &self,
+        bot_id: Uuid,
+        name: &str,
+        image: &str,
+    ) -> Result<bool, ComputerError> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM computer_upgrades
+                 WHERE bot_id = ?1 AND state = 'completed' AND to_runtime_name = ?2
+                   AND to_image = ?3 AND source = 'disk')",
+        )
+        .bind(bot_id)
+        .bind(name)
+        .bind(image)
+        .fetch_one(&self.pool)
+        .await?)
     }
 
     /// [`Self::upgrade_image`] under the bot's operation lock `op`, which
@@ -646,7 +691,19 @@ impl ComputerManager {
                 return Err(ComputerError::AlreadyUses(image.to_owned()));
             }
             Target::Image(image) => image.to_owned(),
-            Target::ImageFromDisk => row.image.clone(),
+            Target::ImageFromDisk(image) => {
+                let image = image.unwrap_or(&row.image);
+                if self
+                    .moved_from_disk(bot_id, &row.runtime_name, image)
+                    .await?
+                {
+                    return Err(refused(format!(
+                        "the computer was already rebuilt from its disk on {image}; roll it back \
+                         first to rebuild it again"
+                    )));
+                }
+                image.to_owned()
+            }
         };
         let image = image.as_str();
         let Some(network) = network.map(str::to_owned).or_else(|| row.network.clone()) else {
@@ -658,19 +715,19 @@ impl ComputerManager {
         if self.active_jobs(bot_id).await? > 0 {
             return Err(ComputerError::Busy(Busy::ActiveJob));
         }
-        let row = match target {
-            Target::Image(_) => self.close_browser(bot_id, row).await?,
-            Target::ImageFromDisk => row,
+        let (row, shutdown) = match target {
+            Target::Image(_) => (self.close_browser(bot_id, row).await?, Shutdown::Checkpoint),
+            Target::ImageFromDisk(_) => (row, Shutdown::HostOnly),
         };
-        self.stop_for_disk(bot_id, &row).await?;
+        self.stop_for_disk(bot_id, &row, shutdown).await?;
 
         let id = Uuid::new_v4();
         let to_runtime_name = format!("elsebot-{bot_id}-{}", &id.simple().to_string()[..12]);
         sqlx::query(
             "INSERT INTO computer_upgrades
                  (id, bot_id, from_runtime_name, from_image, to_runtime_name, to_image, state,
-                  from_network, to_network)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'started', ?7, ?8)",
+                  from_network, to_network, source)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'started', ?7, ?8, ?9)",
         )
         .bind(id)
         .bind(bot_id)
@@ -680,6 +737,7 @@ impl ComputerManager {
         .bind(image)
         .bind(&row.network)
         .bind(&network)
+        .bind(target.source())
         .execute(&self.pool)
         .await?;
 
@@ -793,7 +851,7 @@ impl ComputerManager {
                 self.stop_confirmed(&row.runtime_name).await?;
                 (row, archived)
             }
-            Target::ImageFromDisk => {
+            Target::ImageFromDisk(_) => {
                 let reader = reader_name(to_runtime_name);
                 let archived = self
                     .archive_from_disk(bot_id, row, &reader, image, &archive)
@@ -1011,7 +1069,8 @@ impl ComputerManager {
                 "the previous computer {from_name} is not present and stopped"
             )));
         }
-        self.stop_for_disk(bot_id, &row).await?;
+        self.stop_for_disk(bot_id, &row, Shutdown::Checkpoint)
+            .await?;
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         if !state::switch(
             &mut tx,

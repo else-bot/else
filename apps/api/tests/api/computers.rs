@@ -36,6 +36,7 @@ struct Fake {
     list_entered: tokio::sync::Notify,
     fail_unpack: std::sync::atomic::AtomicBool,
     fail_disk_read: std::sync::atomic::AtomicBool,
+    fail_checkpoint: std::sync::atomic::AtomicBool,
     fail_create: std::sync::atomic::AtomicBool,
     fail_close: std::sync::atomic::AtomicBool,
     fail_configure: std::sync::atomic::AtomicBool,
@@ -366,6 +367,18 @@ impl ComputerRuntime for Fake {
                     status: Some(3),
                     stdout: String::new(),
                     stderr: "the old disk has no overlay upper layer".into(),
+                    truncated: false,
+                });
+            }
+            p if p == else_api::computers::GUEST_CHECKPOINT
+                && self
+                    .fail_checkpoint
+                    .load(std::sync::atomic::Ordering::SeqCst) =>
+            {
+                return Ok(ExecOutput {
+                    status: Some(126),
+                    stdout: String::new(),
+                    stderr: "Exec format error".into(),
                     truncated: false,
                 });
             }

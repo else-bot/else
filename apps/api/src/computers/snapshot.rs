@@ -5,6 +5,16 @@ use super::{
 use std::time::Duration;
 use uuid::Uuid;
 
+/// How a running computer is stopped before its disk is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Shutdown {
+    /// A desktop checkpoints Chromium in the guest first.
+    Checkpoint,
+    /// Stop without requiring the guest checkpoint, whose programs may not
+    /// run on this host; the stop's own best-effort checkpoint may fail.
+    HostOnly,
+}
+
 impl ComputerManager {
     /// Export a bot's computer disk for a backup, under its
     /// operation lock. An idle running or paused computer is stopped first
@@ -34,7 +44,10 @@ impl ComputerManager {
         match row.observed_state {
             Observed::Absent => return Ok(DiskCapture::NoComputer),
             Observed::Missing => return Ok(DiskCapture::Missing),
-            _ => self.stop_for_disk(bot_id, &row).await?,
+            _ => {
+                self.stop_for_disk(bot_id, &row, Shutdown::Checkpoint)
+                    .await?
+            }
         }
         let carries_image = !(super::pinned_image(&row.image) && carried.contains(&row.image));
         self.runtime
@@ -66,7 +79,12 @@ impl ComputerManager {
         })
     }
 
-    pub(super) async fn stop_for_disk(&self, bot_id: Uuid, row: &Row) -> Result<(), ComputerError> {
+    pub(super) async fn stop_for_disk(
+        &self,
+        bot_id: Uuid,
+        row: &Row,
+        shutdown: Shutdown,
+    ) -> Result<(), ComputerError> {
         match row.observed_state {
             Observed::Stopped => {}
             Observed::Running | Observed::Paused => {
@@ -98,7 +116,7 @@ impl ComputerManager {
                 if held {
                     return Err(ComputerError::Busy(Busy::InUse));
                 }
-                if self.config.desktop {
+                if self.config.desktop && shutdown == Shutdown::Checkpoint {
                     if row.observed_state == Observed::Paused {
                         self.resume_held(bot_id, &row.runtime_name).await?;
                     }

@@ -54,12 +54,12 @@ enum Command {
     },
     /// Move an existing bot computer to a new guest image, keeping its files,
     /// environments, browser profile, and network profile (--network picks
-    /// another); the old computer is kept stopped. --from-disk rebuilds it on
-    /// its own image for this host, reading its disk without booting it, for
-    /// a computer restored from a host of another CPU architecture
+    /// another); the old computer is kept stopped. --from-disk reads its disk
+    /// without booting it and rebuilds it on IMAGE (its own by default) for
+    /// this host, for a computer restored from another CPU architecture
     UpgradeComputer {
         bot_id: String,
-        #[arg(required_unless_present = "from_disk", conflicts_with = "from_disk")]
+        #[arg(required_unless_present = "from_disk")]
         image: Option<String>,
         #[arg(long, value_name = "PROFILE")]
         network: Option<String>,
@@ -180,9 +180,10 @@ fn main() -> ExitCode {
             network,
             from_disk,
         } => {
-            let change = match image {
-                Some(image) if !from_disk => Change::Image(image),
-                _ => Change::FromDisk,
+            let change = match (image, from_disk) {
+                (image, true) => Change::FromDisk(image),
+                (Some(image), false) => Change::Image(image),
+                (None, false) => unreachable!("clap requires an image without --from-disk"),
             };
             run_upgrade_computer(&bot_id, change, network.as_deref())
         }
@@ -313,7 +314,7 @@ fn run_backup(database_only: bool) -> anyhow::Result<()> {
 /// What `run_upgrade_computer` does to a bot's computer.
 enum Change {
     Image(String),
-    FromDisk,
+    FromDisk(Option<String>),
     Rollback,
 }
 
@@ -337,8 +338,10 @@ fn run_upgrade_computer(bot: &str, change: Change, network: Option<&str>) -> any
                 manager.upgrade_image(bot_id, image, network).await?,
                 "upgraded",
             ),
-            Change::FromDisk => (
-                manager.upgrade_from_disk(bot_id, network).await?,
+            Change::FromDisk(image) => (
+                manager
+                    .upgrade_from_disk(bot_id, image.as_deref(), network)
+                    .await?,
                 "rebuilt from its disk",
             ),
             Change::Rollback => (manager.rollback_upgrade(bot_id).await?, "rolled back"),
@@ -778,7 +781,10 @@ mod tests {
             })
         ));
         assert!(parse(&["upgrade-computer", "b"]).is_err());
-        assert!(parse(&["upgrade-computer", "--from-disk", "b", "img"]).is_err());
+        assert!(matches!(
+            parse(&["upgrade-computer", "--from-disk", "b", "img"]).unwrap().command,
+            Some(Command::UpgradeComputer { image: Some(i), from_disk: true, .. }) if i == "img"
+        ));
         assert!(matches!(
             parse(&["context", "delegated-routine-task"])
                 .unwrap()
