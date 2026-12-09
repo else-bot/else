@@ -68,7 +68,11 @@ export function landPendingBot() {
 export async function openServer(id: string, bot: string | null = null) {
   if (untracked(activeServer)?.id !== id && untracked(settingsOpen) && !(await closeSettings())) return;
   pendingBot.set(bot);
-  Servers.select(id).catch(alertProblem("Couldn't open the server"));
+  Servers.select(id).catch((error) => {
+    // The server did not open: its bot must not be selected later.
+    if (untracked(pendingBot) === bot) pendingBot.set(null);
+    alertProblem("Couldn't open the server")(error);
+  });
 }
 
 /** Shows `bot` of server `server`, switching servers first if need be. */
