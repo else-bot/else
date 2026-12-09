@@ -12,6 +12,7 @@ mod conversation;
 mod files;
 mod forms;
 mod ids;
+mod layout;
 mod links;
 mod mentions;
 mod pages;
@@ -53,5 +54,6 @@ fn native(registry: &mut nsh_core::prelude::Registry) {
         .module::<settings::socials::SettingsSocials>()
         .module::<settings::mcp::SettingsMcp>()
         .module::<settings::skills::SettingsSkills>()
-        .module::<settings::vault::SettingsVault>();
+        .module::<settings::vault::SettingsVault>()
+        .module::<layout::Layout>();
 }

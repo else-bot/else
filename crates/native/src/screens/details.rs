@@ -213,6 +213,8 @@ pub struct DetailsState {
     pub rules: String,
     /// The Rules row opens the rules.
     pub rules_open: bool,
+    /// How many rules changed since the owner last opened them.
+    pub rules_fresh: u32,
     /// The Category row's value.
     pub category: String,
     /// The server saved it muted.
@@ -315,6 +317,10 @@ fn details_state(bot: Uuid, page: &OpenBot) -> DetailsState {
     (state.rules, state.rules_open) = page
         .rules
         .with(|file| rules_detail(file, page.rules.with_error(|e| e.is_some())));
+    state.rules_fresh = page
+        .rules
+        .with(|file| file.map_or(0, |file| crate::layout::rules_fresh(bot, file)))
+        as u32;
     page.mute.with(|r| {
         state.mute_busy = r.busy();
         state.mute_note = problem(r).unwrap_or_else(|| MUTE_NOTE.to_owned());

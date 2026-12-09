@@ -1,7 +1,8 @@
 // The rows the details panel lays out: groups of rows on a raised card, a
 // row that opens something, an option to pick, an action.
-import { type JSX, Text, View } from "nsh";
+import { type JSX, signal, Text, View } from "nsh";
 import { Button as BaseButton } from "nsh/base";
+import { Button } from "../ui/Button";
 import { Icon } from "../ui/Icon";
 import { Note, SectionLabel } from "../ui/Text";
 
@@ -50,9 +51,15 @@ export function OptionRow(props: {
   detail?: string | null;
   picked: boolean;
   enabled?: boolean;
+  /** Listed since the owner last opened a model picker. */
+  fresh?: boolean;
+  /** For a provider the server cannot run: asks it to check the CLI again. */
+  onRecheck?: () => Promise<void>;
   onPress: () => void;
 }) {
-  return (
+  const checking = signal(false);
+  const recheck = props.onRecheck;
+  const row = (
     <BaseButton
       onPress={props.onPress}
       disabled={props.enabled === false}
@@ -63,13 +70,37 @@ export function OptionRow(props: {
       }`}
     >
       <View class="flex-1 gap-0.5">
-        <Text class="text-[13px] text-foreground">{props.label}</Text>
+        <View class="flex-row items-center gap-1.5">
+          <Text class="text-[13px] text-foreground">{props.label}</Text>
+          <If when={props.fresh}>
+            <View class="rounded-full bg-primary px-1.5 py-px">
+              <Text class="text-[10px] font-semibold text-primary-foreground">New</Text>
+            </View>
+          </If>
+        </View>
         <If when={props.detail}>{(detail) => <Text class="text-xs text-muted-foreground">{detail()}</Text>}</If>
       </View>
       <If when={props.picked}>
         <Icon name="check" tone="primary" label="Selected" />
       </If>
     </BaseButton>
+  );
+  if (!recheck || props.enabled !== false) return row;
+  return (
+    <View class="flex-row items-center pr-3">
+      <View class="flex-1">{row}</View>
+      <Button
+        label={checking() ? "Checking…" : "Check again"}
+        size="sm"
+        disabled={checking()}
+        onPress={() => {
+          checking.set(true);
+          recheck()
+            .catch(() => {})
+            .finally(() => checking.set(false));
+        }}
+      />
+    </View>
   );
 }
 

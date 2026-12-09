@@ -80,6 +80,8 @@ pub fn target(file: &RulesFile, version: i64) -> Option<(i64, String)> {
 pub struct RuleItem {
     pub title: String,
     pub body: String,
+    /// It changed since the owner last looked (the newest change always).
+    pub fresh: bool,
 }
 
 /// One saved version of the rules, in the history.
@@ -98,6 +100,10 @@ pub struct VersionItem {
 pub struct RulesState {
     /// The rules have loaded: until then the screen shows nothing.
     pub loaded: bool,
+    /// The rules' version, what `seen` takes.
+    pub version: f64,
+    /// The rules as the bot keeps them, for Copy Markdown.
+    pub markdown: String,
     pub rules: Vec<RuleItem>,
     pub history: Vec<VersionItem>,
 }
@@ -156,12 +162,15 @@ fn rules_state(bot: Uuid, file: Option<&RulesFile>) -> RulesState {
     };
     RulesState {
         loaded: true,
+        version: file.version as f64,
+        markdown: file.markdown.clone(),
         rules: file
             .sections
             .iter()
             .map(|s| RuleItem {
                 title: s.title.clone(),
                 body: s.body.clone(),
+                fresh: crate::layout::rule_fresh(bot, file, &s.title),
             })
             .collect(),
         history: file
@@ -230,6 +239,13 @@ impl BotRules {
         Ok(page
             .page()
             .run(move || computed(move || rules.with(|file| rules_state(bot, file)))))
+    }
+
+    /// The owner looked at `bot`'s rules at `version`: rules changed up
+    /// to it are no longer marked.
+    pub fn seen(bot: String, version: f64, _cx: &mut ModuleCx) -> Result<(), String> {
+        crate::layout::mark_rules_seen(crate::ids::parse_id(&bot, "bot")?, version as i64);
+        Ok(())
     }
 
     /// Version `version` of the rules, with Undo or Restore.

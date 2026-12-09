@@ -34,6 +34,7 @@ const EMPTY: DetailsState = {
   model: "Loading…",
   rules: "Loading…",
   rulesOpen: false,
+  rulesFresh: 0,
   category: "",
   muted: false,
   muteBusy: false,
@@ -137,7 +138,7 @@ function DetailsView(props: { bot: string; onOpen: (view: PanelView) => void }) 
         <View class="h-px bg-border" />
         <LinkRow
           title="Rules"
-          value={state().rules}
+          value={rulesValue(state())}
           onPress={state().rulesOpen ? () => props.onOpen({ view: "rules" }) : null}
         />
       </Group>
@@ -192,6 +193,14 @@ function DetailsView(props: { bot: string; onOpen: (view: PanelView) => void }) 
       </If>
     </Scroll>
   );
+}
+
+/** The Rules row's value: how many, and how many changed since the owner
+ * last opened them, as the GPUI panel says it. */
+function rulesValue(state: DetailsState): string {
+  const fresh = state.rulesFresh;
+  if (fresh === 0) return state.rules;
+  return `${state.rules} · ${fresh} changed since you looked`;
 }
 
 /** An item of a list: its title, its detail lines (a warning one in the

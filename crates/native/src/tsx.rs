@@ -2,8 +2,6 @@
 //! server's state as accessors, and the calls that change them. The state
 //! stays in Rust ([`crate::session`]); TSX reads its signals.
 
-use std::collections::HashSet;
-
 use chrono::Utc;
 use nsh_core::prelude::*;
 use uuid::Uuid;
@@ -138,18 +136,18 @@ pub struct BotList {
     pub lines: Vec<BotLine>,
 }
 
-/// The list's search and folded sections, for the server in use.
+/// The list's search, for the server in use; its folded sections are the
+/// server's layout ([`crate::layout`]).
 #[derive(Debug, Clone, Default, PartialEq)]
 struct ListView {
     query: String,
-    collapsed: HashSet<Option<Uuid>>,
 }
 
 fn list_view() -> Signal<ListView> {
     global::<ListView>()
 }
 
-/// Forgets the list's search and folded sections: another server opened.
+/// Forgets the list's search: another server opened.
 pub(crate) fn reset_list_view() {
     list_view().set(ListView::default());
 }
@@ -328,6 +326,7 @@ impl Session {
     pub fn bot_list(_cx: &mut ModuleCx) -> Memo<BotList> {
         computed(|| {
             let view = list_view().get();
+            let collapsed = crate::layout::collapsed();
             let searching = !view.query.trim().is_empty();
             session::bots().with(|bots| {
                 let lines = if searching {
@@ -337,7 +336,7 @@ impl Session {
                         &bots.list,
                         &bots.categories,
                         bots.default_bot_id,
-                        &view.collapsed,
+                        &collapsed,
                     )
                 };
                 BotList {
@@ -359,7 +358,7 @@ impl Session {
                                     title,
                                     count: count as u32,
                                     collapsible,
-                                    collapsed: view.collapsed.contains(&category),
+                                    collapsed: collapsed.contains(&category),
                                     section: section_key(category),
                                 }),
                                 bot: None,
@@ -389,11 +388,7 @@ impl Session {
             "" => None,
             id => Some(Uuid::parse_str(id).map_err(|_| format!("{id} is not a category."))?),
         };
-        list_view().update(|view| {
-            if !view.collapsed.remove(&category) {
-                view.collapsed.insert(category);
-            }
-        });
+        crate::layout::toggle_collapsed(category);
         Ok(())
     }
 
