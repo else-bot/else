@@ -302,7 +302,7 @@ pub fn try_update<T: Clone + 'static>(signal: Signal<T>, f: impl FnOnce(&mut T))
 }
 
 /// The bot list, as the server last sent it.
-#[derive(Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Bots {
     pub loaded: bool,
     pub list: Vec<Bot>,
@@ -312,7 +312,7 @@ pub struct Bots {
 }
 
 impl Bots {
-    fn of(list: BotList) -> Self {
+    pub(crate) fn of(list: BotList) -> Self {
         Self {
             loaded: true,
             list: list.bots,
@@ -492,6 +492,16 @@ pub fn question_pending(bot: Uuid, id: Uuid) -> Option<bool> {
     chat.try_get()?
         .conversation()
         .map(|c| c.question(id).is_some_and(|q| q.is_pending()))
+}
+
+/// Shows `list`, a background check's copy of the server in use's bots,
+/// until the server sends its own: a switch shows the bots at once.
+pub(crate) fn seed_bots(list: Bots) {
+    bots().update(|bots| {
+        if !bots.loaded {
+            *bots = list;
+        }
+    });
 }
 
 /// Loads the bot list again.
