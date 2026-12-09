@@ -1,49 +1,73 @@
 // The files of a message: a bot's visuals drawn in place, images as
-// thumbnails, other files as chips. A press opens the file in its default
-// app; its bytes are fetched once with the owner key (`Chats.localFile`).
-import { computed, effect, Image, openUrl, signal, Text, View } from "nsh";
+// thumbnails that open the image viewer, other files as chips. A press on
+// a chip opens a document, picture or media file in its default app and
+// saves anything else where the owner chooses; the secondary button offers
+// both, and Copy image for a picture. Bytes are fetched once with the
+// owner key (`Chats.localFile`).
+import { computed, effect, Image, signal, Text, View } from "nsh";
 import { Button as BaseButton } from "nsh/base";
-import { Chats, type FileItem, type Page, Pages } from "else-native";
+import { isAvailable, Menu, type MenuItem } from "nsh/desktop";
+import { ChatFiles, Chats, type FileItem, type Page, Pages } from "else-native";
 import { message } from "else-native/scope";
 import { alertProblem } from "../ui/Dialog";
 import { Icon } from "../ui/Icon";
+import { copyImage, ImageViewer, saveFile } from "./ImageViewer";
 import { pageTheme, SafePage } from "./SafePage";
 
 /** A bot's HTML visual (`else_visual::MEDIA_TYPE`). */
 const VISUAL = "application/vnd.else.visual+html";
 
-async function open(bot: string, file: FileItem) {
-  try {
-    const path = await Chats.localFile(bot, file.id);
-    await openUrl(`file://${path}`);
-  } catch (error) {
-    alertProblem(`Couldn't open ${file.name}`)(error);
-  }
+function open(bot: string, file: FileItem) {
+  if (!file.opens) return saveFile(bot, file);
+  ChatFiles.open(bot, file.id).catch(alertProblem(`Couldn't open ${file.name}`));
+}
+
+/** A file's menu at the pointer. */
+function fileMenu(bot: string, file: FileItem, at?: { x: number; y: number }) {
+  if (!isAvailable) return;
+  const items: (MenuItem | false)[] = [
+    file.opens && { label: "Open", onSelect: () => open(bot, file) },
+    { label: file.image ? "Save image to disk" : "Save to disk", onSelect: () => saveFile(bot, file) },
+    file.image && { label: "Copy image to clipboard", onSelect: () => copyImage(bot, file) },
+  ];
+  Menu.popup(items, at);
 }
 
 export function Files(props: { bot: string; files: FileItem[]; trailing?: boolean }) {
+  const images = computed(() => props.files.filter((file) => file.image));
+  const viewing = signal<number | null>(null);
   return (
     <View class={`flex-row flex-wrap gap-2 ${props.trailing ? "justify-end" : "justify-start"}`}>
       {props.files.map((file) =>
         file.mediaType === VISUAL ? (
           <Visual bot={props.bot} file={file} />
         ) : file.image ? (
-          <Thumbnail bot={props.bot} file={file} />
+          <Thumbnail
+            bot={props.bot}
+            file={file}
+            onPress={() => viewing.set(images().findIndex((image) => image.id === file.id))}
+          />
         ) : (
-          <Chip name={file.name} detail={file.detail} onPress={() => open(props.bot, file)} />
+          <View onContextMenu={(e) => fileMenu(props.bot, file, e.pagePosition)}>
+            <Chip name={file.name} detail={file.detail} onPress={() => open(props.bot, file)} />
+          </View>
         ),
       )}
+      <If when={viewing() !== null}>
+        <ImageViewer bot={props.bot} images={images()} start={viewing() ?? 0} onClose={() => viewing.set(null)} />
+      </If>
     </View>
   );
 }
 
-function Thumbnail(props: { bot: string; file: FileItem }) {
+function Thumbnail(props: { bot: string; file: FileItem; onPress: () => void }) {
   const path = signal<string | null>(null);
   Chats.localFile(props.bot, props.file.id).then(path.set, () => {});
   return (
     <BaseButton
-      onPress={() => open(props.bot, props.file)}
-      accessibilityLabel={props.file.name}
+      onPress={props.onPress}
+      onContextMenu={(e) => fileMenu(props.bot, props.file, e.pagePosition)}
+      accessibilityLabel={`Open image ${props.file.name}`}
       class="size-[180px] cursor-pointer overflow-hidden rounded-(--radius-lg) bg-muted hover:opacity-90"
     >
       <If when={path()}>
