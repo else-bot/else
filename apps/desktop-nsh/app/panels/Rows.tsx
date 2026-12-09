@@ -50,6 +50,8 @@ export function OptionRow(props: {
   detail?: string | null;
   picked: boolean;
   enabled?: boolean;
+  /** Listed since the owner last opened a model picker. */
+  fresh?: boolean;
   onPress: () => void;
 }) {
   return (
@@ -63,7 +65,14 @@ export function OptionRow(props: {
       }`}
     >
       <View class="flex-1 gap-0.5">
-        <Text class="text-[13px] text-foreground">{props.label}</Text>
+        <View class="flex-row items-center gap-1.5">
+          <Text class="text-[13px] text-foreground">{props.label}</Text>
+          <If when={props.fresh}>
+            <View class="rounded-full bg-primary px-1.5 py-px">
+              <Text class="text-[10px] font-semibold text-primary-foreground">New</Text>
+            </View>
+          </If>
+        </View>
         <If when={props.detail}>{(detail) => <Text class="text-xs text-muted-foreground">{detail()}</Text>}</If>
       </View>
       <If when={props.picked}>

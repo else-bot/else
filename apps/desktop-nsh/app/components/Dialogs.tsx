@@ -238,6 +238,7 @@ function ProfilePicker(props: { form: Form<BotFormState> }) {
           detail={option.detail}
           picked={option.picked}
           enabled={option.enabled}
+          fresh={option.fresh}
           onPress={() => props.form.act((id) => BotForms.pickProfile(id, list, option.id))}
         />
       )),
