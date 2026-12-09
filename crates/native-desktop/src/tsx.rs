@@ -129,6 +129,32 @@ fn redact(text: String, token: &OwnerToken) -> String {
     text.replace(token.expose(), "<owner key>")
 }
 
+/// Shows attempt `revision`'s phases on the card until it ends; its
+/// outcome, or none once it was abandoned or another attempt replaced it.
+async fn follow_attempt(
+    revision: u64,
+    mut steps: tokio::sync::mpsc::Receiver<Step>,
+    mut abandoned: oneshot::Receiver<()>,
+) -> Option<Result<(), String>> {
+    loop {
+        let step = tokio::select! {
+            step = steps.recv() => step,
+            _ = &mut abandoned => return None,
+        };
+        match step {
+            Some(Step::Phase(phase)) => {
+                let mut current = false;
+                card().update(|card| current = card.progress(revision, phase));
+                if !current {
+                    return None;
+                }
+            }
+            Some(Step::Done(result)) => return Some(result.map_err(|err| err.to_string())),
+            None => return Some(Err("The local connection was interrupted.".into())),
+        }
+    }
+}
+
 fn key_state(local: &LocalServer) -> KeyState {
     LocalServer::key_state(&local.key())
 }
@@ -258,28 +284,13 @@ impl Local {
                 return Err(why);
             }
         };
-        let (abandon, mut abandoned) = oneshot::channel();
+        let (abandon, abandoned) = oneshot::channel();
         ABANDON.with(|slot| *slot.borrow_mut() = Some(abandon));
-        let mut steps = local.connect(client, runtime::handle(), Limits::default());
-        let outcome = loop {
-            let step = tokio::select! {
-                step = steps.recv() => step,
-                _ = &mut abandoned => return Ok(None),
-            };
-            match step {
-                Some(Step::Phase(phase)) => {
-                    let mut current = false;
-                    card().update(|card| current = card.progress(revision, phase));
-                    if !current {
-                        return Ok(None);
-                    }
-                }
-                Some(Step::Done(result)) => {
-                    break result.map_err(|err| redact(err.to_string(), &token));
-                }
-                None => break Err("The local connection was interrupted.".into()),
-            }
+        let steps = local.connect(client, runtime::handle(), Limits::default());
+        let Some(outcome) = follow_attempt(revision, steps, abandoned).await else {
+            return Ok(None);
         };
+        let outcome = outcome.map_err(|why| redact(why, &token));
         let key = key_state(&local);
         let mut current = false;
         card().update(|card| current = card.finish(revision, key, outcome.clone()));
@@ -780,6 +791,74 @@ mod tests {
         assert!(!still_saved(&Some((id, profile('B'))), &registry));
         // Rejected: the app's and the local server's updaters never end.
         assert!(still_saved(&None, &registry));
+    }
+
+    fn begin() -> Option<u64> {
+        let mut revision = None;
+        card().update(|card| revision = card.begin(KeyState::Loaded));
+        revision
+    }
+
+    /// Runs `follow` on this thread with an engine's signals; the timeout
+    /// is a hang guard.
+    fn on_engine<T>(follow: impl std::future::Future<Output = T>) -> T {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+            .block_on(async {
+                tokio::time::timeout(std::time::Duration::from_secs(20), follow).await
+            })
+            .expect("the attempt settles")
+    }
+
+    #[test]
+    fn abandoning_a_local_attempt_ends_it_while_it_waits() {
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let revision = begin().unwrap();
+        // The server is still starting: no step is coming yet.
+        let (_steps_tx, steps) = tokio::sync::mpsc::channel(4);
+        let (abandon, abandoned) = oneshot::channel();
+        // The owner went to the remote form.
+        drop(abandon);
+        assert_eq!(on_engine(follow_attempt(revision, steps, abandoned)), None);
+    }
+
+    #[test]
+    fn a_local_attempt_shows_its_phases_until_its_outcome() {
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let revision = begin().unwrap();
+        let (steps_tx, steps) = tokio::sync::mpsc::channel(4);
+        let (_abandon, abandoned) = oneshot::channel();
+        steps_tx.try_send(Step::Phase(Phase::Waiting)).unwrap();
+        steps_tx
+            .try_send(Step::Done(Err(crate::launch::LocalError::Rejected)))
+            .unwrap();
+        let outcome = on_engine(follow_attempt(revision, steps, abandoned));
+        assert!(outcome.is_some_and(|outcome| outcome.is_err_and(|why| why.contains("rejected"))));
+        assert_eq!(
+            card().get_untracked().attempt,
+            Attempt::Running {
+                revision,
+                phase: Phase::Waiting
+            }
+        );
+        // Rejected: a replaced attempt's steps stop at its first phase.
+        card().update(Card::abandon);
+        let next = begin();
+        let (steps_tx, steps) = tokio::sync::mpsc::channel(4);
+        let (_abandon, abandoned) = oneshot::channel();
+        steps_tx.try_send(Step::Phase(Phase::Starting)).unwrap();
+        assert_eq!(on_engine(follow_attempt(revision, steps, abandoned)), None);
+        assert_eq!(
+            card().get_untracked().attempt,
+            Attempt::Running {
+                revision: next.unwrap(),
+                phase: Phase::Connecting
+            }
+        );
     }
 
     #[test]
