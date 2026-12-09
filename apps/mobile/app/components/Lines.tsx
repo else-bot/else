@@ -1,7 +1,7 @@
 // The lines of a chat's transcript: the owner's bubbles, the bot's Markdown
 // replies, notes, the typing line, work between bots, email and the cards
 // the bot waits on.
-import { Clipboard, computed, Image, signal, Text, token, untracked, View } from "nsh";
+import { Clipboard, computed, Image, signal, Text, token, View } from "nsh";
 import { Button, ContextMenu, TextView } from "nsh/base";
 import { Haptics } from "nsh/mobile";
 import { type ChatLine, Chats, type ExchangeItem, type MailItem, type OutcomeItem } from "else-native";
@@ -13,50 +13,47 @@ import { Files } from "./Files";
 import { ToReply } from "./Swipe";
 
 export function Line(props: { bot: string; line: ChatLine }) {
-  // A list cell shows other lines as it is reused: the view follows the
-  // line's kind and key. An update of the same line reaches its view
-  // through its props, so a card keeps what is typed into it.
-  const shape = computed(() => `${props.line.kind}:${props.line.key}`);
+  // A list cell shows other lines as it is reused. Its view is built again
+  // only for a line of another kind or key, so a card keeps what is typed
+  // into it; the views read `props.line` where they use it, so an update of
+  // the same line reaches them in place.
+  const kind = computed(() => props.line.kind);
+  const shape = computed(() => `${kind()}:${props.line.key}`);
   return (
     <View>
       {() => {
         shape();
-        return untracked(() => lineView(props.bot, () => props.line));
+        switch (kind()) {
+          case "owner":
+            return (
+              <WithMenu bot={props.bot} line={props.line}>
+                <OwnerBubble bot={props.bot} line={props.line} />
+              </WithMenu>
+            );
+          case "bot":
+            return (
+              <WithMenu bot={props.bot} line={props.line}>
+                <BotBubble line={props.line} />
+              </WithMenu>
+            );
+          case "note":
+            return (
+              <View class="items-center px-6 py-2">
+                <Text class="text-center text-xs leading-4 text-muted-foreground">{props.line.text}</Text>
+              </View>
+            );
+          case "exchange":
+            return <Exchange exchange={props.line.exchange!} />;
+          case "mail":
+            return <Mail bot={props.bot} mails={props.line.mails} />;
+          case "ask":
+            return <AskCard bot={props.bot} ask={props.line.ask!} />;
+          default:
+            return <Typing />;
+        }
       }}
     </View>
   );
-}
-
-function lineView(bot: string, line: () => ChatLine) {
-  const props = { bot };
-  switch (line().kind) {
-    case "owner":
-      return (
-        <WithMenu bot={props.bot} line={line()}>
-          <OwnerBubble bot={props.bot} line={line()} />
-        </WithMenu>
-      );
-    case "bot":
-      return (
-        <WithMenu bot={props.bot} line={line()}>
-          <BotBubble line={line()} />
-        </WithMenu>
-      );
-    case "note":
-      return (
-        <View class="items-center px-6 py-2">
-          <Text class="text-center text-xs leading-4 text-muted-foreground">{line().text}</Text>
-        </View>
-      );
-    case "exchange":
-      return <Exchange exchange={line().exchange!} />;
-    case "mail":
-      return <Mail bot={props.bot} mails={line().mails} />;
-    case "ask":
-      return <AskCard bot={props.bot} ask={line().ask!} />;
-    default:
-      return <Typing />;
-  }
 }
 
 function OwnerBubble(props: { bot: string; line: ChatLine }) {
@@ -218,9 +215,8 @@ function Exchange(props: { exchange: ExchangeItem }) {
         )}
       </If>
       <Text
-        class={`select-text text-[15px] leading-5 ${answered() ? "text-muted-foreground" : "text-foreground"}`}
         // A received task is its prompt; an answer shows the task in short.
-        style={{ numberOfLines: answered() ? 2 : 12 }}
+        class={`select-text text-[15px] leading-5 ${answered() ? "line-clamp-2 text-muted-foreground" : "line-clamp-12 text-foreground"}`}
       >
         {exchange().prompt}
       </Text>
