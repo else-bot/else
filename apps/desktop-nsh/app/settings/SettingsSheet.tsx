@@ -11,7 +11,7 @@ import { Button } from "../ui/Button";
 import { useModal } from "../ui/Dialog";
 import { Icon } from "../ui/Icon";
 import { type Section, SECTIONS } from "./sections";
-import { closeSettings, selectSection, setDirty, settingsOpen, settingsSection } from "./sheet";
+import { closeSettings, selectSection, setDirty, settingsEmailBot, settingsOpen, settingsSection } from "./sheet";
 
 /** The sheet's size, shrunk only when the window cannot fit it with 32
  * points on every side. */
@@ -77,6 +77,9 @@ function Body() {
         <View class="flex-1">
           {() => {
             const id = settingsSection();
+            // The Email pane opens for its bot (`openEmailFor`): another
+            // bot builds it again, once leaving it was allowed.
+            if (id === "email") settingsEmailBot();
             const section = SECTIONS.find((s) => s.id === id) ?? SECTIONS[0];
             return untracked(() => {
               const Pane = section.pane;

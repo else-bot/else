@@ -34,6 +34,7 @@ const REMOVAL_NOTICE =
   "Your bots lose access to this inbox, and their mail triggers for it stop. The saved sign-in is erased. Messages stay in the mailbox, and you can add the account again.";
 
 export function EmailPane(props: PaneProps) {
+  // The sheet builds the pane again when this changes (`openEmailFor`).
   const bot = untracked(settingsEmailBot);
   const pane: Pane = useScope(
     () => SettingsEmail.open(bot),
