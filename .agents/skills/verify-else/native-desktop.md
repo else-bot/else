@@ -1,12 +1,31 @@
 # Verify the native desktop
 
-Build the API with `cargo build --workspace --locked --bins`, and the desktop
-app with `nsh package --target macos` (or `linux`) in `apps/desktop`. Pass
-`--desktop-binary` the packaged runner, which reads `nsh/` beside it:
-`.nsh/out/else.bot.app/Contents/MacOS/elsebot` or `.nsh/out/else.bot/elsebot`.
-The examples below still name the GPUI app's single `else-desktop`
-executable; the Lume workflow copies only that file into the guest and needs
-updating before it can run the NSH app.
+The desktop is the NSH app in `apps/desktop`: TSX on NSH 0.8.1 (the
+`NSH_VERSION` that `install.sh` pins) with Rust modules from `crates/native`
+and `crates/native-desktop`. It is not a Cargo binary. Package it with
+[`scripts/package-desktop.sh`](../../../scripts/package-desktop.sh), which
+finds or fetches the pinned CLI, runs `nsh package` for this machine, and
+prints the runner:
+
+```sh
+cargo build --workspace --locked --bins          # else-api
+scripts/package-desktop.sh                       # prints the runner path
+```
+
+- macOS: `.else-dev/desktop-package/else.bot.app/Contents/MacOS/elsebot`.
+- Linux: `.else-dev/desktop-package/else.bot/elsebot`.
+
+The runner reads `nsh/` beside it and, on macOS, is signed with its bundle:
+copy the whole bundle or directory, never the runner alone. Pass the runner to
+`verify.py --desktop-binary`, which runs it in place with the session's
+`ELSE_API_URL`, `ELSE_OWNER_TOKEN_FILE` and a scratch
+`ELSE_DESKTOP_CONFIG_FILE`. These variables hide any installed else.bot, so
+the welcome card offers only the session's server.
+
+`nsh run` (what `scripts/dev.py desktop` uses) is the development session
+with hot reload. Only such a session can be driven with `nsh test --attach`
+(macOS and GPUI hosts, from the same machine); a packaged runner cannot. See
+[Drive a development session](#drive-a-development-session).
 
 ## macOS arm64
 
@@ -24,20 +43,21 @@ must be new.
 python3 .agents/skills/verify-else/verify.py --session mac-ui \
     --backend process --output target/verification/mac-ui \
     --api-binary target/debug/else-api \
-    --desktop-binary target/debug/else-desktop --fixture-provider --welcome
+    --desktop-binary .else-dev/desktop-package/else.bot.app/Contents/MacOS/elsebot \
+    --fixture-provider --welcome
 ```
 
-The helper creates a private API HOME, database, desktop profile, and a local
-`Else Verification.app` bundle under `apps/HASH/` in the output directory.
-`desktop-process.json` records its exact executable path for native
-automation. The bundle comes from the same publisher as `scripts/dev.py
-desktop`. It holds a copy of the built binary, so another build cannot
-replace the running desktop. Each run gets a random bundle identifier. After
-the desktop stops, the helper removes that identifier's macOS preferences,
-which macOS can write outside the private HOME. It never installs the app or
-a service.
+The helper creates a private API HOME, database and desktop profile, and runs
+the packaged runner in place. `desktop-process.json` records its PID and path.
+Repackaging replaces that bundle, so package into a separate output directory
+(`scripts/package-desktop.sh /new/dir`) while a session runs. The bundle keeps
+the app's identifier `bot.else.desktop`, so macOS state kept per app outside
+the private HOME (preferences, keychain prompts) is shared with an installed
+else.bot. Use [the Lume workflow](lume.md) when that matters. The helper never
+installs the app or a service, and it opens a window on the host: run it only
+when you operate the host desktop yourself.
 
-Select that exact app bundle when manually operating the host session.
+Use that exact window when manually operating the host session.
 Choose **Connect locally**. With `--welcome`, complete onboarding through
 the actual screen. Without it, the helper seeds onboarding as a fixture.
 The generated server address and key are already loaded in the local card.
@@ -94,39 +114,108 @@ stops its API and removes disposable data. Screenshots, API transcripts, and
 logs remain in the output directory. Its session manifest then becomes stale
 and probes must refuse it.
 
-## Linux arm64 containers
+## Linux
 
-Use the native arm64 SDK image from `infra/e2e/ubuntu.Dockerfile`. Mount a
-filtered source snapshot at `/src` and a private build cache at `/cache`, as
-`scripts/test-e2e.py` does. Never mount the host display or provider homes.
-The API and desktop must both report aarch64 through `file`.
+Supported hosts are Linux amd64 and arm64 with GTK 4.14 or later and
+WebKitGTK 6.0: Debian 13, Ubuntu 24.04 or newer, Arch. Debian 12 and Ubuntu
+22.04 ship an older GTK and can run only the server. Native architecture only.
 
-Inside an owned disposable container, install these desktop packages:
+### Build
+
+Install the build packages, as `install.sh --from-source` does:
 
 ```sh
-apt-get update
-apt-get install -y xvfb openbox xdotool imagemagick mesa-vulkan-drivers dbus-x11 x11-utils fonts-dejavu-core
+sudo apt-get install -y build-essential pkg-config clang libgtk-4-dev libwebkitgtk-6.0-dev
+# Arch: sudo pacman -S --needed base-devel pkgconf clang gtk4 webkitgtk-6.0
+cargo build --workspace --locked --bins
+scripts/package-desktop.sh
 ```
 
-Create a mode-0700 runtime directory. Start a private display and window
-manager. Mesa lavapipe supplies software Vulkan when the container has no GPU.
+`package-desktop.sh` uses `~/.nsh-0.8.1/bin/nsh` (or `NSH`, or the
+installer's `~/.else/toolchain/nsh-0.8.1`); when none reports 0.8.1 it
+downloads the release archive and checks it against `install.sh`'s
+`NSH_SHA256_*`. The `nsh` on a stale PATH may be another version: the script
+ignores it. The result is `.else-dev/desktop-package/else.bot/` with the
+`elsebot` runner, `nsh/`, a `.desktop` file and its icon. `file` must report
+the host architecture for `else-api` and `elsebot`.
+
+### Run against a development API
+
+With a display of your own (never from inside an agent's omabox guard), two
+terminals in this checkout:
+
+```sh
+scripts/dev.py api --session linux-ui
+scripts/dev.py desktop --session linux-ui \
+    --desktop-binary .else-dev/desktop-package/else.bot/elsebot
+```
+
+Without `--desktop-binary`, `dev.py desktop` runs `nsh run App.tsx --target
+linux` from `apps/desktop` with hot reload instead. For agent-driven GUI work
+on an omabox host, `scripts/dev.py run --desktop-binary
+.else-dev/desktop-package/else.bot/elsebot` starts the API and this runner in
+a new isolated box, mounting the package directory read-only, and prints the
+box, the window address and the `omabox shot`/`keys` commands. The window
+class is `bot.else.desktop`. The [visual fixtures](../../../scripts/visual-desktop/README.md)
+build on that for a seeded 24-screenshot set.
+
+### Containers without omabox
+
+Use a Debian 13 or Ubuntu 24.04 arm64 or amd64 image with the build packages
+above, a filtered source snapshot at `/src` and a private build cache at
+`/cache`, as `scripts/test-e2e.py` does. Never mount the host display or
+provider homes. Build inside the container with
+`CARGO_TARGET_DIR=/cache/build`, then package with
+`scripts/package-desktop.sh /cache/desktop-package`.
+
+Inside the owned container, install the display tools:
+
+```sh
+apt-get install -y xvfb openbox xdotool imagemagick dbus-x11 x11-utils at-spi2-core libgl1-mesa-dri fonts-dejavu-core
+```
+
+Create a mode-0700 runtime directory, then start a private display, a session
+bus and a window manager. Mesa's llvmpipe renders GTK when there is no GPU.
 
 ```sh
 mkdir -m 700 /tmp/else-ui-runtime
-export XDG_RUNTIME_DIR=/tmp/else-ui-runtime DISPLAY=:99
-export LIBGL_ALWAYS_SOFTWARE=1 VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
+export XDG_RUNTIME_DIR=/tmp/else-ui-runtime DISPLAY=:99 GDK_BACKEND=x11
 Xvfb :99 -screen 0 1440x1000x24 -nolisten tcp &
 openbox &
-python3 /src/.agents/skills/verify-else/verify.py --session linux-ui \
+dbus-run-session -- python3 /src/.agents/skills/verify-else/verify.py --session linux-ui \
     --backend process --output /tmp/else-ui-evidence \
     --api-binary /cache/build/debug/else-api \
-    --desktop-binary /cache/build/debug/else-desktop --fixture-provider --welcome
+    --desktop-binary /cache/desktop-package/else.bot/elsebot --fixture-provider --welcome
 ```
 
-Follow the same journeys with the container's display driver. Inspect a fresh
-screenshot before every coordinate action. Copy evidence to the host before
-removing only the container you created. Software rendering proves native
-GPUI input and layout, not hardware GPU behavior.
+Take screenshots with `import -window root /tmp/else-ui-evidence/NAME.png`
+and send input with `xdotool` (`search --class bot.else.desktop`, then
+`windowactivate`, `mousemove`, `click`, `type`, `key ctrl+shift+g`). GTK
+exposes its widgets to AT-SPI on the session bus, so labelled controls can be
+found by name instead of coordinates. Inspect a fresh screenshot before every
+coordinate action. Copy evidence to the host before removing only the
+container you created. Software rendering proves input and layout, not GPU
+behavior.
+
+## Drive a development session
+
+On macOS, `nsh test --attach` drives the window of a running `nsh run`
+session (not a packaged runner) with the same steps and queries as `nsh test`:
+
+```sh
+export PATH=$HOME/.nsh-0.8.1/bin:$PATH
+cd apps/desktop
+ELSE_API_URL=... ELSE_OWNER_TOKEN_FILE=... ELSE_DESKTOP_CONFIG_FILE=/tmp/me/desktop.json \
+    nsh run App.tsx --target macos &
+echo 'console.log(app.texts()); await app.press("Connect locally"); await app.screenshot("/tmp/me/now.png")' |
+    nsh test --attach
+```
+
+`scripts/dev.py desktop --session NAME` starts that session with the right
+variables. `nsh run` opens a real window on this Mac, so use it only when you own
+the screen; agents verifying in the
+background use [Lume](lume.md). On Linux, `--attach` does not reach the GTK
+host: use the omabox or container drivers above.
 
 ## Real computers
 

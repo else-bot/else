@@ -1,6 +1,6 @@
 ---
 name: verify-else
-description: Verify else.bot on macOS arm64 and Linux arm64 or amd64 with disposable API journeys, Rust tests, installer checks, and native GPUI input. Use Lume for background macOS desktop verification and independent concurrent worktrees.
+description: Verify else.bot on macOS arm64 and Linux arm64 or amd64 with disposable API journeys, Rust tests, installer checks, and native input into the NSH desktop app. Use Lume for background macOS desktop verification and independent concurrent worktrees.
 ---
 
 # Verify else.bot
@@ -13,8 +13,9 @@ backend. macOS desktop automation uses a headless [Lume guest](lume.md). The iPh
 app runs in the iOS Simulator against a loopback session ([iOS guide](ios.md)).
 Use `--backend process` inside an owned Linux container or VM.
 
-The desktop is the primary user interface. The fast automated driver uses the
-same public HTTP API as the GPUI client. A desktop change also needs the native
+The desktop is the primary user interface: the NSH app in `apps/desktop`,
+packaged with `scripts/package-desktop.sh` ([native desktop guide](native-desktop.md)).
+The fast automated driver uses the same public HTTP API as the desktop client. A desktop change also needs the native
 journey below. Passing API checks does not establish keyboard, layout, or streaming
 rendering behavior.
 
@@ -52,7 +53,7 @@ scripts/dev.py test -p else-api --serial -- wrong_keys_damage_and_existing_datab
 ```
 
 On Linux, use this shared command for Rust tests. It mounts Cargo dependency
-sources and GPUI debug assets, uses private scratch storage, and removes mise
+sources, uses private scratch storage, and removes mise
 shims from the test PATH. Binaries run concurrently with a CPU-based limit,
 overridden by `--jobs N`. Use `--serial` for one binary with one test thread.
 Longer binaries start first using previous run timings. Read `results.json`,
@@ -114,14 +115,16 @@ use [the native desktop guide](native-desktop.md). Both workflows use an
 offline Codex protocol fixture so the actual composer can stream and stop
 without a login.
 
-For Linux omabox desktop verification, build once on the host, then start a private
-session. The following uses the default Cargo target directory; if
-`CARGO_TARGET_DIR` is configured, use the path from
+For Linux omabox desktop verification, build once on the host (GTK 4.14+
+and WebKitGTK 6.0 with their dev packages; see [Linux](native-desktop.md#linux)),
+then start a private session. The following uses the default Cargo target
+directory; if `CARGO_TARGET_DIR` is configured, use the path from
 `cargo metadata --locked --no-deps --format-version 1` and add
 `--ro-bind /absolute/target/path` when creating the box.
 
 ```sh
 cargo build --workspace --locked --bins
+scripts/package-desktop.sh
 omabox up --new --net isolated --json
 ```
 
@@ -132,11 +135,12 @@ Always name the box explicitly; never double-drive another agent's box.
 omabox run -b BOX -d -- python3 .agents/skills/verify-else/verify.py --session native
 omabox wait -b BOX until -- python3 .agents/skills/verify-else/verify.py --probe native
 omabox run -b BOX -- python3 .agents/skills/verify-else/verify.py --probe native
-omabox run -b BOX -d -- sh -c '. "$HOME/else-verification/native/desktop.env"; export ELSE_API_URL ELSE_OWNER_TOKEN_FILE ELSE_DESKTOP_CONFIG_FILE; cd /tmp; exec /absolute/checkout/target/debug/else-desktop'
-omabox wait -b BOX window else-bot
+omabox run -b BOX -d -- sh -c '. "$HOME/else-verification/native/desktop.env"; export ELSE_API_URL ELSE_OWNER_TOKEN_FILE ELSE_DESKTOP_CONFIG_FILE; cd /tmp; exec /absolute/checkout/.else-dev/desktop-package/else.bot/elsebot'
+omabox wait -b BOX window bot.else.desktop
 ```
 
-Replace `/absolute/checkout` with this checkout's absolute path. The desktop
+Replace `/absolute/checkout` with this checkout's absolute path. The runner
+reads `nsh/` beside it, so run it from its package directory. The desktop
 opens on its welcome screen with the session's address and key loaded.
 Choose **Connect locally** to verify and save the connection in the session's
 evidence directory. The session
@@ -193,19 +197,19 @@ For a native category journey, capture the initial window, open the dialog,
 capture the action, type once, submit, and confirm the committed category:
 
 ```sh
-omabox shot -b BOX --window else-bot
-omabox keys -b BOX --window else-bot --wait ctrl+shift+g
-omabox shot -b BOX --window else-bot
-omabox keys -b BOX --window else-bot --wait -t 'Verification category'
-omabox keys -b BOX --window else-bot --wait Return
+omabox shot -b BOX --window bot.else.desktop
+omabox keys -b BOX --window bot.else.desktop --wait ctrl+shift+g
+omabox shot -b BOX --window bot.else.desktop
+omabox keys -b BOX --window bot.else.desktop --wait -t 'Verification category'
+omabox keys -b BOX --window bot.else.desktop --wait Return
 omabox run -b BOX -- python3 .agents/skills/verify-else/verify.py --probe native --path /v1/categories
-omabox shot -b BOX --window else-bot
+omabox shot -b BOX --window bot.else.desktop
 ```
 
 Inspect the screenshots, including the focused category-name field, before
 typing. `keys` exit 0 proves delivery only; the category must appear in both
-the sidebar and the API. GPUI may lack an accessibility tree, so use screenshots
-and the public API. If `--wait` returns 124, inspect before resending anything.
+the sidebar and the API. GTK exposes the app's controls to AT-SPI
+(`omabox tree`), but screenshots and the public API remain the evidence. If `--wait` returns 124, inspect before resending anything.
 Other journeys and entry points are in the feature map.
 
 ## Evidence
