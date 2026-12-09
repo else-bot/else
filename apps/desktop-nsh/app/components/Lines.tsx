@@ -80,6 +80,11 @@ export function Line(props: { bot: string; line: ChatLine }) {
             return <Mail mails={props.line.mails} />;
           case "ask":
             return <AskCard bot={props.bot} ask={props.line.ask!} />;
+          case "divider":
+            return <Divider text={props.line.text} />;
+          case "end":
+            // Where the latest reply ends; the transcript watches it.
+            return <View class="h-px" />;
           default:
             return <Typing />;
         }
@@ -204,6 +209,17 @@ function BotMessage(props: { bot: string; line: ChatLine }) {
           </Text>
         )}
       </If>
+    </View>
+  );
+}
+
+/** "New messages", above the replies unread when the chat opened. */
+function Divider(props: { text: string }) {
+  return (
+    <View class="flex-row items-center gap-3 py-2">
+      <View class="h-px flex-1 bg-primary opacity-60" />
+      <Text class="text-[11px] font-semibold text-primary">{props.text}</Text>
+      <View class="h-px flex-1 bg-primary opacity-60" />
     </View>
   );
 }

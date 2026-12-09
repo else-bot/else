@@ -11,7 +11,7 @@ const NONE: WaitTray = { header: null, waits: [] };
 
 function useTray(bot: string, name: () => string): Accessor<WaitTray> {
   return useScope(
-    () => Chats.open(bot),
+    () => Chats.openReadWhenSeen(bot),
     (lease) => Waits.tray(lease, name()),
     (lease) => Chats.close(lease),
     NONE,

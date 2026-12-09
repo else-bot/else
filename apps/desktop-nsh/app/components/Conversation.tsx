@@ -28,10 +28,11 @@ const EMPTY: ChatState = {
   },
 };
 
-/** Opens `bot`'s chat while the calling component lives; its state, live. */
+/** Opens `bot`'s chat while the calling component lives; its state, live.
+ * A reply is read once its end shows in the transcript (`Chats.seeing`). */
 export function useChat(bot: string): Accessor<ChatState> {
   const chat = useScope(
-    () => Chats.open(bot),
+    () => Chats.openReadWhenSeen(bot),
     (lease) => Chats.state(lease),
     (lease) => Chats.close(lease),
     EMPTY,
@@ -101,6 +102,11 @@ function Transcript(props: { bot: string; lines: ChatLine[] }) {
       alignment="bottom"
       maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 80 }}
       onLoadMoreAtStart={() => loadOlder(props.bot)}
+      onViewableItemsChange={({ changed }) => {
+        // The hairline after the latest reply: its reply's end is in view.
+        const end = changed.find((token) => token.key === "end");
+        if (end) Chats.seeing(props.bot, end.isViewable).catch(() => {});
+      }}
       class="flex-1"
       contentClass="py-4"
       empty={

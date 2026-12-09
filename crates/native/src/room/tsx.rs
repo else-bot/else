@@ -49,6 +49,20 @@ impl Chats {
         super::open(parse_id(&bot, "bot")?)
     }
 
+    /// Opens `bot`'s chat as `open` does, read by sight: a reply is read
+    /// only once its end shows (`seeing`) while the window has the focus,
+    /// and a "New messages" divider sits above what was unread.
+    pub fn open_read_when_seen(bot: String, _cx: &mut ModuleCx) -> Result<Lease, String> {
+        super::open_read_when_seen(parse_id(&bot, "bot")?)
+    }
+
+    /// Whether the transcript's `"end"` line, after the latest reply, is
+    /// in view.
+    pub fn seeing(bot: String, shown: bool, _cx: &mut ModuleCx) -> Result<(), String> {
+        room(parse_id(&bot, "bot")?)?.seeing(shown);
+        Ok(())
+    }
+
     /// Closes the page's `lease`; the last closes the chat. A lease closed
     /// already, or from before a switch of servers, closes nothing.
     pub fn close(lease: Lease, _cx: &mut ModuleCx) {
