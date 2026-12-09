@@ -16,6 +16,7 @@ use crate::launch::{KeyState, Launch, Limits, LocalServer, NoLocal, Phase, Step,
 use crate::local::{Attempt, Card};
 use crate::runtime;
 use crate::updates::{self, Commands, Component, Snapshot, pane};
+use crate::window_frame::{self, Rect, Screen};
 
 fn launch() -> &'static Launch {
     static LAUNCH: OnceLock<Launch> = OnceLock::new();
@@ -577,6 +578,93 @@ impl Updates {
     /// Restarts into the installed app; throws why it cannot.
     pub fn restart(target: String) -> Result<(), String> {
         commands(&target)?.restart()
+    }
+}
+
+/// A display as TSX's `displays()` gives it: its id and its area.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct FrameDisplay {
+    pub id: String,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// Where the main window opens: windowed bounds in screen coordinates.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct FramePlacement {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub full_screen: bool,
+}
+
+/// The connected displays with their CoreGraphics UUIDs, and where the
+/// frame file is: none off macOS or without a profile.
+fn frame_screens(displays: &[FrameDisplay]) -> Option<(std::path::PathBuf, Vec<(String, Screen)>)> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let path = launch().store.as_ref().ok()?.window_path();
+    let uuids = window_frame::display_uuids();
+    let screens = displays
+        .iter()
+        .filter_map(|display| {
+            let uuid = uuids.iter().find(|(id, _)| *id == display.id)?.1;
+            let bounds = Rect {
+                x: display.x as f32,
+                y: display.y as f32,
+                width: display.width as f32,
+                height: display.height as f32,
+            };
+            Some((display.id.clone(), Screen { uuid, bounds }))
+        })
+        .collect();
+    Some((path, screens))
+}
+
+/// The main window's frame on macOS, kept in the GPUI app's
+/// `desktop.window.json`.
+#[module]
+pub struct WindowFrame;
+
+#[module]
+impl WindowFrame {
+    /// Where the window opens, from the saved frame: none off macOS, with
+    /// nothing saved, or when its display is gone.
+    pub fn restore(displays: Vec<FrameDisplay>) -> Option<FramePlacement> {
+        let (path, screens) = frame_screens(&displays)?;
+        let screens: Vec<Screen> = screens.into_iter().map(|(_, screen)| screen).collect();
+        let placed = window_frame::place(window_frame::read(&path)?, &screens)?;
+        Some(FramePlacement {
+            x: f64::from(placed.bounds.x),
+            y: f64::from(placed.bounds.y),
+            width: f64::from(placed.bounds.width),
+            height: f64::from(placed.bounds.height),
+            full_screen: placed.full_screen,
+        })
+    }
+
+    /// Saves the window's frame on display `display` (one of `displays`).
+    pub fn remember(placement: FramePlacement, display: String, displays: Vec<FrameDisplay>) {
+        let Some((path, screens)) = frame_screens(&displays) else {
+            return;
+        };
+        let Some((_, screen)) = screens.into_iter().find(|(id, _)| *id == display) else {
+            return;
+        };
+        let bounds = Rect {
+            x: placement.x as f32,
+            y: placement.y as f32,
+            width: placement.width as f32,
+            height: placement.height as f32,
+        };
+        let frame = window_frame::Frame::capture(bounds, placement.full_screen, screen);
+        // As in the GPUI app, a frame that cannot be saved only opens the
+        // window at its default place next time.
+        let _ = window_frame::save(&path, frame);
     }
 }
 
