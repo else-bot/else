@@ -179,8 +179,11 @@ pub struct ChatState {
     pub problem: Option<String>,
     /// The transcript, oldest first, then the asks and the typing line.
     pub lines: Vec<ChatLine>,
-    /// A turn is at work: Stop stops it.
+    /// A turn is at work or waits: Stop Work stops it.
     pub busy: bool,
+    /// The composer's Stop button: `"hidden"`, `"ready"` or `"stopping"`
+    /// (only while a turn is at work, not while it waits).
+    pub stop: String,
     /// Why loading earlier messages failed.
     pub notice: Option<String>,
     /// The composer.
@@ -423,6 +426,7 @@ impl Room {
                     };
                     let mut lines = Vec::new();
                     let mut busy = false;
+                    let mut stop = conversation::StopButton::Hidden;
                     if let Some(conversation) = chat.conversation() {
                         let rows = conversation::fold::quiet(
                             conversation::rows(conversation),
@@ -450,6 +454,7 @@ impl Room {
                             });
                         }
                         busy = conversation::active_request(conversation).is_some();
+                        stop = conversation::stop_button(conversation);
                     }
                     let notice = room.gap.with(|gap| match gap {
                         GapLoad::Failed(why) => Some(why.clone()),
@@ -460,6 +465,7 @@ impl Room {
                         problem,
                         lines,
                         busy,
+                        stop: stop.as_str().to_owned(),
                         notice,
                         composer: composer_item(&room),
                     }
