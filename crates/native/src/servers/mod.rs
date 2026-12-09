@@ -1114,8 +1114,7 @@ impl Servers {
             session::disconnect();
             crate::tsx::reset_list_view();
         } else {
-            commit(|r| r.remove(id))?;
-            let _ = std::fs::remove_dir_all(session::files_dir(saved.profile.origin.as_str()));
+            session::forget_server(saved.profile.origin.as_str())?;
         }
         let store = store()?;
         let mut cache = icon_cache().get_untracked();
