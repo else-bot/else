@@ -12,11 +12,11 @@ import { Note, Problem } from "../ui/Text";
 export function PageHeading(props: { title: string; description: string; actions?: JSX.Element }) {
   return (
     <View class="flex-row items-start gap-3">
-      <View class="flex-1 gap-1">
-        <Text role="header" class="text-[15px] font-semibold text-foreground">
+      <View class="flex-1 gap-2">
+        <Text role="header" class="text-xl leading-7 font-semibold text-foreground">
           {props.title}
         </Text>
-        <Note text={props.description} />
+        <Text class="max-w-[480px] text-sm text-muted-foreground">{props.description}</Text>
       </View>
       <If when={props.actions}>{(actions) => <View class="flex-row gap-2">{actions()}</View>}</If>
     </View>

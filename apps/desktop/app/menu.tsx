@@ -7,6 +7,7 @@ import { link } from "else-native/session";
 import { openSettings } from "./settings/sheet";
 import {
   deletable,
+  movable,
   deleteBot,
   details,
   loadOlder,
@@ -60,7 +61,7 @@ export function menuItems(): MenuItem[] {
       submenu: [
         { label: "New Bot", shortcut: "mod+shift+n", disabled: !connected, onSelect: newBot },
         { label: "New Category", shortcut: "mod+shift+g", disabled: !connected, onSelect: newCategory },
-        { label: "Move to Category…", shortcut: "mod+shift+m", disabled: noBot, onSelect: () => moveToCategory() },
+        { label: "Move to Category…", shortcut: "mod+shift+m", disabled: noBot || !movable(bot), onSelect: () => moveToCategory() },
         { type: "separator" },
         { label: "Load Older Messages", shortcut: "mod+shift+up", disabled: noBot, onSelect: () => loadOlder() },
         { label: "Stop Work", shortcut: "mod+shift+x", disabled: noBot, onSelect: () => stopWork() },

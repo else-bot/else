@@ -53,12 +53,7 @@ function Body() {
           <Text role="header" class="text-[15px] font-semibold leading-5 text-popover-foreground">
             Settings
           </Text>
-          <Text class="text-xs text-muted-foreground line-clamp-1">
-            {(() => {
-              const server = activeServer();
-              return server ? `${server.name} · ${server.host}` : "";
-            })()}
-          </Text>
+          <ServerIdentity />
         </View>
         <Button
           label="Esc"
@@ -100,9 +95,9 @@ function Group(props: { title: string; sections: Section[]; first?: boolean }) {
   return (
     <>
       <Text
-        class={`px-2 pb-2 text-[11px] font-semibold tracking-wide text-muted-foreground ${props.first ? "pt-1" : "pt-6"} line-clamp-1`}
+        class={`px-2 pb-2 text-xs font-medium text-muted-foreground/90 ${props.first ? "pt-1" : "pt-6"} line-clamp-1`}
       >
-        {props.title.toUpperCase()}
+        {props.title}
       </Text>
       {props.sections.map((section) => (
         <NavItem section={section} />
@@ -124,9 +119,37 @@ function NavItem(props: { section: Section }) {
       }`}
     >
       <Icon name={props.section.icon} tone={chosen() ? "foreground" : "muted"} size="md" />
-      <Text class={`text-[13px] ${chosen() ? "font-medium text-foreground" : "text-foreground"}`}>
+      <Text class={`text-sm ${chosen() ? "font-medium text-foreground" : "text-foreground"}`}>
         {props.section.title}
       </Text>
     </BaseButton>
+  );
+}
+
+/** "Editing settings on" the server in use, its health dot and its
+ * address, as the GPUI app's header has it. */
+function ServerIdentity() {
+  const dot = (health: string) =>
+    health === "online"
+      ? "bg-success"
+      : health === "unauthorized" || health === "incompatible"
+        ? "bg-warning"
+        : health === "offline"
+          ? "bg-destructive"
+          : "bg-muted-foreground";
+  return (
+    <If when={activeServer()}>
+      {(server) => (
+        <View
+          class="flex-row items-center gap-1.5"
+          accessibilityLabel={`Editing settings on ${server().name}. ${server().origin}. ${server().status}`}
+        >
+          <Text class="text-xs leading-4 text-muted-foreground">Editing settings on</Text>
+          <Text class="max-w-[220px] text-xs leading-4 font-medium text-foreground line-clamp-1">{server().name}</Text>
+          <View class={`size-1.5 rounded-full ${dot(server().health)}`} />
+          <Text class="min-w-0 flex-1 pl-1 text-xs leading-4 text-foreground/60 line-clamp-1">{server().origin}</Text>
+        </View>
+      )}
+    </If>
   );
 }
