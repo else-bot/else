@@ -33,10 +33,6 @@ tokio-tungstenite = { workspace = true, features = ["rustls-tls-native-roots"] }
 url = "2.5.8"
 uuid = { workspace = true, features = ["v4", "serde"] }
 
-[features]
-# Test helpers for the apps' own tests.
-testing = []
-
 [dev-dependencies]
 axum = { workspace = true, features = ["http1", "tokio", "json"] }
 tokio = { workspace = true, features = ["io-util", "net"] }
