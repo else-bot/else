@@ -5,7 +5,10 @@
 
 use else_client::mention::{MentionQuery, Registry, find, find_in_markdown};
 use else_wire::bots::Bot;
+use nsh_core::prelude::*;
 use uuid::Uuid;
+
+use crate::session;
 
 /// An owner's plain message cut at its mentions: each piece with whether
 /// it is a mention, to show in bold. Nothing else in the text changes.
@@ -95,6 +98,67 @@ pub fn pick_range(
             utf16_len(&text[..query.range.start]),
             utf16_len(&text[..query.range.end]),
         )
+    })
+}
+
+/// A bot a mention being typed can name.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct MentionOffer {
+    /// The bot.
+    pub id: String,
+    /// Its name.
+    pub name: String,
+    /// Its avatar's shape.
+    pub avatar_shape: String,
+    /// Its avatar's color.
+    pub avatar_color: String,
+}
+
+/// The bots offered for the mention typed at the caret of `text`, at most
+/// five; none for a selection that is not a caret.
+pub fn mention_offers(text: &str, start: u32, end: u32) -> Vec<MentionOffer> {
+    let Some(query) = query_at(text, (start, end)) else {
+        return Vec::new();
+    };
+    session::bots().with_untracked(|b| {
+        offered_bots(&query, &b.list)
+            .into_iter()
+            .map(|bot: Bot| MentionOffer {
+                id: bot.id.to_string(),
+                name: bot.name.clone(),
+                avatar_shape: crate::tsx::wire_name(&bot.avatar.shape),
+                avatar_color: crate::tsx::wire_name(&bot.avatar.color),
+            })
+            .collect()
+    })
+}
+
+/// `text` with the mention typed at the caret replaced by `bot`'s name and
+/// a space, and the caret after it (UTF-16 units); none when the field moved
+/// on and no longer offers that bot.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct Picked {
+    /// The new text.
+    pub text: String,
+    /// Where the caret goes.
+    pub caret: u32,
+}
+
+/// Writes `bot`'s name in place of the mention typed at the caret.
+pub fn pick_mention(text: &str, start: u32, end: u32, bot: Uuid) -> Option<Picked> {
+    let name = session::bots().with_untracked(|b| {
+        let range = pick_range(text, (start, end), bot, &b.list)?;
+        let name = b.list.iter().find(|it| it.id == bot)?.name.clone();
+        Some((range, name))
+    });
+    let ((from, to), name) = name?;
+    let inserted = format!("@{name} ");
+    let mut out = text.to_owned();
+    let (a, b) = (byte_at(text, from)?, byte_at(text, to)?);
+    out.replace_range(a..b, &inserted);
+    Some(Picked {
+        text: out,
+        caret: from + utf16_len(&inserted),
     })
 }
 

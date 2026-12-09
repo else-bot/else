@@ -605,8 +605,8 @@ impl Chats {
         start: f64,
         end: f64,
         _cx: &mut ModuleCx,
-    ) -> Vec<crate::room::MentionOffer> {
-        crate::room::mention_offers(&text, start as u32, end as u32)
+    ) -> Vec<crate::mentions::MentionOffer> {
+        crate::mentions::mention_offers(&text, start as u32, end as u32)
     }
 
     /// `text` with `bot`'s name in place of the mention typed at the caret,
@@ -617,8 +617,8 @@ impl Chats {
         end: f64,
         bot: String,
         _cx: &mut ModuleCx,
-    ) -> Result<Option<crate::room::Picked>, String> {
-        Ok(crate::room::pick_mention(
+    ) -> Result<Option<crate::mentions::Picked>, String> {
+        Ok(crate::mentions::pick_mention(
             &text,
             start as u32,
             end as u32,
