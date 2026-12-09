@@ -4,6 +4,7 @@
 import { cleanup, effect } from "nsh";
 import { Menu, type MenuItem } from "nsh/desktop";
 import { link } from "else-native/session";
+import { openSettings } from "./settings/sheet";
 import {
   deletable,
   deleteBot,
@@ -28,6 +29,8 @@ export function menuItems(): MenuItem[] {
       label: "else.bot",
       submenu: [
         { role: "about", label: "About else.bot" },
+        { type: "separator" },
+        { label: "Settings…", shortcut: "mod+,", disabled: !connected, onSelect: () => openSettings() },
         { type: "separator" },
         { label: "Bot Details", shortcut: "mod+shift+b", checked: details(), disabled: noBot, onSelect: toggleDetails },
         { type: "separator" },

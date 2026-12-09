@@ -9,6 +9,7 @@ import { Dialogs } from "../components/Dialogs";
 import { Sidebar } from "../components/Sidebar";
 import { Conversation, NoConversation } from "../components/Conversation";
 import { DetailsPanel } from "../panels/DetailsPanel";
+import { SettingsSheet } from "../settings/SettingsSheet";
 import { details, keepSelection, resetWindow, select, selected, setDetails } from "../store";
 
 export function Shell() {
@@ -55,6 +56,7 @@ export function Shell() {
         </ResizablePanel>
       </ResizablePanelGroup>
       <Dialogs />
+      <SettingsSheet />
     </View>
   );
 }
