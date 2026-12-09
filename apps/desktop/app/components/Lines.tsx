@@ -211,9 +211,14 @@ export const replyClasses = {
   codeBlock: "rounded-(--radius) bg-muted",
   codeBlockHeader: "px-3 pt-2",
   codeBlockCode: "p-3 text-[13px] leading-5",
-  table: "rounded-(--radius) border border-border",
-  tableHead: "bg-muted",
-  tableCell: "border-t border-border px-3 py-1.5",
+  // Tables as the GPUI app draws them: no frame or fill, a rule under
+  // each row, the header in a quieter tone.
+  table: "bg-transparent",
+  tableGrid: "border-0 bg-transparent",
+  tableHead: "bg-transparent",
+  tableRow: "bg-transparent",
+  tableCell: "border-0 border-b border-border bg-transparent py-2 pl-0 pr-4",
+  tableHeaderCell: "font-medium text-muted-foreground",
   blockquote: "border-l-[3px] border-border pl-3 text-muted-foreground",
   link: "text-primary",
 };

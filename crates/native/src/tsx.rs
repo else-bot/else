@@ -50,6 +50,14 @@ pub struct BotItem {
     pub subtitle: String,
     /// It waits on the owner.
     pub needs_you: bool,
+    /// What it waits for (`"answer"`, `"approval"`, `"takeover"`,
+    /// `"credentials"`), empty while it does not wait on the owner.
+    pub need: String,
+    /// That in words ("Needs approval"), empty while it does not wait.
+    pub need_label: String,
+    /// How long it has waited on the owner ("25d"), empty while it does not
+    /// wait, when the server does not say since when, and for the main bot.
+    pub waited: String,
     /// Its last reply failed or its outcome is unknown.
     pub problem: bool,
     /// It is the server's main bot, which cannot be deleted.
@@ -79,6 +87,19 @@ impl BotItem {
             name: row.name.clone(),
             subtitle: row.subtitle(),
             needs_you: row.needs_you(),
+            need: row
+                .need()
+                .map(|need| need.name().to_owned())
+                .unwrap_or_default(),
+            need_label: row
+                .need()
+                .map(|need| need.label().to_owned())
+                .unwrap_or_default(),
+            waited: row
+                .waiting_since
+                .filter(|_| main != Some(row.id))
+                .map(|since| crate::bots::waited(since, Utc::now()))
+                .unwrap_or_default(),
             problem: matches!(row.status, Status::Problem(_)),
             main: main == Some(row.id),
             working: row.status == Status::Working,

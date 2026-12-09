@@ -1,9 +1,10 @@
 // Text roles the app repeats: a section's label, a quiet note, a problem.
 import { Text } from "nsh";
 
-/** A small, quiet label over a group ("ROUTINES"). */
+/** A small, quiet label over a group ("Routines"), as the GPUI app's
+ * `section_label`. */
 export function SectionLabel(props: { text: string }) {
-  return <Text class="text-[11px] font-semibold tracking-wide text-muted-foreground">{props.text.toUpperCase()}</Text>;
+  return <Text class="text-xs font-medium text-muted-foreground/90">{props.text}</Text>;
 }
 
 /** A quiet line of explanation. */

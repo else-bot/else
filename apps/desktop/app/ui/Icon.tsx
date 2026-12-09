@@ -2,6 +2,10 @@
 // theme token so they follow the appearance.
 import { Image, token } from "nsh";
 import arrowUp from "../../assets/icons/arrow-up.svg";
+import badgeCheck from "../../assets/icons/badge-check.svg";
+import circleQuestionMark from "../../assets/icons/circle-question-mark.svg";
+import lockKeyhole from "../../assets/icons/lock-keyhole.svg";
+import settings from "../../assets/icons/settings.svg";
 import bellOff from "../../assets/icons/bell-off.svg";
 import check from "../../assets/icons/check.svg";
 import chevronDown from "../../assets/icons/chevron-down.svg";
@@ -99,6 +103,12 @@ const ICONS = {
   folder,
   users,
   "arrow-right": arrowRight,
+  // What a waiting bot needs, in the sidebar.
+  "badge-check": badgeCheck,
+  "circle-question-mark": circleQuestionMark,
+  "lock-keyhole": lockKeyhole,
+  // The sidebar's Settings button.
+  settings,
   // The Settings sheet's.
   "cloud-upload": cloudUpload,
   cpu,
