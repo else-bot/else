@@ -9,6 +9,7 @@ import { details, finding, loadOlder, toggleDetails, toggleFind } from "../store
 import { IconButton } from "../ui/Button";
 import { Composer } from "./Composer";
 import { FindBar } from "./FindBar";
+import { PauseStrip } from "./PauseStrip";
 import { Line } from "./Lines";
 import { flash, revealRequest } from "./reveal";
 import { WaitsTray } from "./Waits";
@@ -95,6 +96,7 @@ export function Conversation(props: { bot: string }) {
           </View>
         )}
       </If>
+      <PauseStrip />
       <WaitsTray bot={props.bot} name={name()} />
       <Composer bot={props.bot} state={chat()} />
     </View>

@@ -154,6 +154,7 @@ fn use_server(profile: Profile, client: Arc<Client>) {
     batch(|| {
         bots().set(Bots::default());
         live_state().set(LiveState::Connecting);
+        crate::pause::pause().set(crate::pause::Pause::Hidden);
         link().set(Link::Connected(server));
     });
 }
@@ -189,6 +190,7 @@ fn clear() {
     batch(|| {
         bots().set(Bots::default());
         live_state().set(LiveState::Connecting);
+        crate::pause::pause().set(crate::pause::Pause::Hidden);
         link().set(Link::None);
     });
 }
@@ -428,8 +430,7 @@ fn handle(server: &Rc<Server>, event: LiveEvent) {
         }
         LiveEvent::Unauthorized => live_state().set(LiveState::Unauthorized),
         LiveEvent::Bots(list) => bots().set(Bots::of(list)),
-        // The phone shows no maintenance banner yet.
-        LiveEvent::ServerPause(_) => {}
+        LiveEvent::ServerPause(pause) => crate::pause::reported(pause.as_ref()),
         LiveEvent::Bot { bot, message } => {
             let Some(chat) = server.chat(bot) else {
                 return;
