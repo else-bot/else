@@ -54,12 +54,17 @@ enum Command {
     },
     /// Move an existing bot computer to a new guest image, keeping its files,
     /// environments, browser profile, and network profile (--network picks
-    /// another); the old computer is kept stopped
+    /// another); the old computer is kept stopped. --from-disk reads its disk
+    /// without booting it and rebuilds it on IMAGE (its own by default) for
+    /// this host, for a computer restored from another CPU architecture
     UpgradeComputer {
         bot_id: String,
-        image: String,
+        #[arg(required_unless_present = "from_disk")]
+        image: Option<String>,
         #[arg(long, value_name = "PROFILE")]
         network: Option<String>,
+        #[arg(long)]
+        from_disk: bool,
     },
     /// Switch a bot back to the computer its last upgrade replaced
     RollbackComputer { bot_id: String },
@@ -173,8 +178,18 @@ fn main() -> ExitCode {
             bot_id,
             image,
             network,
-        } => run_upgrade_computer(&bot_id, Some(&image), network.as_deref()),
-        Command::RollbackComputer { bot_id } => run_upgrade_computer(&bot_id, None, None),
+            from_disk,
+        } => {
+            let change = match (image, from_disk) {
+                (image, true) => Change::FromDisk(image),
+                (Some(image), false) => Change::Image(image),
+                (None, false) => unreachable!("clap requires an image without --from-disk"),
+            };
+            run_upgrade_computer(&bot_id, change, network.as_deref())
+        }
+        Command::RollbackComputer { bot_id } => {
+            run_upgrade_computer(&bot_id, Change::Rollback, None)
+        }
         Command::Setup => run_setup(),
         Command::Reset { .. } => run_reset(true),
         Command::RemoveState { .. } => run_reset(false),
@@ -296,14 +311,17 @@ fn run_backup(database_only: bool) -> anyhow::Result<()> {
     })
 }
 
-/// Upgrade (with an image) or roll back a bot's computer. The API must be
-/// stopped: its singleton lock is taken here, so nothing uses the computer
-/// meanwhile.
-fn run_upgrade_computer(
-    bot: &str,
-    image: Option<&str>,
-    network: Option<&str>,
-) -> anyhow::Result<()> {
+/// What `run_upgrade_computer` does to a bot's computer.
+enum Change {
+    Image(String),
+    FromDisk(Option<String>),
+    Rollback,
+}
+
+/// Upgrade, rebuild from its disk, or roll back a bot's computer. The API
+/// must be stopped: its singleton lock is taken here, so nothing uses the
+/// computer meanwhile.
+fn run_upgrade_computer(bot: &str, change: Change, network: Option<&str>) -> anyhow::Result<()> {
     let bot_id: uuid::Uuid = bot.parse().context("the bot ID is not a UUID")?;
     let config = load_config()?;
     let _lock =
@@ -315,23 +333,24 @@ fn run_upgrade_computer(
             else_api::runtime::Computers::Unavailable(reason) => anyhow::bail!(reason),
         };
         manager.settle_offline(bot_id).await?;
-        let report = match image {
-            Some(image) => manager.upgrade_image(bot_id, image, network).await?,
-            None => manager.rollback_upgrade(bot_id).await?,
+        let (report, done) = match &change {
+            Change::Image(image) => (
+                manager.upgrade_image(bot_id, image, network).await?,
+                "upgraded",
+            ),
+            Change::FromDisk(image) => (
+                manager
+                    .upgrade_from_disk(bot_id, image.as_deref(), network)
+                    .await?,
+                "rebuilt from its disk",
+            ),
+            Change::Rollback => (manager.rollback_upgrade(bot_id).await?, "rolled back"),
         };
         println!(
-            "{} {} -> {} ({} -> {})",
-            if image.is_some() {
-                "upgraded"
-            } else {
-                "rolled back"
-            },
-            report.from_runtime_name,
-            report.to_runtime_name,
-            report.from_image,
-            report.to_image,
+            "{done} {} -> {} ({} -> {})",
+            report.from_runtime_name, report.to_runtime_name, report.from_image, report.to_image,
         );
-        if image.is_some() {
+        if !matches!(change, Change::Rollback) {
             println!(
                 "copied {} bytes (SHA-256 {}); the previous computer is kept stopped",
                 report.data_bytes, report.data_sha256
@@ -478,6 +497,23 @@ fn run_restore(set_dir: &str, target: &str, new_data_dir: Option<&str>) -> anyho
         }
         println!("migration version: {}", report.migration_version);
         println!("coverage: {}", report.manifest.coverage.note);
+        let host = else_api::computers::runtime::host_arch();
+        for computer in &report.foreign_computers {
+            println!(
+                "warning: bot {bot}'s computer was built for {arch}, and this host is {host}; \
+                 none of its programs run here. With the API pointed at the new database and \
+                 directory, and stopped, run: else-api upgrade-computer --from-disk {bot}",
+                bot = computer.bot_id,
+                arch = computer.arch,
+            );
+        }
+        for (image, error) in &report.stale_images {
+            println!(
+                "warning: {image} could not be fetched for {host} ({error}); new computers \
+                 would use the restored copy until `else-api upgrade-computer --from-disk` \
+                 fetches it"
+            );
+        }
         anyhow::Ok(())
     });
     if let Err(err) = &result {
@@ -732,7 +768,22 @@ mod tests {
         assert!(parse(&[]).unwrap().command.is_none());
         assert!(matches!(
             parse(&["upgrade-computer", "b", "img", "--network", "p"]).unwrap().command,
-            Some(Command::UpgradeComputer { network: Some(p), .. }) if p == "p"
+            Some(Command::UpgradeComputer { network: Some(p), from_disk: false, .. }) if p == "p"
+        ));
+        assert!(matches!(
+            parse(&["upgrade-computer", "--from-disk", "b"])
+                .unwrap()
+                .command,
+            Some(Command::UpgradeComputer {
+                image: None,
+                from_disk: true,
+                ..
+            })
+        ));
+        assert!(parse(&["upgrade-computer", "b"]).is_err());
+        assert!(matches!(
+            parse(&["upgrade-computer", "--from-disk", "b", "img"]).unwrap().command,
+            Some(Command::UpgradeComputer { image: Some(i), from_disk: true, .. }) if i == "img"
         ));
         assert!(matches!(
             parse(&["context", "delegated-routine-task"])

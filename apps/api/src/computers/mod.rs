@@ -47,7 +47,9 @@ use crate::db::turns::UNFINISHED_STATUSES;
 use sqlx::{SqliteConnection, SqlitePool};
 use uuid::Uuid;
 
-pub use runtime::{ComputerRuntime, ExecOutput, Mount, RuntimeError, RuntimeState, Spec};
+pub use runtime::{
+    ComputerRuntime, DiskFormat, ExecOutput, Mount, ReadOnlyDisk, RuntimeError, RuntimeState, Spec,
+};
 pub use state::{Desired, Observed, UpgradeState};
 use state::{Transition, Wake};
 
@@ -636,6 +638,7 @@ impl ComputerManager {
                                     ports,
                                     files,
                                     mounts,
+                                    disk: None,
                                 })
                                 .await
                         }

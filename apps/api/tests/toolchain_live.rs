@@ -438,6 +438,7 @@ async fn toolchain_projects_persist_and_restore() {
             ports: Vec::new(),
             files: Vec::new(),
             mounts: Vec::new(),
+            disk: None,
         },
     )
     .await

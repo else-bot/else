@@ -364,6 +364,54 @@ async fn a_computer_archive_without_its_image_must_follow_one_that_has_it() {
     assert!(err.to_string().contains("without its image"), "{err}");
 }
 
+/// A set from a host of another CPU architecture restores, names each
+/// computer whose programs will not run here, and fetches their image
+/// again for this host. A set from this architecture reports nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restore_from_another_architecture_names_each_computer() {
+    let host = else_api::computers::runtime::host_arch();
+    let foreign = if host == "amd64" { "arm64" } else { "amd64" };
+    for (arch, name) in [(foreign, "restored-foreign"), (host, "restored-native")] {
+        let s = setup_with(true).await;
+        *s.fake.image_arch.lock().unwrap() = Some(arch.to_owned());
+        let (a, b) = computers_with_projects(&s).await;
+        let summary = worker(&s, common::SETTLE).run_once().await.unwrap();
+        let fresh = Arc::new(Fake::default());
+        let new_dir = s.dir.path().join(name);
+        std::fs::create_dir(&new_dir).unwrap();
+        let target = Target::new(&s.app);
+        let report = restore(RestoreRequest {
+            set_dir: &summary.path,
+            key: &key(),
+            server: &target.params,
+            target_database: &target.name,
+            staging_parent: &s.dir.path().join("staging"),
+            max_bytes: 1 << 30,
+            computers: Some(ComputerTarget {
+                runtime: Some(fresh.clone()),
+                data_dir: &new_dir,
+            }),
+        })
+        .await
+        .unwrap();
+        let mut named: Vec<(Uuid, String)> = report
+            .foreign_computers
+            .iter()
+            .map(|c| (c.bot_id, c.arch.clone()))
+            .collect();
+        named.sort();
+        let refreshed = fresh.refreshed.lock().unwrap().clone();
+        if arch == host {
+            assert_eq!((named, refreshed), (Vec::new(), Vec::<String>::new()));
+        } else {
+            let mut expected = vec![(a, foreign.to_owned()), (b, foreign.to_owned())];
+            expected.sort();
+            assert_eq!((named, refreshed), (expected, vec![PINNED.to_owned()]));
+        }
+        assert!(report.stale_images.is_empty());
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn computers_from_a_tag_keep_their_own_image() {
     let s = setup_image(true, "python:3.12-slim").await;

@@ -72,6 +72,51 @@ pub struct RestoreReport {
     pub manifest: Manifest,
     /// The database's newest migration after restore.
     pub migration_version: i64,
+    /// Restored computers whose programs cannot run on this host.
+    pub foreign_computers: Vec<ForeignComputer>,
+    /// Images new computers would still take from another architecture's
+    /// copy, with why fetching them for this host failed.
+    pub stale_images: Vec<(String, String)>,
+}
+
+/// A restored computer built for a CPU architecture other than this host's.
+/// It boots, but none of its programs run, until
+/// `else-api upgrade-computer --from-disk` moves its data to the same image
+/// built for this host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForeignComputer {
+    pub bot_id: uuid::Uuid,
+    pub arch: String,
+}
+
+/// The OCI architecture of the image a computer disk archive carries, from
+/// the image configuration in it; `None` when it carries no image.
+pub fn archive_arch(archive: &Path) -> std::io::Result<Option<String>> {
+    #[derive(serde::Deserialize)]
+    struct Cached {
+        raw_config_json: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct Config {
+        architecture: String,
+    }
+    let file = std::fs::File::open(archive)?;
+    let mut tar = tar::Archive::new(zstd::Decoder::new(file)?);
+    for entry in tar.entries()? {
+        let mut entry = entry?;
+        let path = entry.path()?;
+        if !(path.starts_with("images/manifests") && path.extension().is_some_and(|e| e == "json"))
+        {
+            continue;
+        }
+        let mut json = String::new();
+        (&mut entry).take(1 << 20).read_to_string(&mut json)?;
+        let config = serde_json::from_str::<Cached>(&json)
+            .and_then(|cached| serde_json::from_str::<Config>(&cached.raw_config_json))
+            .map_err(std::io::Error::other)?;
+        return Ok(Some(config.architecture));
+    }
+    Ok(None)
 }
 
 fn clean_stale(parent: &Path) -> Result<(), BackupError> {
@@ -433,23 +478,26 @@ pub async fn restore(request: RestoreRequest<'_>) -> Result<RestoreReport, Backu
         let _ = std::fs::remove_file(path);
         return Err(BackupError::io(path.display(), e));
     }
-    let mut restored = load_and_check(&request, &manifest).await;
+    let checked = load_and_check(&request, &manifest).await;
     let _ = std::fs::remove_file(&dump);
-    if restored.is_ok()
-        && let Err(err) = restore_computers(&request, &manifest, &identity, &staging).await
-    {
-        restored = Err(err);
-    }
+    let restored = match checked {
+        Ok(version) => restore_computers(&request, &manifest, &identity, &staging)
+            .await
+            .map(|arch| (version, arch)),
+        Err(err) => Err(err),
+    };
     if restored.is_err() {
         for suffix in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
         }
     }
-    let migration_version = restored?;
+    let (migration_version, arch) = restored?;
     Ok(RestoreReport {
         set_id: manifest.set_id.clone(),
         manifest,
         migration_version,
+        foreign_computers: arch.computers,
+        stale_images: arch.stale_images,
     })
 }
 
@@ -532,14 +580,23 @@ async fn load_and_check(
     Ok(version)
 }
 
+/// Restored computers built for another architecture, and the images that
+/// could not be fetched again for this one.
+#[derive(Debug, Default)]
+struct CrossArch {
+    computers: Vec<ForeignComputer>,
+    stale_images: Vec<(String, String)>,
+}
+
 async fn restore_computers(
     request: &RestoreRequest<'_>,
     manifest: &Manifest,
     identity: &age::x25519::Identity,
     staging: &Path,
-) -> Result<(), BackupError> {
+) -> Result<CrossArch, BackupError> {
     let mut restored = Vec::new();
     let mut attempted: Vec<String> = Vec::new();
+    let mut arch = CrossArch::default();
     let result = restore_runtime(
         request,
         manifest,
@@ -547,6 +604,7 @@ async fn restore_computers(
         staging,
         &mut restored,
         &mut attempted,
+        &mut arch,
     )
     .await;
     if let Err(err) = result {
@@ -568,7 +626,8 @@ async fn restore_computers(
         }
         return Err(err);
     }
-    reconcile(request, manifest, &restored).await
+    reconcile(request, manifest, &restored).await?;
+    Ok(arch)
 }
 
 async fn restore_runtime(
@@ -578,8 +637,11 @@ async fn restore_runtime(
     staging: &Path,
     restored: &mut Vec<uuid::Uuid>,
     attempted: &mut Vec<String>,
+    cross_arch: &mut CrossArch,
 ) -> Result<(), BackupError> {
     if let Some(target) = &request.computers {
+        let host = crate::computers::runtime::host_arch();
+        let mut image_arch = std::collections::HashMap::new();
         if let Some(artifact) = manifest
             .artifacts
             .iter()
@@ -637,6 +699,22 @@ async fn restore_runtime(
                 .expect("validated");
             let plain = staging.join(format!("vm-{bot}.msb"));
             decrypt_artifact(request.set_dir, artifact, identity, &plain).await?;
+            if entry.carries_image {
+                let path = plain.clone();
+                match tokio::task::spawn_blocking(move || archive_arch(&path)).await {
+                    Ok(Ok(Some(arch))) => {
+                        image_arch.insert(entry.image.clone(), arch);
+                    }
+                    Ok(Ok(None)) => {}
+                    Ok(Err(err)) => tracing::warn!(
+                        bot = %bot, error = %err,
+                        "the computer archive's image architecture is unreadable"
+                    ),
+                    Err(err) => {
+                        tracing::warn!(bot = %bot, error = %err, "reading the image architecture")
+                    }
+                }
+            }
             let spec = crate::computers::Spec {
                 name: entry.runtime_name.clone(),
                 image: entry.image.clone(),
@@ -663,6 +741,7 @@ async fn restore_runtime(
                     }
                     None => Vec::new(),
                 },
+                disk: None,
             };
             let runtime = target
                 .runtime
@@ -689,7 +768,24 @@ async fn restore_runtime(
                     .and_then(|()| file.sync_all())
                     .map_err(|e| BackupError::io(path.display(), e))?;
             }
+            if let Some(arch) = image_arch.get(&entry.image).filter(|a| *a != host) {
+                cross_arch.computers.push(ForeignComputer {
+                    bot_id: bot,
+                    arch: arch.clone(),
+                });
+            }
             restored.push(bot);
+        }
+        let runtime = target.runtime.as_ref();
+        for (image, _) in image_arch.iter().filter(|(_, arch)| *arch != host) {
+            if let Some(Err(err)) = match runtime {
+                Some(runtime) => Some(runtime.refresh_image(image).await),
+                None => None,
+            } {
+                cross_arch
+                    .stale_images
+                    .push((image.clone(), err.to_string()));
+            }
         }
     }
     Ok(())
@@ -716,4 +812,45 @@ async fn reconcile(
     tx.commit().await?;
     conn.close().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn archive(entries: &[(&str, &[u8])]) -> tempfile::NamedTempFile {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let mut tar = tar::Builder::new(zstd::Encoder::new(file.reopen().unwrap(), 0).unwrap());
+        for (path, data) in entries {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(data.len() as u64);
+            header.set_mode(0o644);
+            tar.append_data(&mut header, path, *data).unwrap();
+        }
+        tar.into_inner().unwrap().finish().unwrap();
+        file
+    }
+
+    /// The layout `msb snapshot export --with-image` v0.7.13 writes: the
+    /// disk layer, then the image's cached manifest, whose configuration
+    /// names the architecture.
+    #[test]
+    fn a_disk_archive_names_its_image_architecture() {
+        let manifest = br#"{"manifest_digest":"sha256:d4de","raw_config_json":"{\"architecture\":\"arm64\",\"os\":\"linux\",\"variant\":\"v8\"}","layers":[]}"#;
+        let carried = archive(&[
+            ("snapshots/snap_a/snapshot.json", b"{}"),
+            ("layers/layer_b.raw", &[0; 4096]),
+            ("images/manifests/75be9c.json", manifest),
+            ("archive.json", b"{}"),
+        ]);
+        assert_eq!(
+            archive_arch(carried.path()).unwrap().as_deref(),
+            Some("arm64")
+        );
+        let without = archive(&[
+            ("snapshots/snap_a/snapshot.json", b"{}"),
+            ("layers/layer_b.raw", &[0; 4096]),
+        ]);
+        assert_eq!(archive_arch(without.path()).unwrap(), None);
+    }
 }
