@@ -2,22 +2,22 @@
 // servers or its computer, and tasks it handed to other bots. Each row can
 // be stopped on its own; the turn's update removes it. The tray is Rust's
 // (`else-native`'s `Waits`).
-import { type Accessor, cleanup, computed, Image, signal, Text, token, View } from "nsh";
+import { type Accessor, Image, signal, Text, token, View } from "nsh";
 import { Button } from "nsh/base";
 import { Chats, type WaitItem, type WaitTray, Waits } from "else-native";
 import chevronDown from "../../assets/chevron-down.svg";
+import { useScope } from "../scope";
 
 const NONE: WaitTray = { header: null, waits: [] };
 
 /** The tray of `bot`'s chat, live; it keeps the chat open while it lives. */
 function useTray(bot: string, name: string): Accessor<WaitTray> {
-  const reader = signal<Accessor<WaitTray> | null>(null);
-  Chats.open(bot)
-    .then(() => Waits.tray(bot, name))
-    .then((read) => reader.set(read))
-    .catch(() => {});
-  cleanup(() => Chats.close(bot));
-  return computed(() => reader()?.() ?? NONE);
+  return useScope(
+    () => Chats.open(bot).then(() => bot),
+    (opened) => Waits.tray(opened, name),
+    (opened) => Chats.close(opened),
+    NONE,
+  ).state;
 }
 
 export function WaitsTray(props: { bot: string; name: string }) {

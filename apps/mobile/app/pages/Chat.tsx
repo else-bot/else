@@ -2,7 +2,7 @@
 // that streams in, the cards it waits on, and the composer. The chat's state
 // is Rust's (`else-native`'s `Chats`); this page shows it and calls its
 // actions.
-import { type Accessor, cleanup, computed, keyboardFrame, List, signal, Text, View } from "nsh";
+import { type Accessor, computed, keyboardFrame, List, Text, View } from "nsh";
 import { AlertDialog, Button, NavPage } from "nsh/base";
 import { type ChatLine, type ChatState, Chats, BotAvatar } from "else-native";
 import { bots } from "else-native/session";
@@ -10,6 +10,7 @@ import { Composer } from "../components/Composer";
 import { Line } from "../components/Lines";
 import { WaitsTray } from "../components/Waits";
 import { nav } from "../nav";
+import { useScope } from "../scope";
 
 const EMPTY: ChatState = {
   status: "loading",
@@ -29,18 +30,15 @@ const EMPTY: ChatState = {
 
 /** Opens `bot`'s chat while the calling component lives; its state, live. */
 export function useChat(bot: string): Accessor<ChatState> {
-  // The Rust accessor arrives as a Promise; the state follows it from then.
-  const reader = signal<Accessor<ChatState> | null>(null);
-  const failed = signal<string | null>(null);
-  Chats.open(bot)
-    .then(() => Chats.state(bot))
-    .then((read) => reader.set(read))
-    .catch((error) => failed.set(error instanceof Error ? error.message : String(error)));
-  cleanup(() => Chats.close(bot));
+  const chat = useScope(
+    () => Chats.open(bot).then(() => bot),
+    (opened) => Chats.state(opened),
+    (opened) => Chats.close(opened),
+    EMPTY,
+  );
   return computed(() => {
-    const problem = failed();
-    if (problem) return { ...EMPTY, status: "failed", problem };
-    return reader()?.() ?? EMPTY;
+    const problem = chat.failed();
+    return problem ? { ...EMPTY, status: "failed", problem } : chat.state();
   });
 }
 
