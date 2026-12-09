@@ -250,6 +250,26 @@ pub fn submit<Op, T, F>(
     T: 'static,
     F: std::future::Future<Output = Result<T, ClientError>> + 'static,
 {
+    submit_settled(request, op, send, move |settle, _, result| {
+        if let (Settle::Settled, Ok(value)) = (settle, result) {
+            done(value);
+        }
+    });
+}
+
+/// [`submit`], with `settled` getting every answer: how it settled
+/// `request`, the request as it settled (as it was, for a stale answer),
+/// and the server's answer.
+pub(crate) fn submit_settled<Op, T, F>(
+    request: Signal<Request<Op>>,
+    op: Op,
+    send: impl FnOnce(Op) -> F + 'static,
+    settled: impl FnOnce(Settle, &Request<Op>, Result<T, ClientError>) + 'static,
+) where
+    Op: Clone + PartialEq + 'static,
+    T: 'static,
+    F: std::future::Future<Output = Result<T, ClientError>> + 'static,
+{
     // The view that holds `request` may be gone, such as a card a live
     // update replaced while its confirmation was open: then nothing is sent.
     let mut started = None;
@@ -266,6 +286,7 @@ pub fn submit<Op, T, F>(
     spawn_held(async move {
         let result = send(op).await;
         let mut settle = Settle::Stale;
+        let mut now = None;
         try_update(request, |r| {
             settle = r.settle(attempt, &result);
             // A rejected key leaves the request idle; say why, unless an
@@ -275,10 +296,9 @@ pub fn submit<Op, T, F>(
                     "The server rejected the owner key. Add the server again with its current key.",
                 );
             }
+            now = Some(r.clone());
         });
-        if let (Settle::Settled, Ok(value)) = (settle, result) {
-            done(value);
-        }
+        settled(settle, &now.unwrap_or_default(), result);
     });
 }
 

@@ -9,7 +9,7 @@
 //! takes or refuses it; only then can the owner make another bot. Saving the same name and avatar again leaves a bot as it
 //! is, so an edit's resend is safe.
 
-use else_client::request::Request;
+use else_client::request::{Request, Settle};
 use else_wire::bots::{Avatar, AvatarColor, AvatarShape};
 use else_wire::settings::ProfileChoice;
 use nsh_core::prelude::*;
@@ -30,15 +30,18 @@ const RESUMED: &str = "The last Create Bot may have reached the server.";
 const LOCKED: &str =
     "The bot may have been created. Create sends the same request again before you can change it.";
 
-/// Whether a create's answer settles it, so it is no longer resent: it
-/// applied, or the server handled and refused it. An unknown outcome, a
-/// conflict, or a request the server never handled (a rejected key) stays
-/// to be resent under its request ID, which the server takes once.
-fn create_settled<T>(result: &Result<T, crate::api::ClientError>) -> bool {
-    match result {
-        Ok(_) => true,
-        Err(err) => !(err.outcome_unknown() || err.is_request_conflict() || err.never_handled()),
-    }
+/// Whether a create's answer settles it, so its record on disk goes and
+/// it is no longer resent: it applied, or its form settled to anything but
+/// an unknown outcome. A first send the server never handled (a rejected
+/// key) settles it too; only an outcome still unknown, such as a resend
+/// the server never handled, keeps it to be resent under its request ID,
+/// which the server takes once.
+fn create_settled<Op, T>(
+    settle: Settle,
+    request: &Request<Op>,
+    result: &Result<T, crate::api::ClientError>,
+) -> bool {
+    result.is_ok() || (settle != Settle::Stale && !request.unconfirmed())
 }
 
 /// A random avatar for a new bot: its shape and its color drawn apart.
@@ -533,21 +536,18 @@ impl BotForms {
                 // On disk before it is sent: a restart resends it under the
                 // same request ID instead of creating the bot twice.
                 crate::layout::remember_create(op.clone())?;
-                session::submit(
+                let request_id = op.request_id;
+                session::submit_settled(
                     request,
                     op,
-                    move |op| {
-                        let request_id = op.request_id;
-                        let sent = client.create_bot(op);
-                        async move {
-                            let result = sent.await;
-                            if create_settled(&result) {
-                                crate::layout::forget_create(request_id);
-                            }
-                            result
+                    move |op| client.create_bot(op),
+                    move |settle, now, result| {
+                        if create_settled(settle, now, &result) {
+                            crate::layout::forget_create(request_id);
                         }
-                    },
-                    move |bot| {
+                        let (Settle::Settled, Ok(bot)) = (settle, result) else {
+                            return;
+                        };
                         let created = FormDone {
                             bot: bot.id.to_string(),
                             title: bot.name.clone(),
@@ -689,17 +689,56 @@ mod tests {
         assert_eq!(next.avatar, op.avatar);
     }
 
+    /// Whether a first send (`resend` false) or a resend of an unknown
+    /// outcome settles to forgetting the create.
+    fn forgets(resend: bool, result: Result<(), ClientError>) -> bool {
+        let mut request = Request::<u32>::Idle;
+        let mut attempt = request.begin(1).unwrap();
+        if resend {
+            let _ = request.settle(attempt, &api(502, "bad_gateway"));
+            attempt = request.retry().unwrap().0;
+        }
+        let settle = request.settle(attempt, &result);
+        create_settled(settle, &request, &result)
+    }
+
     #[test]
     fn a_create_is_resent_until_the_server_took_or_refused_it() {
-        assert!(create_settled(&Ok(())));
-        assert!(create_settled(&api(400, "invalid_name")));
-        assert!(create_settled(&api(503, "provider_unavailable")));
-        assert!(!create_settled(&api(502, "bad_gateway")));
-        assert!(!create_settled(&api(409, "request_conflict")));
-        assert!(!create_settled::<()>(&Err(ClientError::Unauthorized)));
-        assert!(!create_settled::<()>(&Err(ClientError::Unreachable {
-            origin: "http://a".into(),
-            cause: "refused".into(),
-        })));
+        assert!(forgets(false, Ok(())));
+        assert!(forgets(false, api(400, "invalid_name")));
+        assert!(forgets(false, api(503, "provider_unavailable")));
+        assert!(!forgets(false, api(502, "bad_gateway")));
+        assert!(!forgets(false, api(409, "request_conflict")));
+        assert!(!forgets(
+            false,
+            Err(ClientError::Unreachable {
+                origin: "http://a".into(),
+                cause: "refused".into(),
+            })
+        ));
+        // A resend the server never handled says nothing of the first send.
+        assert!(!forgets(true, Err(ClientError::Unauthorized)));
+        assert!(!forgets(
+            true,
+            Err(ClientError::Transport("no tailnet".into()))
+        ));
+        assert!(forgets(true, Ok(())));
+        // A stale answer settles nothing, unless the bot was created.
+        let request = Request::<u32>::Idle;
+        assert!(!create_settled(
+            Settle::Stale,
+            &request,
+            &api(400, "invalid_name")
+        ));
+        assert!(create_settled(Settle::Stale, &request, &Ok(())));
+    }
+
+    #[test]
+    fn a_first_create_the_server_never_handled_is_forgotten() {
+        assert!(forgets(false, Err(ClientError::Unauthorized)));
+        assert!(forgets(
+            false,
+            Err(ClientError::Transport("no tailnet".into()))
+        ));
     }
 }
