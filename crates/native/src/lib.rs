@@ -32,7 +32,6 @@ fn native(registry: &mut nsh_core::prelude::Registry) {
         .module::<screens::search::Search>()
         .module::<screens::mail::Mail>()
         .module::<screens::waits::Waits>()
-        .module::<screens::swipe::Swipe>()
         .module::<asks::Asks>()
         .register::<asks::social::QrCode>()
         .module::<screens::Details>()

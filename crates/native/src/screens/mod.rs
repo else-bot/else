@@ -1,8 +1,7 @@
-//! What the side screens show and do, for TSX: searching
-//! a chat, reading an email, the tray of what a bot waits on, where a
-//! swiped row comes to rest; and the bot's details and the screens opened
-//! from it (its model, rules, routines and triggers), which TSX imports as
-//! the `Details` and `BotModel` modules ([`page`]).
+//! What the side screens show and do, for TSX: searching a chat, reading
+//! an email, the tray of what a bot waits on; and the bot's details and the
+//! screens opened from it (its model, rules, routines and triggers), which
+//! TSX imports as the `Details` and `BotModel` modules ([`page`]).
 
 pub mod automation;
 pub mod details;
@@ -12,7 +11,6 @@ mod page;
 pub mod routine;
 pub mod rules;
 pub mod search;
-pub mod swipe;
 pub mod waits;
 
 pub use page::{BotModel, Details};

@@ -17,7 +17,7 @@ wording of every screen, and TSX lays them out.
   by its pages: the transcript, the composer, uploads, reactions, retries,
   and each card's request by the card's key.
 - `src/asks/` (`Asks`), `src/screens/` (`Details`, `BotModel`, `Search`,
-  `Mail`, `Waits`, `Swipe`), `src/bot_forms.rs` (`BotForms`) and
+  `Mail`, `Waits`), `src/bot_forms.rs` (`BotForms`) and
   `src/categories.rs` (`Categories`): the other screens. `src/forms.rs`
   keeps a form's state while its page shows.
 - `src/avatar.rs`: bot avatars, drawn in Rust; TSX places them as

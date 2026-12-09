@@ -3,19 +3,35 @@
 // past half of them leaves them open, a long swipe runs the first one, and a
 // tap on an action runs it. The drag follows the finger natively; the row
 // springs to rest. Screen readers get the actions as the row's own
-// (VoiceOver's Actions rotor), not as buttons hidden behind it. Where a row
-// rests is Rust's (`Swipe.rest`).
+// (VoiceOver's Actions rotor), not as buttons hidden behind it.
 import { createAnimatedValue, effect, Image, signal, Text, token, View, type JSX, type PanEvent } from "nsh";
 import { Haptics } from "nsh/mobile";
-import { Swipe } from "else-native";
 import replyArrow from "../../assets/arrowshape-turn-up-left.svg";
 
 /** One action behind the row. `id` says what it does, so a row shows
  * actions whose intent stays as shown. */
 export type SwipeAction = { id: string; label: string; tint: string };
 
-/** The width of each action. */
+/** The width of each action, in points. */
 const WIDTH = 76;
+/** How far past its actions a swipe runs the first one. */
+const FULL = 2.4;
+
+/** Where a swiped row rests: one side open, closed while running that
+ * side's first action (a long swipe), or closed. */
+export type Rest = "closed" | "leading" | "trailing" | "run-leading" | "run-trailing";
+
+/** Where a row with `leading` and `trailing` actions rests after a drag that
+ * ended at `x`. */
+export function rest(x: number, leading: number, trailing: number): Rest {
+  const lead = leading * WIDTH;
+  const trail = trailing * WIDTH;
+  if (leading > 0 && x > lead * FULL) return "run-leading";
+  if (trailing > 0 && x < -(Math.max(trail, WIDTH) * FULL)) return "run-trailing";
+  if (leading > 0 && x > lead / 2) return "leading";
+  if (trailing > 0 && x < -trail / 2) return "trailing";
+  return "closed";
+}
 
 // A spring with a mass of 1 that would swing once in 320 ms undamped,
 // critically damped.
@@ -54,14 +70,11 @@ export function SwipeRow(props: {
     shown.set("closed");
     x.set(0);
   });
-  const ended = async (event: PanEvent) => {
+  const ended = (event: PanEvent) => {
     // A drag the system cancelled does nothing.
     if (event.cancelled) return close();
-    const { leading, trailing, resetKey } = props;
-    const to = await Swipe.rest(endedAt(event), leading.length, trailing.length);
-    // The cell may show another row by now (a live update reordered the
-    // list, or the row's actions changed): this swipe was not for it.
-    if (props.resetKey !== resetKey) return;
+    const { leading, trailing } = props;
+    const to = rest(endedAt(event), leading.length, trailing.length);
     const target = to === "leading" ? leading.length * WIDTH : to === "trailing" ? -trailing.length * WIDTH : 0;
     shown.set(to === "leading" || to === "trailing" ? to : "closed");
     x.spring(target, SPRING);
@@ -87,8 +100,8 @@ export function SwipeRow(props: {
             close();
             props.onAction(action.id);
           }}
-          class="w-[76px] items-center justify-center"
-          style={{ backgroundColor: action.tint }}
+          class="items-center justify-center"
+          style={{ width: WIDTH, backgroundColor: action.tint }}
         >
           <Text class="text-[15px] font-semibold text-white">{action.label}</Text>
         </View>

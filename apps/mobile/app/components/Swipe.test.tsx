@@ -1,6 +1,7 @@
-// Swipe actions and swipe to reply, on a fixture: where a row rests is
-// Rust's (`Swipe.rest`).
+// Swipe actions and swipe to reply, on a fixture, and where a swiped row
+// rests.
 import { expect, open, test } from "nsh/test";
+import { rest } from "./Swipe";
 
 const fixture = () => open("./SwipeFixture.tsx", { platform: "ios" });
 const done = (app: Awaited<ReturnType<typeof fixture>>) => app.texts().at(-1) ?? "";
@@ -44,4 +45,14 @@ test("a drag right past the mark replies to a message; a shorter one does not", 
   expect(done(app)).not.toContain("replied");
   await app.drag("label:Message", { x: 80 });
   await app.waitUntil(() => done(app) === "replied");
+});
+
+test("a drag rests open past half and runs the first action when long", () => {
+  expect(rest(10, 1, 2)).toBe("closed");
+  expect(rest(-80, 1, 2)).toBe("trailing");
+  expect(rest(-400, 1, 2)).toBe("run-trailing");
+  expect(rest(50, 1, 2)).toBe("leading");
+  expect(rest(200, 1, 2)).toBe("run-leading");
+  // No leading actions.
+  expect(rest(200, 0, 2)).toBe("closed");
 });
