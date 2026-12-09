@@ -86,6 +86,9 @@ pub(crate) struct Room {
     unfolded: Signal<crate::conversation::fold::Unfolded>,
     /// Loading a stretch of messages not loaded yet.
     gap: Signal<window::GapLoad>,
+    /// The turn whose stop the owner sent here, by its request: Stop says
+    /// Stopping until that turn is no longer the one at work.
+    stopping: Signal<Option<Uuid>>,
 }
 
 thread_local! {
@@ -196,6 +199,7 @@ fn open_with(bot: Uuid, policy: Policy) -> Result<Lease, String> {
             reading,
             unfolded: signal(Default::default()),
             gap: signal(Default::default()),
+            stopping: signal(None),
         }))
         .inspect(|room| reading::keep_read_when_seen(room))
     })
