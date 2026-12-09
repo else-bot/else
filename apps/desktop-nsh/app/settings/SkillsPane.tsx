@@ -278,16 +278,19 @@ function KeyFields(props: { pane: Pane; env: string[]; busy: boolean; onDirty: (
   };
   return (
     <View class="gap-2">
-      {props.env.map((name) => (
-        <Field
-          label={name}
-          value={values()[name] ?? ""}
-          onChange={(value) => values.update((now) => ({ ...now, [name]: value }))}
-          placeholder={`Paste or type ${name}`}
-          masked
-          mono
-        />
-      ))}
+      {/* Kept by name: a new pane state must not recreate a field being typed in. */}
+      <Each of={props.env}>
+        {(name) => (
+          <Field
+            label={name()}
+            value={values()[name()] ?? ""}
+            onChange={(value) => values.update((now) => ({ ...now, [name()]: value }))}
+            placeholder={`Paste or type ${name()}`}
+            masked
+            mono
+          />
+        )}
+      </Each>
       <If when={problem()}>{(text) => <Problem text={text()} />}</If>
       <View class="flex-row justify-end">
         <Button label="Save" variant="primary" disabled={props.busy} onPress={save} />
