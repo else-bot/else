@@ -28,11 +28,11 @@ export const TONE_BG: Record<string, string> = {
 export function PaneHeading(props: { title: string; detail: string; action?: unknown }) {
   return (
     <View class="flex-row items-start gap-3">
-      <View class="min-w-0 flex-1 gap-1">
-        <Text role="header" class="text-[15px] font-semibold text-foreground">
+      <View class="min-w-0 flex-1 gap-2">
+        <Text role="header" class="text-xl leading-7 font-semibold text-foreground">
           {props.title}
         </Text>
-        <Text class="text-xs leading-[18px] text-muted-foreground">{props.detail}</Text>
+        <Text class="max-w-[480px] text-sm text-muted-foreground">{props.detail}</Text>
       </View>
       {props.action as never}
     </View>
