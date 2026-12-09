@@ -69,6 +69,15 @@ pub const OUTPUT_LIMIT: usize = 1024 * 1024;
 /// The runtime version whose behavior was verified.
 pub const VERIFIED_VERSION: &str = "msb 0.7.13";
 
+/// This host's CPU architecture as OCI image platforms name it.
+pub fn host_arch() -> &'static str {
+    match std::env::consts::ARCH {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        other => other,
+    }
+}
+
 /// An OCI image reference safe to pass as one positional argument.
 pub fn valid_image(image: &str) -> bool {
     !image.is_empty()
@@ -98,6 +107,26 @@ pub struct Spec {
     pub files: Vec<(PathBuf, String)>,
     /// Host directories mounted live into the guest.
     pub mounts: Vec<Mount>,
+    /// Another computer's disk, attached read-only.
+    pub disk: Option<ReadOnlyDisk>,
+}
+
+/// The image format of a computer's writable disk file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiskFormat {
+    Raw,
+    Qcow2,
+}
+
+/// A computer's writable disk file, attached read-only at `guest` in
+/// another computer. The disk is the guest's overlayfs upper filesystem: its
+/// `upper` directory holds every file the computer changed or added over its
+/// image.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadOnlyDisk {
+    pub host: PathBuf,
+    pub format: DiskFormat,
+    pub guest: String,
 }
 
 /// A host directory mounted live into a computer, its files presented there
@@ -226,6 +255,26 @@ pub trait ComputerRuntime: Send + Sync {
         let _ = (archive, spec);
         Err(RuntimeError::Unavailable(
             "disk restore is not supported".into(),
+        ))
+    }
+
+    /// The file that holds a stopped computer's writable disk now, for
+    /// reading it without booting the computer.
+    async fn root_disk(&self, name: &str) -> Result<(PathBuf, DiskFormat), RuntimeError> {
+        let _ = name;
+        Err(RuntimeError::Unavailable(
+            "reading a computer's disk is not supported".into(),
+        ))
+    }
+
+    /// Resolve `image` from its registry again, for this host's platform,
+    /// so new computers stop using a copy that a disk archive carried from
+    /// a host of another architecture. Computers already created from that
+    /// copy keep it.
+    async fn refresh_image(&self, image: &str) -> Result<(), RuntimeError> {
+        let _ = image;
+        Err(RuntimeError::Unavailable(
+            "refreshing an image is not supported".into(),
         ))
     }
 
@@ -610,6 +659,45 @@ fn mount_arg(mount: &Mount, operation: &str) -> Result<String, RuntimeError> {
     Ok(format!("{host}:{guest}:uid={uid},gid={uid}"))
 }
 
+fn disk_arg(disk: &ReadOnlyDisk) -> Result<String, RuntimeError> {
+    let host = disk
+        .host
+        .to_str()
+        .filter(|h| !h.contains([':', ',']))
+        .ok_or_else(|| RuntimeError::Failed {
+            operation: "create".into(),
+            message: format!(
+                "{} cannot be attached (not UTF-8, or a ':' or ',')",
+                disk.host.display()
+            ),
+        })?;
+    let format = match disk.format {
+        DiskFormat::Raw => "raw",
+        DiskFormat::Qcow2 => "qcow2",
+    };
+    Ok(format!(
+        "{host}:{}:format={format},fstype=ext4,ro",
+        disk.guest
+    ))
+}
+
+/// The head of a computer's disk chain in its `root-disk.json`: the last
+/// layer, which a restored computer writes to as a qcow2 file over the
+/// snapshot's raw layer.
+fn head_disk(json: &str) -> Option<(PathBuf, DiskFormat)> {
+    let value: serde_json::Value = serde_json::from_str(json).ok()?;
+    if value["schema"] != "microsandbox.runtime-root-disk/1" {
+        return None;
+    }
+    let head = value["layers"].as_array()?.last()?;
+    let format = match head["format"].as_str()? {
+        "raw" => DiskFormat::Raw,
+        "qcow2" => DiskFormat::Qcow2,
+        _ => return None,
+    };
+    Some((PathBuf::from(head["path"].as_str()?), format))
+}
+
 fn inspected_mounts(json: &str) -> Option<Vec<Mount>> {
     let value: serde_json::Value = serde_json::from_str(json).ok()?;
     let mounts = value["config"]["mounts"].as_array()?;
@@ -726,6 +814,10 @@ impl ComputerRuntime for Msb {
         for mount in &spec.mounts {
             args.push("--mount-dir".into());
             args.push(mount_arg(mount, "create")?);
+        }
+        if let Some(disk) = &spec.disk {
+            args.push("--mount-disk".into());
+            args.push(disk_arg(disk)?);
         }
         args.push("--".into());
         args.push(spec.image.clone());
@@ -890,6 +982,46 @@ impl ComputerRuntime for Msb {
 
     async fn remove(&self, name: &str) -> Result<(), RuntimeError> {
         self.control("remove", &["remove", "--quiet", name]).await
+    }
+
+    /// `msb` v0.7.13 names no disk path in `inspect`; each sandbox's
+    /// `root-disk.json` records its disk chain.
+    async fn root_disk(&self, name: &str) -> Result<(PathBuf, DiskFormat), RuntimeError> {
+        let failed = |message: String| RuntimeError::Failed {
+            operation: "root disk".into(),
+            message,
+        };
+        if name.is_empty() || name.contains(['/', '\\']) || name.starts_with('.') {
+            return Err(failed(format!("{name} is not a computer name")));
+        }
+        let path = self
+            .home
+            .join("sandboxes")
+            .join(name)
+            .join("root-disk.json");
+        let json = tokio::fs::read_to_string(&path)
+            .await
+            .map_err(|e| failed(format!("{}: {e}", path.display())))?;
+        let (disk, format) =
+            head_disk(&json).ok_or_else(|| failed(format!("{} is unreadable", path.display())))?;
+        if !disk.is_absolute() || !disk.is_file() {
+            return Err(failed(format!("{} is not a disk file", disk.display())));
+        }
+        Ok((disk, format))
+    }
+
+    async fn refresh_image(&self, image: &str) -> Result<(), RuntimeError> {
+        if !valid_image(image) {
+            return Err(RuntimeError::Failed {
+                operation: "pull".into(),
+                message: "the image reference is not valid".into(),
+            });
+        }
+        self.run_checked(
+            "pull",
+            &["image", "pull", "--force", "--quiet", "--", image],
+        )
+        .await
     }
 
     async fn mounts(&self, name: &str) -> Result<Vec<Mount>, RuntimeError> {
@@ -1114,5 +1246,51 @@ mod tests {
         for bad in ["--help", "--replace", "", "a b", "x;rm"] {
             assert!(!valid_image(bad), "{bad}");
         }
+    }
+
+    /// A restored computer writes to a qcow2 file over the snapshot's raw
+    /// layer, and that file is the one to read; a computer created here has
+    /// only its raw layer. Recorded from `msb` v0.7.13.
+    #[test]
+    fn the_head_of_the_disk_chain_is_the_disk_to_read() {
+        let restored = r#"{"schema":"microsandbox.runtime-root-disk/1","volume_id":"vol_a7","device_id":"vdb","layout":"managed-upper","published_generation":0,"layers":[{"layer_id":"layer_e0","path":"/m/sandboxes/bot/upper.ext4","format":"raw","integrity_root":null},{"layer_id":"layer_50","path":"/m/sandboxes/bot/upper-restore-36a5bef86b18b6f0.qcow2","format":"qcow2","integrity_root":null}]}"#;
+        assert_eq!(
+            head_disk(restored),
+            Some((
+                PathBuf::from("/m/sandboxes/bot/upper-restore-36a5bef86b18b6f0.qcow2"),
+                DiskFormat::Qcow2
+            ))
+        );
+        let created = r#"{"schema":"microsandbox.runtime-root-disk/1","layers":[{"path":"/m/sandboxes/a/upper.ext4","format":"raw"}]}"#;
+        assert_eq!(
+            head_disk(created),
+            Some((PathBuf::from("/m/sandboxes/a/upper.ext4"), DiskFormat::Raw))
+        );
+        for unknown in [
+            r#"{"schema":"microsandbox.upgrade-required/protected-state"}"#,
+            r#"{"schema":"microsandbox.runtime-root-disk/1","layers":[]}"#,
+            r#"{"schema":"microsandbox.runtime-root-disk/1","layers":[{"path":"/x","format":"vmdk"}]}"#,
+        ] {
+            assert_eq!(head_disk(unknown), None, "{unknown}");
+        }
+    }
+
+    #[test]
+    fn a_disk_is_attached_read_only_by_its_format() {
+        let disk = ReadOnlyDisk {
+            host: "/m/sandboxes/bot/upper-restore-1.qcow2".into(),
+            format: DiskFormat::Qcow2,
+            guest: "/mnt/elsebot-disk".into(),
+        };
+        assert_eq!(
+            disk_arg(&disk).unwrap(),
+            "/m/sandboxes/bot/upper-restore-1.qcow2:/mnt/elsebot-disk:format=qcow2,fstype=ext4,ro"
+        );
+        let shifted = ReadOnlyDisk {
+            host: "/m/a,b.ext4".into(),
+            format: DiskFormat::Raw,
+            ..disk
+        };
+        assert!(disk_arg(&shifted).is_err());
     }
 }

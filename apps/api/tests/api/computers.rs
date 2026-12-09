@@ -35,6 +35,7 @@ struct Fake {
     list_hold: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     list_entered: tokio::sync::Notify,
     fail_unpack: std::sync::atomic::AtomicBool,
+    fail_disk_read: std::sync::atomic::AtomicBool,
     fail_create: std::sync::atomic::AtomicBool,
     fail_close: std::sync::atomic::AtomicBool,
     fail_configure: std::sync::atomic::AtomicBool,
@@ -124,6 +125,20 @@ impl ComputerRuntime for Fake {
         );
         Ok(())
     }
+    async fn root_disk(
+        &self,
+        name: &str,
+    ) -> Result<(std::path::PathBuf, else_api::computers::DiskFormat), RuntimeError> {
+        assert!(self.computers.lock().unwrap().contains_key(name));
+        Ok((
+            format!("/disks/{name}/upper-restore.qcow2").into(),
+            else_api::computers::DiskFormat::Qcow2,
+        ))
+    }
+    async fn refresh_image(&self, image: &str) -> Result<(), RuntimeError> {
+        self.log(format!("refresh {image}"));
+        Ok(())
+    }
     async fn copy_out(
         &self,
         name: &str,
@@ -151,6 +166,7 @@ impl ComputerRuntime for Fake {
             RuntimeState::Running
         );
         assert!(program == "/bin/bash" && args[1].contains("tar --numeric-owner"));
+        self.log(format!("pack {name} {}", args[3]));
         std::fs::write(stdout, "DATA").unwrap();
         use sha2::Digest;
         Ok(ExecOutput {
@@ -309,6 +325,10 @@ impl ComputerRuntime for Fake {
             self.log(format!("init {name} {}", args.join(" ")));
         } else if program == "/bin/sh" && args[1] == else_api::computers::GUEST_DESKTOP {
             self.log(format!("desktop {name}"));
+        } else if program == "/bin/sh" && args[1].contains("mount -t overlay") {
+            self.log(format!("mount-old {name}"));
+        } else if program == "/bin/bash" && args[1].contains("apt-mark") {
+            self.log(format!("inspect {name} {}", args[3]));
         }
         let desktop = program == "/bin/sh" && args[1] == else_api::computers::GUEST_DESKTOP;
         let fail_desktop = desktop && self.fail_desktop.load(std::sync::atomic::Ordering::SeqCst);
@@ -329,12 +349,25 @@ impl ComputerRuntime for Fake {
                 String::new()
             }
             "read" => files.get(args[0]).cloned().unwrap_or_default(),
-            "/bin/bash" if args[1].contains("apt-mark showmanual") => {
+            "/bin/bash" if args[1].contains("showmanual") => {
                 let mut report = "1000\n".to_owned();
                 for package in self.packages.lock().unwrap().iter() {
                     report += &format!("{package}\n");
                 }
                 report
+            }
+            "/bin/sh"
+                if args[1].contains("mount -t overlay")
+                    && self
+                        .fail_disk_read
+                        .load(std::sync::atomic::Ordering::SeqCst) =>
+            {
+                return Ok(ExecOutput {
+                    status: Some(3),
+                    stdout: String::new(),
+                    stderr: "the old disk has no overlay upper layer".into(),
+                    truncated: false,
+                });
             }
             "/bin/sh" if fail_desktop => {
                 return Ok(ExecOutput {

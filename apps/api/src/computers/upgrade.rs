@@ -30,6 +30,14 @@
 //! instead of failing. Other system changes, such as edits in `/etc`, stay
 //! behind.
 //!
+//! A computer whose programs cannot run here, such as one a backup carried
+//! from a host of another CPU architecture, moves with
+//! [`ComputerManager::upgrade_from_disk`] instead: the old computer is never
+//! booted. A reader computer of the bot's own image, resolved for this host,
+//! attaches the old disk read-only and lays the old computer's changes over
+//! its own root, so it archives the same files the old computer would have.
+//! The replacement then uses the same image, built for this host.
+//!
 //! The owner starts one from the desktop ([`ComputerManager::start_upgrade`]),
 //! queues every outdated computer with Upgrade all ([`super::upgrade_queue`]),
 //! or runs one offline with `else-api upgrade-computer`. One started from the
@@ -46,7 +54,7 @@ use std::time::Duration;
 
 use uuid::Uuid;
 
-use super::runtime::{ExecOutput, valid_image};
+use super::runtime::{ExecOutput, ReadOnlyDisk, valid_image};
 use super::state::{self, UpgradeEnd};
 use super::upgrade_queue::Ended;
 use super::{
@@ -58,25 +66,44 @@ const COPY_TIMEOUT: Duration = Duration::from_secs(1800);
 /// Reports the old computer's `elsebot` user ID, then the APT packages
 /// marked manual beyond the image's own list. It writes nothing to the
 /// guest's disk, which may be full: the lists meet through pipes.
+/// It reads the files under its first argument (`/` by default), and the
+/// user ID and image description of the computer it runs in.
 const INSPECT: &str = r#"set -e
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
-cd /
+cd "${1:-/}"
 [ -e home/elsebot ] || [ -e var/lib/elsebot ] || { echo "no user data to copy" >&2; exit 3; }
 id -u elsebot 2>/dev/null || echo none
 if command -v jq >/dev/null && jq -e '.manual' /etc/elsebot/image.json >/dev/null 2>&1; then
-    apt-mark showmanual | sort -u | comm -23 - <(jq -r '.manual[]' /etc/elsebot/image.json | sort -u)
+    apt-mark -o Dir="$PWD" showmanual | sort -u | comm -23 - <(jq -r '.manual[]' /etc/elsebot/image.json | sort -u)
 fi"#;
 
 /// Writes the archive to standard output and its SHA-256 as the last line
 /// of standard error. The archive never touches the guest's disk, which
-/// may not have room for a second copy of the data.
+/// may not have room for a second copy of the data. It archives the files
+/// under its first argument (`/` by default).
 const PACK: &str = r#"set -euo pipefail
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
-cd /
+cd "${1:-/}"
 paths=()
 for p in home/elsebot var/lib/elsebot usr/local opt; do [ -e "$p" ] && paths+=("$p"); done
 exec 3>&1
 tar --numeric-owner --sparse --one-file-system -cpf - "${paths[@]}" | tee /dev/fd/3 | sha256sum | cut -d' ' -f1 >&2"#;
+
+/// Where a reader computer attaches the old computer's disk.
+const OLD_DISK: &str = "/mnt/elsebot-disk";
+/// Where a reader computer presents the old computer's files.
+const OLD_ROOT: &str = "/mnt/elsebot-old";
+
+/// Present the old computer's files at [`OLD_ROOT`]: the upper layer of its
+/// disk over the reader's own root, the same image built for this host. The
+/// guest's overlayfs keeps whole copies of changed files in the upper layer
+/// (no metacopy or redirects), so the layer's whiteouts and opaque
+/// directories are all this overlay needs to show the old computer's view.
+const MOUNT_OLD: &str = r#"set -e
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+[ -d /mnt/elsebot-disk/upper ] || { echo "the old disk has no overlay upper layer" >&2; exit 3; }
+mkdir -p /mnt/elsebot-old
+mount -t overlay overlay -o ro,lowerdir=/mnt/elsebot-disk/upper:/ /mnt/elsebot-old"#;
 
 /// Close a running Chromium gracefully before the normal stop. SIGINT makes
 /// it commit its cookie store; images before `else-guest:3` stop it with
@@ -176,6 +203,42 @@ struct Copied {
     sha256: String,
     description: String,
     unrestored: Vec<String>,
+}
+
+/// What an upgrade moves the computer to, and so where it reads the old
+/// computer's data.
+#[derive(Debug, Clone, Copy)]
+enum Target<'a> {
+    /// Another image: the old computer boots and archives its own data.
+    Image(&'a str),
+    /// The computer's own image, resolved again for this host: a reader
+    /// computer of that image archives the old disk without running it.
+    ImageFromDisk,
+}
+
+/// The computer an upgrade creates.
+#[derive(Debug, Clone, Copy)]
+struct Replacement<'a> {
+    name: &'a str,
+    image: &'a str,
+    network: &'a str,
+}
+
+/// The old computer's data, archived on the host.
+struct Archived {
+    bytes: u64,
+    sha256: String,
+    /// The `elsebot` user ID that owns it.
+    uid: String,
+    /// APT packages the bot installed beyond the image's own.
+    packages: Vec<String>,
+}
+
+/// The reader computer that archives a replacement's data from the old
+/// disk. Derived from the replacement's name, so cleaning up an
+/// interrupted upgrade finds it.
+fn reader_name(to_runtime_name: &str) -> String {
+    format!("{to_runtime_name}-reader")
 }
 
 /// A Debian package name as `apt-mark showmanual` prints it, optionally
@@ -399,7 +462,7 @@ impl ComputerManager {
         .fetch_all(&self.pool)
         .await?;
         for (id, name) in started {
-            self.discard_replacement(&name).await?;
+            self.discard_upgrade_computers(&name).await?;
             self.end_upgrade(id, UpgradeEnd::Fail("interrupted"))
                 .await?;
         }
@@ -415,6 +478,13 @@ impl ComputerManager {
         } else {
             Err(ComputerError::Busy(Busy::Changed("upgrade")))
         }
+    }
+
+    /// Remove an upgrade's replacement and its reader, if either exists.
+    async fn discard_upgrade_computers(&self, to_runtime_name: &str) -> Result<(), ComputerError> {
+        self.discard_replacement(&reader_name(to_runtime_name))
+            .await?;
+        self.discard_replacement(to_runtime_name).await
     }
 
     async fn discard_replacement(&self, name: &str) -> Result<(), ComputerError> {
@@ -512,11 +582,26 @@ impl ComputerManager {
         self.upgrade_image_holding(op, bot_id, image, network).await
     }
 
-    /// [`Self::upgrade_image`] under the bot's operation lock `_op`, which
+    /// Move a bot's computer to its own image, resolved again for this
+    /// host, reading its data from its disk without booting it. This
+    /// recovers a computer whose programs cannot run here, such as one
+    /// restored from a host of another CPU architecture. The old computer
+    /// is kept stopped, its disk only ever attached read-only.
+    pub async fn upgrade_from_disk(
+        &self,
+        bot_id: Uuid,
+        network: Option<&str>,
+    ) -> Result<UpgradeReport, ComputerError> {
+        let op = self.op(bot_id).await;
+        self.upgrade_holding(op, bot_id, Target::ImageFromDisk, network)
+            .await
+    }
+
+    /// [`Self::upgrade_image`] under the bot's operation lock `op`, which
     /// the caller acquired.
     pub(super) async fn upgrade_image_holding(
         &self,
-        _op: tokio::sync::OwnedSemaphorePermit,
+        op: tokio::sync::OwnedSemaphorePermit,
         bot_id: Uuid,
         image: &str,
         network: Option<&str>,
@@ -524,6 +609,17 @@ impl ComputerManager {
         if !valid_image(image) {
             return Err(refused("the image reference is not valid"));
         }
+        self.upgrade_holding(op, bot_id, Target::Image(image), network)
+            .await
+    }
+
+    async fn upgrade_holding(
+        &self,
+        _op: tokio::sync::OwnedSemaphorePermit,
+        bot_id: Uuid,
+        target: Target<'_>,
+        network: Option<&str>,
+    ) -> Result<UpgradeReport, ComputerError> {
         if network.is_some_and(|n| n.is_empty() || !valid_image(n)) {
             return Err(refused("the network profile is not valid"));
         }
@@ -545,9 +641,14 @@ impl ComputerManager {
                 "the bot has no computer yet; it is created from the configured image on first use",
             ));
         };
-        if row.image == image {
-            return Err(ComputerError::AlreadyUses(image.to_owned()));
-        }
+        let image = match target {
+            Target::Image(image) if image == row.image => {
+                return Err(ComputerError::AlreadyUses(image.to_owned()));
+            }
+            Target::Image(image) => image.to_owned(),
+            Target::ImageFromDisk => row.image.clone(),
+        };
+        let image = image.as_str();
         let Some(network) = network.map(str::to_owned).or_else(|| row.network.clone()) else {
             return Err(refused(
                 "this computer's network profile was not recorded; choose it explicitly \
@@ -557,7 +658,10 @@ impl ComputerManager {
         if self.active_jobs(bot_id).await? > 0 {
             return Err(ComputerError::Busy(Busy::ActiveJob));
         }
-        let row = self.close_browser(bot_id, row).await?;
+        let row = match target {
+            Target::Image(_) => self.close_browser(bot_id, row).await?,
+            Target::ImageFromDisk => row,
+        };
         self.stop_for_disk(bot_id, &row).await?;
 
         let id = Uuid::new_v4();
@@ -584,8 +688,13 @@ impl ComputerManager {
             .state_dir
             .join("upgrades")
             .join(bot_id.to_string());
+        let to = Replacement {
+            name: &to_runtime_name,
+            image,
+            network: &network,
+        };
         let copied = self
-            .copy_to_replacement(bot_id, &row, &to_runtime_name, image, &network, &staging)
+            .copy_to_replacement(bot_id, &row, target, &to, &staging)
             .await;
         let _ = std::fs::remove_dir_all(&staging);
         let copied = match copied {
@@ -593,7 +702,7 @@ impl ComputerManager {
             Err(err) => {
                 let _ = self.stop_confirmed(&row.runtime_name).await;
                 let error = err.to_string();
-                let end = match self.discard_replacement(&to_runtime_name).await {
+                let end = match self.discard_upgrade_computers(&to_runtime_name).await {
                     Ok(()) => UpgradeEnd::Fail(&error),
                     Err(_) => UpgradeEnd::Strand(&error),
                 };
@@ -656,11 +765,15 @@ impl ComputerManager {
         &self,
         bot_id: Uuid,
         row: &super::Row,
-        to_runtime_name: &str,
-        image: &str,
-        network: &str,
+        target: Target<'_>,
+        to: &Replacement<'_>,
         staging: &Path,
     ) -> Result<Copied, ComputerError> {
+        let Replacement {
+            name: to_runtime_name,
+            image,
+            network,
+        } = *to;
         use std::os::unix::fs::DirBuilderExt;
         let io = |e: std::io::Error| refused(format!("host staging: {e}"));
         let _ = std::fs::remove_dir_all(staging);
@@ -670,55 +783,32 @@ impl ComputerManager {
             .create(staging)
             .map_err(io)?;
 
-        let row = &self.configure_boot(bot_id, row).await?;
-        self.admit(bot_id, row).await?;
-        self.runtime.start(&row.runtime_name).await?;
-        let out = self
-            .runtime
-            .exec(
-                &row.runtime_name,
-                "/bin/bash",
-                &["-c", INSPECT],
-                COPY_TIMEOUT,
-            )
-            .await?;
-        if out.status != Some(0) {
-            return Err(failed("inspecting the old computer", &out));
-        }
-        let lines: Vec<&str> = out.stdout.lines().map(str::trim).collect();
-        let packages = lines.get(1..).unwrap_or_default();
-        let (Some(uid), true) = (
-            lines.first().map(|s| (*s).to_owned()),
-            packages.iter().all(|p| package_name(p)),
-        ) else {
-            return Err(refused("the old computer's report was unreadable"));
-        };
         let archive: PathBuf = staging.join("data.tar");
-        let out = self
-            .runtime
-            .exec_to_file(
-                &row.runtime_name,
-                "/bin/bash",
-                &["-c", PACK],
-                &archive,
-                COPY_TIMEOUT,
-            )
-            .await?;
-        if out.status != Some(0) {
-            return Err(failed("archiving the old computer's data", &out));
-        }
-        self.stop_confirmed(&row.runtime_name).await?;
-        let (size, sha256) = sha256_file(&archive).map_err(io)?;
-        let reported = out
-            .stderr
-            .lines()
-            .map(str::trim)
-            .rfind(|line| line.len() == 64 && line.bytes().all(|b| b.is_ascii_hexdigit()));
-        if reported != Some(sha256.as_str()) {
-            return Err(refused(
-                "the copied archive does not match the old computer's (SHA-256)",
-            ));
-        }
+        let (row, archived) = match target {
+            Target::Image(_) => {
+                let row = self.configure_boot(bot_id, row).await?;
+                self.admit(bot_id, &row).await?;
+                self.runtime.start(&row.runtime_name).await?;
+                let archived = self.archive(&row.runtime_name, "/", &archive).await?;
+                self.stop_confirmed(&row.runtime_name).await?;
+                (row, archived)
+            }
+            Target::ImageFromDisk => {
+                let reader = reader_name(to_runtime_name);
+                let archived = self
+                    .archive_from_disk(bot_id, row, &reader, image, &archive)
+                    .await;
+                self.discard_replacement(&reader).await?;
+                (row.clone(), archived?)
+            }
+        };
+        let row = &row;
+        let Archived {
+            bytes: size,
+            sha256,
+            uid,
+            packages,
+        } = archived;
 
         let mut ports = Vec::new();
         let mut files = Vec::new();
@@ -749,11 +839,12 @@ impl ComputerManager {
                 ports,
                 files,
                 mounts: self.project_mounts(bot_id)?,
+                disk: None,
             })
             .await?;
         let size_arg = size.to_string();
         let mut args = vec!["-c", UNPACK, "bash", &sha256, &size_arg, &uid];
-        args.extend(packages);
+        args.extend(packages.iter().map(String::as_str));
         let out = self
             .runtime
             .exec_from_file(to_runtime_name, "/bin/bash", &args, &archive, COPY_TIMEOUT)
@@ -777,6 +868,113 @@ impl ComputerManager {
             description: super::bounded(description.trim(), 4000),
             unrestored,
         })
+    }
+
+    /// Report and archive the data under `root` in running computer `name`
+    /// to `archive`, checked against the SHA-256 the computer computed.
+    async fn archive(
+        &self,
+        name: &str,
+        root: &str,
+        archive: &Path,
+    ) -> Result<Archived, ComputerError> {
+        let out = self
+            .runtime
+            .exec(
+                name,
+                "/bin/bash",
+                &["-c", INSPECT, "bash", root],
+                COPY_TIMEOUT,
+            )
+            .await?;
+        if out.status != Some(0) {
+            return Err(failed("inspecting the old computer", &out));
+        }
+        let lines: Vec<&str> = out.stdout.lines().map(str::trim).collect();
+        let packages = lines.get(1..).unwrap_or_default();
+        let (Some(uid), true) = (
+            lines.first().map(|s| (*s).to_owned()),
+            packages.iter().all(|p| package_name(p)),
+        ) else {
+            return Err(refused("the old computer's report was unreadable"));
+        };
+        let packages = packages.iter().map(|p| (*p).to_owned()).collect();
+        let out = self
+            .runtime
+            .exec_to_file(
+                name,
+                "/bin/bash",
+                &["-c", PACK, "bash", root],
+                archive,
+                COPY_TIMEOUT,
+            )
+            .await?;
+        if out.status != Some(0) {
+            return Err(failed("archiving the old computer's data", &out));
+        }
+        let (bytes, sha256) =
+            sha256_file(archive).map_err(|e| refused(format!("host staging: {e}")))?;
+        let reported = out
+            .stderr
+            .lines()
+            .map(str::trim)
+            .rfind(|line| line.len() == 64 && line.bytes().all(|b| b.is_ascii_hexdigit()));
+        if reported != Some(sha256.as_str()) {
+            return Err(refused(
+                "the copied archive does not match the old computer's (SHA-256)",
+            ));
+        }
+        Ok(Archived {
+            bytes,
+            sha256,
+            uid,
+            packages,
+        })
+    }
+
+    /// Archive the stopped computer `row`'s data from its disk, in reader
+    /// computer `reader` of `image`, which the caller removes. The old
+    /// computer is never started.
+    async fn archive_from_disk(
+        &self,
+        bot_id: Uuid,
+        row: &super::Row,
+        reader: &str,
+        image: &str,
+        archive: &Path,
+    ) -> Result<Archived, ComputerError> {
+        let (disk, format) = self.runtime.root_disk(&row.runtime_name).await?;
+        self.runtime.refresh_image(image).await?;
+        self.admit(bot_id, row).await?;
+        self.runtime
+            .create(&Spec {
+                name: reader.to_owned(),
+                image: image.to_owned(),
+                cpus: row.cpus as u32,
+                memory_mib: row.memory_mib as u32,
+                max_cpus: row.cpus as u32,
+                max_memory_mib: row.memory_mib as u32,
+                network: "none".into(),
+                ports: Vec::new(),
+                files: Vec::new(),
+                mounts: Vec::new(),
+                disk: Some(ReadOnlyDisk {
+                    host: disk,
+                    format,
+                    guest: OLD_DISK.into(),
+                }),
+            })
+            .await?;
+        let out = self
+            .runtime
+            .exec(reader, "/bin/sh", &["-c", MOUNT_OLD], COPY_TIMEOUT)
+            .await?;
+        if out.status != Some(0) {
+            return Err(failed("reading the old computer's disk", &out));
+        }
+        let archived = self.archive(reader, OLD_ROOT, archive).await?;
+        self.stop_confirmed(reader).await?;
+        Ok(archived)
     }
 
     /// Switch a bot back to the computer its last completed upgrade

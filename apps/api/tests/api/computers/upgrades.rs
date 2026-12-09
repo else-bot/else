@@ -241,6 +241,121 @@ async fn image_upgrades_keep_network_respect_budget_and_settle_offline() {
     assert_eq!(started, 0);
 }
 
+/// A computer restored from a host of another architecture boots, but none
+/// of its programs run. Rebuilding it from its disk never starts it: a
+/// reader of the same image, fetched again for this host, attaches the old
+/// disk read-only and archives from there.
+#[tokio::test(flavor = "multi_thread")]
+async fn upgrades_from_disk_never_boot_the_old_computer() {
+    let app = TestApp::installed().await;
+    let fake = Arc::new(Fake::default());
+    let manager = manager(&app, &fake, config(2)).await;
+    let bot: Uuid = app.create_bot("Moved").await.parse().unwrap();
+    let (lease, old_name) = ready(&manager, bot, "turn:a").await;
+    manager.release(lease).await.unwrap();
+    wait_for_idle_stop(&app, &manager, bot).await;
+
+    let same = manager.upgrade_image(bot, "python:3.12-slim", None).await;
+    assert!(
+        matches!(
+            same,
+            Err(else_api::computers::ComputerError::AlreadyUses(_))
+        ),
+        "{same:?}"
+    );
+
+    fake.fail_disk_read
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    fake.calls.lock().unwrap().clear();
+    let failed = manager.upgrade_from_disk(bot, None).await;
+    assert!(
+        failed
+            .as_ref()
+            .is_err_and(|e| e.to_string().contains("no overlay upper layer")),
+        "{failed:?}"
+    );
+    assert_eq!(
+        computer(&app, bot).await,
+        (
+            old_name.clone(),
+            "python:3.12-slim".into(),
+            "stopped".into()
+        )
+    );
+    let names: Vec<String> = fake.computers.lock().unwrap().keys().cloned().collect();
+    assert_eq!(names, vec![old_name.clone()], "the reader is removed");
+    let state: String = sqlx::query_scalar("SELECT state FROM computer_upgrades WHERE bot_id = ?1")
+        .bind(bot)
+        .fetch_one(&app.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(state, "failed");
+    fake.fail_disk_read
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+
+    fake.calls.lock().unwrap().clear();
+    let report = manager.upgrade_from_disk(bot, None).await.unwrap();
+    assert_eq!(
+        (report.from_image.as_str(), report.to_image.as_str()),
+        ("python:3.12-slim", "python:3.12-slim")
+    );
+    let reader = format!("{}-reader", report.to_runtime_name);
+    let calls = fake.calls();
+    assert!(
+        !calls.contains(&format!("start {old_name}")),
+        "the old computer is never started: {calls:?}"
+    );
+    let steps: Vec<&str> = calls
+        .iter()
+        .map(String::as_str)
+        .filter(|c| !c.starts_with("list") && !c.starts_with("configure"))
+        .collect();
+    assert_eq!(
+        steps,
+        vec![
+            "refresh python:3.12-slim".to_owned(),
+            format!("create {reader} 1cpu 1024MiB"),
+            format!("mount-old {reader}"),
+            format!("inspect {reader} /mnt/elsebot-old"),
+            format!("pack {reader} /mnt/elsebot-old"),
+            format!("stop {reader}"),
+            format!("remove {reader}"),
+            format!("create {} 1cpu 1024MiB", report.to_runtime_name),
+            format!("stop {}", report.to_runtime_name),
+        ]
+    );
+    let disk = fake
+        .specs
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|s| s.name == reader)
+        .and_then(|s| s.disk.clone())
+        .unwrap();
+    assert_eq!(
+        disk,
+        else_api::computers::ReadOnlyDisk {
+            host: format!("/disks/{old_name}/upper-restore.qcow2").into(),
+            format: else_api::computers::DiskFormat::Qcow2,
+            guest: "/mnt/elsebot-disk".into(),
+        }
+    );
+    assert_eq!(
+        computer(&app, bot).await,
+        (
+            report.to_runtime_name.clone(),
+            "python:3.12-slim".into(),
+            "stopped".into()
+        )
+    );
+    assert_eq!(
+        fake.computers.lock().unwrap()[&old_name].state,
+        RuntimeState::Stopped,
+        "the old computer is kept"
+    );
+    assert!(!fake.computers.lock().unwrap().contains_key(&reader));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn disk_operations_end_the_leases_of_finished_turns_and_jobs_only() {
     let app = TestApp::installed().await;

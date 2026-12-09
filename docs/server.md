@@ -48,6 +48,8 @@ elsebot start
 
 Restoring needs `~/.else/data/secret-key`. Keep a copy of it somewhere safe, apart from the backups, and copy finished backups off the machine. Run `elsebot api --help` for the restore commands.
 
+Bot computers only run on the CPU architecture they were built for. If you restore onto a different one, such as from an arm64 Mac onto an x86_64 server, restore prints a warning for each bot. Point the API at the restored database and directory, keep it stopped, and run `elsebot api upgrade-computer --from-disk <bot-id>` for each bot it names. This rebuilds the computer on the same image for this machine and keeps the bot's files. The old disk is only read, so you can run it again if it fails. Packages the bot installed with APT are installed again. Programs it built or downloaded for the old architecture won't run until it reinstalls them.
+
 ## Reset
 
 `elsebot reset` erases this machine's local state so you can start over. Quit the app first. Type `reset` at the prompt, or pass `--yes`.

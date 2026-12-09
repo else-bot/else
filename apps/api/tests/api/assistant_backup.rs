@@ -43,6 +43,9 @@ struct Fake {
     checkpoint_fails: AtomicBool,
     restore_fails_running: AtomicBool,
     stop_fails: AtomicBool,
+    /// The architecture an exported image's configuration names.
+    image_arch: Mutex<Option<String>>,
+    refreshed: Mutex<Vec<String>>,
 }
 
 impl Fake {
@@ -172,8 +175,33 @@ impl ComputerRuntime for Fake {
             true => self.images.lock().unwrap()[name].clone(),
             false => String::new(),
         };
-        let msb = zstd::encode_all(format!("MSB:{image}\n{disk}").as_bytes(), 3).unwrap();
+        let mut entries = vec![("disk".to_owned(), format!("MSB:{image}\n{disk}"))];
+        if let Some(arch) = self
+            .image_arch
+            .lock()
+            .unwrap()
+            .clone()
+            .filter(|_| with_image)
+        {
+            let config = json!({ "architecture": arch, "os": "linux" }).to_string();
+            entries.push((
+                "images/manifests/image.json".into(),
+                json!({ "raw_config_json": config }).to_string(),
+            ));
+        }
+        let mut tar = tar::Builder::new(Vec::new());
+        for (path, data) in entries {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(data.len() as u64);
+            header.set_mode(0o644);
+            tar.append_data(&mut header, path, data.as_bytes()).unwrap();
+        }
+        let msb = zstd::encode_all(tar.into_inner().unwrap().as_slice(), 3).unwrap();
         std::fs::write(archive, msb).unwrap();
+        Ok(())
+    }
+    async fn refresh_image(&self, image: &str) -> Result<(), RuntimeError> {
+        self.refreshed.lock().unwrap().push(image.to_owned());
         Ok(())
     }
     async fn restore_disk(&self, archive: &Path, spec: &Spec) -> Result<(), RuntimeError> {
@@ -187,8 +215,14 @@ impl ComputerRuntime for Fake {
                 message: "agent did not answer".into(),
             });
         }
-        let bytes = String::from_utf8(zstd::decode_all(&*std::fs::read(archive).unwrap()).unwrap())
-            .unwrap();
+        let tar = zstd::decode_all(&*std::fs::read(archive).unwrap()).unwrap();
+        let mut bytes = String::new();
+        for entry in tar::Archive::new(tar.as_slice()).entries().unwrap() {
+            let mut entry = entry.unwrap();
+            if entry.path().unwrap() == Path::new("disk") {
+                std::io::Read::read_to_string(&mut entry, &mut bytes).unwrap();
+            }
+        }
         let (image, disk) = bytes
             .strip_prefix("MSB:")
             .unwrap()
