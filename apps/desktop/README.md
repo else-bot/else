@@ -1,7 +1,7 @@
 # else.bot desktop
 
 The desktop app for macOS and Linux, in TSX on [NSH](https://nsh.dev)
-0.8.1, on the client layer it shares with the iOS app, `crates/native`
+0.9.0, on the client layer it shares with the iOS app, `crates/native`
 (`else-native`), and the desktop-only OS glue in `crates/native-desktop`
 (`else-native-desktop`). It replaced the GPUI app (else-bot/else#827,
 step 4) and keeps its look, its wording, its bundle identifier
@@ -44,7 +44,7 @@ window hides the app; the Dock icon shows it again.
 ## Run and check
 
 ```sh
-export PATH=$HOME/.nsh-0.8.1/bin:$HOME/.cargo/bin:$PATH
+export PATH=$HOME/.nsh-0.9.0/bin:$HOME/.cargo/bin:$PATH
 nsh check App.tsx && nsh build && nsh test
 ELSE_DESKTOP_CONFIG_FILE=/tmp/else-desktop/desktop.json nsh run App.tsx --target macos
 ```

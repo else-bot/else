@@ -10,7 +10,7 @@
     "nsh-oauth2": "^0.2.0",
     "nsh-system-controls": "^0.2.0",
     "nsh-extra": {
-      "version": "^0.8.1",
+      "version": "^0.9.0",
       "features": [
         "share"
       ]

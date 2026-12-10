@@ -55,7 +55,7 @@ that use it.
 
 ## Check
 
-Use rustup's cargo (`export PATH=$HOME/.cargo/bin:$PATH`) and NSH 0.8.1 or
+Use rustup's cargo (`export PATH=$HOME/.cargo/bin:$PATH`) and NSH 0.9.0 or
 newer.
 
 ```sh
