@@ -9,8 +9,9 @@ test("on Linux a secondary click draws the menu in the window and a press choose
   expect(app.menu()).toBeNull();
   await app.waitFor("label:Rename");
   await app.press("label:Rename");
-  await app.waitFor("text:chosen rename");
   await app.waitFor("text:closed 1");
+  // The choice ran before the menu's promise resolved.
+  expect(app.shows("text:events selected,closed")).toBe(true);
   expect(app.shows("label:Rename")).toBe(false);
 });
 
@@ -46,6 +47,31 @@ test("the keyboard moves through the menu, into a submenu and chooses", async ()
   await app.keyboard.press("down");
   await app.keyboard.press("enter");
   await app.waitFor("text:chosen home");
+});
+
+test("Up with no row active starts at the last row", async () => {
+  const app = await linux();
+  await app.rightClick("label:Target");
+  await app.waitFor("label:Rename");
+  await app.keyboard.press("up");
+  await app.keyboard.press("right");
+  await app.waitFor("label:Work");
+});
+
+test("a menu a focused button opened takes Return, not the button", async () => {
+  const app = await linux();
+  await app.keyboard.press("tab");
+  await app.keyboard.press("space");
+  await app.waitFor("label:Rename");
+  // Below the button that opened it.
+  await app.waitUntil(() => (app.viewStyle("id:context-menu-0")?.effectiveOpacity ?? 0) === 1);
+  const opener = app.layout("label:Open")!;
+  const menu = app.layout("id:context-menu-0")!;
+  expect(menu.y).toBe(opener.y + opener.height);
+  await app.keyboard.press("down");
+  await app.keyboard.press("enter");
+  await app.waitFor("text:chosen rename");
+  await app.waitFor("text:closed 1");
 });
 
 test("Escape closes a submenu, then the menu, without choosing", async () => {

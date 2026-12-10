@@ -1,7 +1,7 @@
 // The app's buttons, on `nsh/base`'s Button: compact pointer controls as
 // the GPUI desktop draws them. Variants carry meaning (the primary action,
 // a quiet one, one that cannot be undone); features never style buttons.
-import { keymap, Text, View } from "nsh";
+import { keymap, Text, View, type ViewRef } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import { Icon, type IconName, type IconTone } from "./Icon";
 import { popupShadow } from "./popup";
@@ -97,9 +97,12 @@ export function IconButton(props: {
   tone?: IconTone;
   size?: "sm" | "md";
   testID?: string;
+  /** Its view, for a menu it opens below it. */
+  ref?: (node: ViewRef) => void;
 }) {
   return (
     <BaseButton
+      ref={props.ref}
       onPress={props.onPress}
       disabled={props.disabled}
       accessibilityLabel={props.label}

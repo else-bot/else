@@ -8,7 +8,7 @@
 // with the window as the rest of the app's shadows do; like GPUI's, the
 // menu stays inside the window.
 import type { JSX } from "nsh";
-import { cleanup, effect, keymap, Overlay, platform, signal, Text, untracked, View, windowSize } from "nsh";
+import { cleanup, effect, keymap, Overlay, platform, signal, Text, untracked, View, type ViewRef, windowSize } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import { Menu, type MenuItem } from "nsh/desktop";
 import { label as keyLabel } from "./Button";
@@ -36,13 +36,22 @@ type Shown = { rows: Row[]; at: Point; closed: () => void };
 const shown = signal<Shown | null>(null);
 
 /** Shows `items` as a context menu with its top left corner at `at` (the
- * window's coordinates, as `Menu.popup` takes them), else at the pointer.
- * Resolves once the menu closes, after a chosen item's `onSelect` ran. */
-export function showMenu(items: readonly Entry[], at?: Point): Promise<void> {
-  if (!inWindow) return Menu.popup(items, at);
+ * window's coordinates, as `Menu.popup` takes them), below `at` when it is
+ * a view (the button that opened it, by the keyboard too), else at the
+ * pointer. Resolves once the menu closes, after a chosen item's `onSelect`
+ * ran. Menus show in the main window's root view, not over a dialog. */
+export async function showMenu(items: readonly Entry[], at?: Point | ViewRef | null): Promise<void> {
+  const point = at && "measure" in at ? await below(at) : (at ?? undefined);
+  if (!inWindow) return Menu.popup(items, point);
   dismiss();
   const rows = toRows(items);
-  return new Promise((closed) => shown.set({ rows, at: at ?? lastPress ?? { x: 0, y: 0 }, closed }));
+  return new Promise((closed) => shown.set({ rows, at: point ?? lastPress ?? { x: 0, y: 0 }, closed }));
+}
+
+/** The bottom left corner of `view`, where a menu it opens goes. */
+async function below(view: ViewRef): Promise<Point | undefined> {
+  const m = await view.measure();
+  return m ? { x: m.pagePosition.x, y: m.pagePosition.y + m.bounds.size.height } : undefined;
 }
 
 /** The items as rows: no empty entries, inline sections between
@@ -170,12 +179,19 @@ function Menus(props: { shown: Shown }) {
     const all = levels();
     const depth = all.length - 1;
     const { rows, active } = all[depth];
+    // With no row active, Down starts at the first row and Up at the last.
+    const start = active >= 0 ? active : by > 0 ? -1 : rows.length;
     for (let n = 1; n <= rows.length; n++) {
-      const at = (active + by * n + rows.length * n) % rows.length;
+      const at = (((start + by * n) % rows.length) + rows.length) % rows.length;
       if (enabled(rows[at])) return setActive(depth, at);
     }
   };
-  const unbind = keymap.bind(
+  const chooseActive = () => {
+    const depth = levels().length - 1;
+    choose(depth, levels()[depth].active, true);
+  };
+  // The arrows come before a focused view's own bindings (a field's caret).
+  const unbindArrows = keymap.bind(
     {
       up: () => step(-1),
       down: () => step(1),
@@ -186,18 +202,20 @@ function Menus(props: { shown: Shown }) {
       left: () => {
         if (levels().length > 1) levels.set(levels().slice(0, -1));
       },
-      enter: () => {
-        const depth = levels().length - 1;
-        choose(depth, levels()[depth].active, true);
-      },
-      space: () => {
-        const depth = levels().length - 1;
-        choose(depth, levels()[depth].active, true);
-      },
     },
-    { when: "always" },
+    { when: "always", overFocused: true },
   );
-  cleanup(unbind);
+  // Return and Space choose in the menu rather than press the focused
+  // control (the button that opened it): only the focus' own bindings
+  // take those keys from a control.
+  const unbindChoose = keymap.bind(
+    { enter: chooseActive, space: chooseActive },
+    { when: "always", forFocus: true, overFocused: true },
+  );
+  cleanup(() => {
+    unbindArrows();
+    unbindChoose();
+  });
 
   // A resized window closes the menu, which no longer points where it was opened.
   let first = true;
@@ -226,6 +244,7 @@ function Menus(props: { shown: Shown }) {
         {(level) => (
           <Panel
             level={level()}
+            opened={levels()[level().depth + 1]?.opener ?? -1}
             at={props.shown.at}
             onFrame={(frame) => {
               const depth = level().depth;
@@ -241,7 +260,7 @@ function Menus(props: { shown: Shown }) {
             onHover={(index) => {
               const { depth, rows } = level();
               const row = rows[index];
-              if (row.kind === "item" && row.submenu) openSubmenu(depth, index, false);
+              if (row.kind === "item" && row.submenu && !row.item.disabled) openSubmenu(depth, index, false);
               else setActive(depth, index);
             }}
             onPress={(index) => choose(level().depth, index, false)}
@@ -254,6 +273,8 @@ function Menus(props: { shown: Shown }) {
 
 function Panel(props: {
   level: Level;
+  /** The row whose submenu is open, or -1. */
+  opened: number;
   at: Point;
   onFrame: (frame: Frame) => void;
   onRowTop: (index: number, top: number) => void;
@@ -261,6 +282,7 @@ function Panel(props: {
   onPress: (index: number) => void;
 }) {
   const size = signal<{ width: number; height: number } | null>(null);
+  const refs: ViewRef[] = [];
   // A column for check marks when any row of this panel has one.
   // The rows stay as they are while the panel is open; only the active one changes.
   const rows = untracked(() => props.level.rows);
@@ -297,6 +319,7 @@ function Panel(props: {
     <View
       role="menu"
       testID={`context-menu-${props.level.depth}`}
+      accessibilityActiveDescendant={refs[props.level.active] ?? null}
       class="absolute min-w-[180px] max-w-[320px] rounded-(--radius) border border-border bg-popover p-1 shadow-lg"
       style={{ left: place()?.x ?? 0, top: place()?.y ?? 0, opacity: place() ? 1 : 0 }}
       onLayout={(e) => {
@@ -310,12 +333,15 @@ function Panel(props: {
           <View class="-mx-1 my-1 h-px bg-border" />
         ) : (
           <BaseButton
+            ref={(node: ViewRef) => {
+              refs[index] = node;
+            }}
             role={row.item.checked !== undefined ? "menuitemcheckbox" : "menuitem"}
             accessibilityLabel={row.item.label}
             accessibilityState={{
               disabled: !!row.item.disabled,
               checked: row.item.checked,
-              expanded: row.submenu ? props.level.active === index : undefined,
+              expanded: row.submenu ? props.opened === index : undefined,
             }}
             disabled={row.item.disabled}
             onPress={() => props.onPress(index)}
