@@ -200,7 +200,7 @@ impl Room {
             (Ask::Question(question), CardState::Connection(state)) => {
                 connection::show(&mut item, question, state);
             }
-            (Ask::Question(question), _) => question::show(&mut item, question),
+            (Ask::Question(question), _) => question::show(&mut item, question, &self.bot_name()),
             (Ask::Draft(draft), CardState::Draft { saves, .. }) => {
                 item.saves = saves.get();
                 draft::show(&mut item, draft);

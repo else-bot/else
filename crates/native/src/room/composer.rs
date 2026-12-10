@@ -143,24 +143,52 @@ impl PartialEq for Upload {
     }
 }
 
+/// Where a message is sent from: the composer, with its files and quote,
+/// or a card, with its words alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SentFrom {
+    Composer,
+    Card,
+}
+
 impl Room {
     /// Sends `typed` with the picked files, replying to the quote when there is
     /// one; whether the server took it. The composer's text is the caller's:
     /// clear it only then, so a refused or lost message keeps its words (and a
     /// lost one its request ID, while they stay the same).
     pub async fn send(&self, typed: String) -> Result<bool, String> {
+        self.send_from(typed, SentFrom::Composer).await
+    }
+
+    /// Sends `typed` alone, without the composer's files or quote: a
+    /// question card's own answer, which skips the card as a new message
+    /// does; whether the server took it.
+    pub async fn send_answer(&self, typed: String) -> Result<bool, String> {
+        self.send_from(typed, SentFrom::Card).await
+    }
+
+    async fn send_from(&self, typed: String, from: SentFrom) -> Result<bool, String> {
         let bot = self.bot;
         let typed = typed.trim().to_owned();
-        let files: Vec<Attachment> = self
-            .pending
-            .with_untracked(|p| p.iter().map(|item| item.file.clone()).collect());
-        let uploaded = self
-            .pending
-            .with_untracked(|p| p.iter().all(|item| item.upload == Upload::Done));
+        let composer = from == SentFrom::Composer;
+        let files: Vec<Attachment> = if composer {
+            self.pending
+                .with_untracked(|p| p.iter().map(|item| item.file.clone()).collect())
+        } else {
+            Vec::new()
+        };
+        let uploaded = !composer
+            || self
+                .pending
+                .with_untracked(|p| p.iter().all(|item| item.upload == Upload::Done));
         if (typed.is_empty() && files.is_empty()) || !uploaded {
             return Err("Nothing to send yet.".into());
         }
-        let quoted = self.quote.get_untracked();
+        let quoted = if composer {
+            self.quote.get_untracked()
+        } else {
+            None
+        };
         // A reply quotes the message it answers, as the desktop writes it.
         let text = match &quoted {
             Some(q) => else_client::reply::replying_to(q.author.subject(), &q.text, &typed),
@@ -198,12 +226,15 @@ impl Room {
                             return;
                         }
                         // The words and the quote they answer leave together.
-                        if quote.get_untracked() == quoted {
-                            quote.set(None);
+                        if composer {
+                            if quote.get_untracked() == quoted {
+                                quote.set(None);
+                            }
+                            pending
+                                .update(|p| p.retain(|item| !message.files.contains(&item.file)));
+                            // A file taken out before this send stays out.
+                            removed.set(None);
                         }
-                        pending.update(|p| p.retain(|item| !message.files.contains(&item.file)));
-                        // A file taken out before this send stays out.
-                        removed.set(None);
                         chat.update(|c| {
                             // A late answer can name a message older than the
                             // loaded page; inserting it would open a gap below.

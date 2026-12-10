@@ -89,6 +89,13 @@ impl Chats {
         room(parse_id(&bot, "bot")?)?.send(text).await
     }
 
+    /// Sends `text` alone, without the composer's files or quote: what the
+    /// owner typed on a question card instead of picking an answer. It
+    /// skips the card as a new message does; whether the server took it.
+    pub async fn send_answer(bot: String, text: String) -> Result<bool, String> {
+        room(parse_id(&bot, "bot")?)?.send_answer(text).await
+    }
+
     /// The owner changed the message: forgets why the last send failed.
     pub fn edited(bot: String, _cx: &mut ModuleCx) -> Result<(), String> {
         room(parse_id(&bot, "bot")?)?.edited();

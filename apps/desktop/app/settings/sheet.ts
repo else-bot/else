@@ -11,6 +11,8 @@ const current = signal<SectionId>("server");
 const dirty = signal(false);
 // The bot an Email pane opened from a chat hands a new inbox to.
 const emailBot = signal<string | null>(null);
+// The bot a Usage pane opened from its details shows first.
+const usageBot = signal<string | null>(null);
 
 /** The sheet shows. */
 export const settingsOpen: Accessor<boolean> = shown;
@@ -43,6 +45,7 @@ export async function openSettings(section?: SectionId) {
   if (untracked(shown) && section && section !== untracked(current) && !(await mayLeave())) return;
   if (section) current.set(section);
   if (section !== "email") emailBot.set(null);
+  usageBot.set(null);
   shown.set(true);
 }
 
@@ -54,11 +57,24 @@ export async function openEmailFor(bot: string) {
   shown.set(true);
 }
 
+/** The bot the Usage pane was opened for, if any. */
+export const settingsUsageBot: Accessor<string | null> = usageBot;
+
+/** Opens the Usage pane on `bot`, as its details' Usage › Open does. */
+export async function openUsageFor(bot: string) {
+  if (untracked(shown) && untracked(current) !== "usage" && !(await mayLeave())) return;
+  usageBot.set(bot);
+  current.set("usage");
+  emailBot.set(null);
+  shown.set(true);
+}
+
 /** Shows `section`, once the pane shown may be left. */
 export async function selectSection(section: SectionId) {
   if (section === untracked(current)) return;
   if (!(await mayLeave())) return;
   emailBot.set(null);
+  usageBot.set(null);
   current.set(section);
 }
 
@@ -68,6 +84,7 @@ export async function closeSettings(force = false): Promise<boolean> {
   if (!force && !(await mayLeave())) return false;
   dirty.set(false);
   emailBot.set(null);
+  usageBot.set(null);
   shown.set(false);
   return true;
 }
