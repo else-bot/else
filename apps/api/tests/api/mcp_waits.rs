@@ -14,6 +14,7 @@ mod delegated;
 mod events;
 mod replies;
 mod stops;
+mod unread;
 
 const SERVER: &str = r#"
 import json, os, sys
