@@ -200,6 +200,64 @@ async fn an_x_post_takes_pictures_the_owner_may_remove_and_stages_them_for_its_s
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_approved_github_post_tells_the_bot_where_its_image_goes() {
+    let root = tempfile::tempdir().unwrap();
+    let h = harness(TestApp::builder().projects(root.path())).await;
+    let app = &h.app;
+    let main = app.main_bot().await;
+    let image = png(10);
+    project(root.path(), &main, &[("card.png", &image)]);
+    let (turn, token) = h.running(&main, GATE_EVERY_ATTEMPT).await;
+    let id = draft(
+        app,
+        &token,
+        json!({ "platform": "github", "destination": "else-bot/else#860",
+                "body": "The wait card:\n\n![card](card.png)",
+                "attachments": [{ "path": "card.png" }] }),
+    )
+    .await;
+    h.release(turn).await;
+    app.wait_turn(turn, &["waiting"]).await;
+    let card = shown(app, &main, turn).await[0].clone();
+    let files = files_of(&card);
+    assert_eq!(files.len(), 1, "the owner sees the image on the card");
+    let file_id = files[0]["id"].as_str().unwrap().to_owned();
+    let sha256 = files[0]["sha256"].as_str().unwrap().to_owned();
+    let approved = owner_action(
+        app,
+        &main,
+        id,
+        "approve",
+        json!({ "version": 1, "attachments": [file_id] }),
+    )
+    .await;
+    assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+
+    let token = h.continued(turn, &token).await;
+    let packet = h.packets().await.last().unwrap().clone();
+    let staged = format!("~/work/.attachments/{file_id}/card.png");
+    let link = format!(
+        "https://github.com/else-bot/else/blob/else-attachments/{}.png?raw=true",
+        &sha256[..16]
+    );
+    for step in [
+        "also pass github with the GitHub MCP's id".to_owned(),
+        format!("commit {staged} as {}.png, linked as {link}", &sha256[..16]),
+        "POST https://api.github.com/repos/else-bot/else/issues/860/comments".to_owned(),
+    ] {
+        assert!(packet.contains(&step), "{step} in {packet}");
+    }
+    let started = tool(app, &token, "start_draft_send", json!({ "draft_id": id })).await;
+    assert_eq!(started.result["draft"]["attachment_paths"], json!([staged]));
+    let dir = else_api::providers::host::project_dir(root.path(), main.parse().unwrap()).unwrap();
+    assert_eq!(
+        std::fs::read(dir.join(".attachments").join(&file_id).join("card.png")).unwrap(),
+        image,
+        "the claim stages the approved bytes where the steps name them"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_changed_attachment_fails_the_send_and_nothing_leaves() {
     let root = tempfile::tempdir().unwrap();
     let mail = Arc::new(FakeMail::default());

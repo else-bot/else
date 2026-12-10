@@ -166,23 +166,7 @@ async fn store(state: &AppState, bot_id: Uuid, read: Read) -> Result<DraftFile, 
     })
 }
 
-/// Where a host or computer send finds a file: the conversation staging
-/// directory, which the computer mounts under `~/work`.
-pub(super) fn staged_path(file: &DraftFile) -> String {
-    let relative = crate::providers::attachments::relative_path(&message_file(file));
-    format!("~/work/{}", relative.display())
-}
-
-fn message_file(file: &DraftFile) -> crate::app::messages::Attachment {
-    crate::app::messages::Attachment {
-        id: file.id,
-        name: file.name.clone(),
-        media_type: file.media_type.clone(),
-        size: file.size,
-    }
-}
-
-/// Write the approved bytes where [`staged_path`] points, replacing any
+/// Write the approved bytes where [`DraftFile::staged_path`] points, replacing any
 /// copy that changed, for a send the bot makes with its own tools.
 pub(super) async fn stage(
     state: &AppState,
@@ -201,7 +185,7 @@ pub(super) async fn stage(
     let inputs: Vec<_> = files
         .iter()
         .map(|approved| crate::app::providers::InputFile {
-            attachment: message_file(&approved.file),
+            attachment: approved.file.attachment(),
             data: approved.data.clone().into(),
         })
         .collect();

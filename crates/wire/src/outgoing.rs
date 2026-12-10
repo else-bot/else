@@ -33,6 +33,7 @@ wire_state! {
         Telegram = "telegram",
         Discord = "discord",
         WhatsApp = "whatsapp",
+        GitHub = "github",
     }
     _ => Other(String)
 }
@@ -199,6 +200,7 @@ impl DraftContent {
                 DraftPlatform::Telegram => "Telegram",
                 DraftPlatform::Discord => "Discord",
                 DraftPlatform::WhatsApp => "WhatsApp",
+                DraftPlatform::GitHub => "GitHub",
                 DraftPlatform::Other(text) => text,
             },
             Self::Unknown => "Draft",
@@ -226,6 +228,10 @@ impl DraftContent {
             Self::Email { subject, .. } if !subject.is_empty() => subject.clone(),
             Self::Email { .. } => "Email".into(),
             Self::Message { .. } if self.is_post() => "X post".into(),
+            Self::Message {
+                platform: DraftPlatform::GitHub,
+                ..
+            } => "GitHub post".into(),
             Self::Message { .. } => format!("{} message", self.label()),
             Self::Unknown => "Draft".into(),
         }

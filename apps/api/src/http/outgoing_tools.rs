@@ -125,7 +125,7 @@ pub(super) fn email_schema() -> Value {
 
 pub(super) fn message_schema() -> Value {
     json!({
-        "description": "Draft a message or post (x, telegram, discord, whatsapp) for the owner to review, edit, and \
+        "description": "Draft a message or post (x, telegram, discord, whatsapp, github) for the owner to review, edit, and \
             approve in a card; use it, not ask_permission, for anything you would send. With a \
             native connection, pass account_id and the destination from social_connections or a \
             public Telegram @username or t.me link; send_draft sends it once approved. To \
@@ -133,7 +133,9 @@ pub(super) fn message_schema() -> Value {
         "inputSchema": {
             "type": "object",
             "properties": {
-                "platform": { "type": "string", "enum": platforms() },
+                "platform": { "type": "string", "enum": platforms(),
+                              "description": "github posts an issue, pull request description, \
+                                  or comment, and is the only way to put images on one." },
                 "account_id": {"type":"string","format":"uuid","description":"Native social connection ID from social_connections. Sends through send_draft."},
                 "reply_to": handle("Optional remote message ID being replied to."),
                 "account": handle("The account you will send from, as the platform shows \
@@ -247,7 +249,7 @@ fn draft_json(draft: &OutgoingDraft) -> Value {
             .content
             .files()
             .iter()
-            .map(files::staged_path)
+            .map(outgoing::DraftFile::staged_path)
             .collect();
     }
     value
@@ -473,12 +475,17 @@ fn send_next(row: &OutgoingDraft) -> String {
             row.content.noun()
         )
     } else {
-        format!(
+        let mut next = format!(
             "Send exactly this {} now, once: with a computer tool declared \
                  effect external and approved_draft set to this draft_id, or with your host \
                  tools after start_draft_send. Then call report_draft_send.",
             row.content.noun()
-        )
+        );
+        if let Some(steps) = row.content.send_steps() {
+            next.push(' ');
+            next.push_str(&steps);
+        }
+        next
     }
 }
 

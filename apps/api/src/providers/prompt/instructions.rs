@@ -263,7 +263,9 @@ fn agent(input: &TurnInput, project: &str, delegation_rules: &str) -> String {
          otherwise once with start_draft_send and report_draft_send. While a draft is open, \
          the owner's chat reply arrives with it in [else.bot outgoing drafts]: revise it with \
          replaces when they ask for changes, and call confirm_draft_approval only when their \
-         words clearly say to send it as it is. When you need an answer from the owner, call \
+         words clearly say to send it as it is. The GitHub MCP cannot post images: for an \
+         issue, PR or comment with images, use draft_message platform github. When you need \
+         an answer from the owner, call \
          ask_owner; never use its choices to authorize destructive or external actions.\n\n",
             "Email and social. Use mail_accounts and mail_action for email; an email from a \
          connected account is a draft_email with its account_id, sent with send_draft after \
