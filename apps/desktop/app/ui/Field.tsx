@@ -21,6 +21,9 @@ export function Field(props: {
   /** Shows the value but takes no typing. */
   readonly?: boolean;
   mono?: boolean;
+  /** No label above it: a row beside it names it (the label stays its
+   * name for screen readers). */
+  bare?: boolean;
   testID?: string;
   ref?: (input: InputRef) => void;
 }) {
@@ -28,7 +31,9 @@ export function Field(props: {
   const shown = signal(false);
   return (
     <View class="gap-1.5">
-      <Text class="text-xs font-medium text-muted-foreground">{props.label}</Text>
+      <If when={!props.bare}>
+        <Text class="text-xs font-medium text-muted-foreground">{props.label}</Text>
+      </If>
       <View class="relative">
         <Input
           ref={props.ref}

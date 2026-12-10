@@ -10,7 +10,6 @@ import { Desktop, Updates } from "else-native-desktop";
 import { follow } from "else-native/session";
 import { closeServerDialog, landPendingBot, openBot, serverDialog, servers } from "../servers";
 import { selected } from "../store";
-import { ServerEditor } from "../settings/ServerEditor";
 import { IconEditor } from "./IconEditor";
 import { QuickSwitcher } from "./QuickSwitcher";
 import { ServerRail } from "./ServerRail";
@@ -50,16 +49,7 @@ function ServerDialogs() {
       {() => {
         const dialog = serverDialog();
         if (!dialog) return null;
-        return untracked(() => {
-          switch (dialog.kind) {
-            case "icon":
-              return <IconEditor server={dialog.server} onClose={closeServerDialog} />;
-            case "edit":
-              return <ServerEditor server={dialog.server} onClose={closeServerDialog} />;
-            case "add":
-              return <ServerEditor server={null} onClose={closeServerDialog} />;
-          }
-        });
+        return untracked(() => <IconEditor server={dialog.server} onClose={closeServerDialog} />);
       }}
     </View>
   );
