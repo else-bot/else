@@ -295,3 +295,33 @@ async fn a_run_that_ran_an_allowed_action_cannot_end_with_no_news() {
         "completed"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_quiet_run_parked_on_a_wait_alerts_no_one() {
+    let h = recorder::harness(common::TestApp::builder()).await;
+    let main = h.app.main_bot().await;
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("job");
+    std::fs::write(&state, "working").unwrap();
+    let (setup, token) = h.running(&main, GATE).await;
+    tool(
+        &h.app,
+        &token,
+        "mcp_install",
+        crate::mcp_waits::install(&state),
+    )
+    .await
+    .ok();
+    h.release(setup).await;
+    h.app.wait_turn(setup, &["completed"]).await;
+    let (_, run, token) = start_run(&h, &main, true, UPTIME).await;
+    let before = shown_bot(&h.app, &main).await;
+
+    let parked = tool(&h.app, &token, "mcp_wait", crate::mcp_waits::wait_args()).await;
+    assert_eq!(parked.result["status"], "waiting", "{}", parked.body);
+    h.release(run).await;
+    h.app.wait_turn(run, &["waiting"]).await;
+
+    let after = shown_bot(&h.app, &main).await;
+    assert_eq!(after["read_state"], before["read_state"], "{after}");
+}

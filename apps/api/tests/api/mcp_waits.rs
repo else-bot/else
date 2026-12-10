@@ -40,11 +40,11 @@ for line in sys.stdin:
     print(json.dumps({'jsonrpc':'2.0','id':m['id'],'result':r}), flush=True)
 "#;
 
-fn install(state: &Path) -> Value {
+pub(crate) fn install(state: &Path) -> Value {
     json!({"id":"t3-code","name":"T3 Code","description":"Delegate coding tasks","skill":"Check tasks with task_status.","documentation":"task_status {taskId}","config":{"type":"stdio","command":"python3","args":["-u","-c",SERVER],"env":{"JOB_STATE":state.to_str().unwrap()}}})
 }
 
-fn wait_args() -> Value {
+pub(crate) fn wait_args() -> Value {
     json!({"id":"t3-code","tool":"task_status","arguments":{"taskId":"WEB-284"},
            "status_pointer":"/workState","running_values":["working","waiting_for_children"],"effect":"local",
            "purpose":"Review the WEB-284 PR once T3 finishes.","interval_seconds":15})
