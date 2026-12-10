@@ -1,113 +1,110 @@
-// Find in the conversation (Primary+F): a field under the header, then the
-// messages that match, newest first; pressing one goes to it in the
-// transcript, which loads the messages around it first.
-// The search is Rust's (`Search`); Escape closes the bar.
-import { type Accessor, computed, keymap, Scroll, signal, Text, View } from "nsh";
-import { Button as BaseButton, Input } from "nsh/base";
-import { Chats, Search, type SearchMatch, type SearchView } from "else-native";
+// Find in the conversation (Primary+F), as the GPUI app has it: a small
+// field floating at the top right of the transcript, how many matches the
+// server counted ("2 of 5"), and ↑ and ↓ to the older and newer match.
+// Enter walks to the next older match and Shift+Enter back, while the
+// field has the focus; Escape closes it. Each match the field moves to is
+// brought into the transcript (which loads the messages around it first)
+// and flashed. The search is Rust's (`Search`).
+import { cleanup, computed, effect, keymap, signal, Text, untracked, View } from "nsh";
+import { Input } from "nsh/base";
+import { Chats, type FindTarget, type FindView, Search } from "else-native";
 import { message, useScope } from "else-native/scope";
 import { controlling } from "../computer";
-import { closeFind } from "../store";
+import { closeFind, focusComposer } from "../store";
 import { revealMessage } from "./reveal";
 import { IconButton } from "../ui/Button";
-import { modalShown } from "../ui/Dialog";
+import { alertProblem, modalShown } from "../ui/Dialog";
 import { Icon } from "../ui/Icon";
-import { Note, Problem, SectionLabel } from "../ui/Text";
 
-const IDLE: SearchView = { note: "Search this conversation's messages.", header: null, matches: [], footer: null };
+const IDLE: FindView = { label: "", canStep: false, target: null };
 
-function useSearch(bot: string): { view: Accessor<SearchView> } {
-  const search = useScope(
+/** How long typing must pause before the search runs. */
+const DEBOUNCE_MS = 150;
+
+export function FindBar(props: { bot: string }) {
+  const bot = props.bot;
+  const scope = useScope(
     () => Search.open(bot),
-    (lease) => Search.view(lease),
+    (lease) => Search.finding(lease),
     (lease) => Search.close(lease),
     IDLE,
   );
-  return {
-    view: computed(() => {
-      const problem = search.failed();
-      return problem ? { ...IDLE, note: problem } : search.state();
-    }),
-  };
-}
-
-/** The match the transcript is going to: loading the messages around it, or why that failed. */
-type Going = { kind: "loading"; item: string } | { kind: "failed"; item: string; problem: string } | { kind: "shown"; item: string };
-
-export function FindBar(props: { bot: string }) {
-  const { view } = useSearch(props.bot);
+  const view = computed<FindView>(() => (scope.failed() ? { ...IDLE, label: "Search failed" } : scope.state()));
   const query = signal("");
-  const going = signal<Going | null>(null);
-  // The transcript loads the messages around a match it has not loaded,
-  // then scrolls to it and flashes it.
-  const show = (found: SearchMatch) => {
-    going.set({ kind: "loading", item: found.item });
-    Chats.reveal(props.bot, found.item, found.seq).then(
-      () => {
-        going.set({ kind: "shown", item: found.item });
-        revealMessage(props.bot, found.item);
-      },
-      (error) => going.set({ kind: "failed", item: found.item, problem: message(error) }),
-    );
+  const focused = signal(false);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  cleanup(() => clearTimeout(timer));
+  const changed = (value: string) => {
+    query.set(value);
+    clearTimeout(timer);
+    timer = setTimeout(() => Search.locate(bot, value).catch(() => {}), DEBOUNCE_MS);
+  };
+  const step = (older: boolean) => Search.step(bot, older).catch(() => {});
+  // Each match the field moves to: the transcript loads the messages
+  // around it when it has not, then brings it near the middle and flashes it.
+  effect(() => {
+    const target = view().target;
+    if (target) untracked(() => show(bot, target));
+  });
+  const close = () => {
+    closeFind();
+    focusComposer();
   };
   return (
-    <View class="border-b border-border bg-card">
+    <View
+      testID="find-bar"
+      class="absolute top-2 right-5 flex-row items-center gap-1 rounded-(--radius-lg) border border-border bg-popover p-1 shadow-md"
+    >
       <If when={!controlling() && !modalShown()}>
-        <FindKeys />
+        <FindKeys focused={focused()} onStep={step} onClose={close} />
       </If>
-      <View class="flex-row items-center gap-2 px-5 py-2">
-        <Icon name="search" tone="muted" />
+      <View class="h-7 w-[220px] flex-row items-center gap-1.5 rounded-(--radius) border border-input bg-background px-2">
+        <Icon name="search" tone="muted" size="sm" />
         <Input
           value={query()}
-          onChange={({ value }) => query.set(value)}
-          onSubmit={() => {
-            going.set(null);
-            Search.find(props.bot, query());
-          }}
-          submitBehavior="submit"
+          onChange={({ value }) => changed(value)}
+          onFocus={() => focused.set(true)}
+          onBlur={() => focused.set(false)}
           placeholder="Find in conversation"
           autoFocus
           autoCapitalize="none"
+          autoCorrect={false}
           accessibilityLabel="Find in conversation"
-          class="h-7 flex-1 text-[13px] text-foreground"
+          testID="find-input"
+          class="h-6 flex-1 text-[13px] text-popover-foreground"
         />
-        <IconButton icon="x" size="sm" label="Close find" onPress={closeFind} />
       </View>
-      <Scroll class="max-h-[280px]" contentClass="px-5 pb-3 gap-1">
-        {() => {
-          const now = view();
-          if (now.note) return <Note text={now.note} />;
-          return (
-            <View class="gap-1">
-              <If when={now.header}>{(header) => <SectionLabel text={header()} />}</If>
-              {now.matches.map((found) => (
-                <BaseButton
-                  onPress={() => show(found)}
-                  accessibilityLabel={`${found.title}: ${found.snippet}`}
-                  class={`cursor-pointer gap-0.5 rounded-(--radius) px-2 py-1.5 hover:bg-hover ${
-                    going()?.item === found.item ? "bg-selected" : ""
-                  }`}
-                >
-                  <Text class="text-[11px] font-semibold text-muted-foreground">
-                    {going()?.item === found.item && going()?.kind === "loading" ? `${found.title} · Loading…` : found.title}
-                  </Text>
-                  <Text class="line-clamp-2 text-[13px] leading-[18px] text-foreground">{found.snippet}</Text>
-                  <If when={(() => { const g = going(); return g?.kind === "failed" && g.item === found.item ? g.problem : null; })()}>
-                    {(problem) => <Problem text={problem()} />}
-                  </If>
-                </BaseButton>
-              ))}
-              <If when={now.footer}>{(footer) => <Note text={footer()} />}</If>
-            </View>
-          );
-        }}
-      </Scroll>
+      <Text class="min-w-[72px] px-1 text-xs text-muted-foreground" testID="find-count">
+        {view().label}
+      </Text>
+      <IconButton icon="chevron-up" size="sm" label="Older match" disabled={!view().canStep} onPress={() => step(true)} />
+      <IconButton icon="chevron-down" size="sm" label="Newer match" disabled={!view().canStep} onPress={() => step(false)} />
+      <IconButton icon="x" size="sm" label="Close find" onPress={close} />
     </View>
   );
 }
 
-/** Escape closes the bar, while the keys are the app's and no dialog shows. */
-function FindKeys() {
-  keymap.bind("escape", closeFind, { when: "always" });
+function show(bot: string, target: FindTarget) {
+  Chats.reveal(bot, target.item, target.seq).then(
+    () => revealMessage(bot, target.item),
+    (error) => alertProblem("Couldn't load that message")(message(error)),
+  );
+}
+
+/** Escape closes the field while the keys are the app's and no dialog
+ * shows; Enter and Shift+Enter step through the matches while it has the
+ * focus. */
+function FindKeys(props: { focused: boolean; onStep: (older: boolean) => void; onClose: () => void }) {
+  keymap.bind("escape", props.onClose, { when: "always" });
+  return (
+    <If when={props.focused}>
+      <StepKeys onStep={props.onStep} />
+    </If>
+  );
+}
+
+function StepKeys(props: { onStep: (older: boolean) => void }) {
+  keymap.bind("enter", () => props.onStep(true), { when: "always", overFocused: true });
+  keymap.bind("shift+enter", () => props.onStep(false), { when: "always", overFocused: true });
   return null;
 }

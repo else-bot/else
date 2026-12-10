@@ -93,10 +93,7 @@ export function Conversation(props: { bot: string }) {
           />
         </If>
       </View>
-      <If when={finding()}>
-        <FindBar bot={props.bot} />
-      </If>
-      <View class="flex-1">
+      <View class="relative flex-1">
         <If
           when={chat().status === "ready"}
           else={
@@ -108,6 +105,10 @@ export function Conversation(props: { bot: string }) {
           }
         >
           <Transcript bot={props.bot} lines={chat().lines} />
+        </If>
+        {/* Floats over the transcript's top right, as in the GPUI app. */}
+        <If when={finding()}>
+          <FindBar bot={props.bot} />
         </If>
       </View>
       <If when={chat().notice}>
