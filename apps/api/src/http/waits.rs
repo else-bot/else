@@ -75,6 +75,7 @@ async fn cancel(
         })?;
     if stopped.created {
         state.scheduler.wake();
+        state.host_jobs.kick();
     }
     Ok(Json(json!({
         "kind": stopped.kind,

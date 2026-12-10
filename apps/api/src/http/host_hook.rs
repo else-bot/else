@@ -123,14 +123,27 @@ async fn refusal(
     let Some(command) = command else {
         return Some("else.bot could not read this command, so it did not run.".into());
     };
-    let flagged = host_command::classify(command, project.map(Path::new))?;
+    host_command::classify(command, project.map(Path::new))?;
     let grant = match bearer(headers) {
         Some(token) => state.grants.resolve(token).await,
         None => None,
     };
+    gate(state, grant.as_ref(), command, project.map(Path::new)).await
+}
+
+/// Why `command` may not run on this machine for `grant`'s turn, or `None`
+/// when it may. A flagged command spends one approval of exactly it; any
+/// other command runs.
+pub(crate) async fn gate(
+    state: &AppState,
+    grant: Option<&crate::grants::Grant>,
+    command: &str,
+    project: Option<&Path>,
+) -> Option<String> {
+    let flagged = host_command::classify(command, project)?;
     if let Some(grant) = grant
         && approved(state, grant.turn_id, command, flagged.danger).await
-        && state.grants.holds(&grant).await
+        && state.grants.holds(grant).await
     {
         return None;
     }

@@ -127,10 +127,14 @@ fn main() -> ExitCode {
         Some(else_api::connectors::documents::pdf::WORKER_ARG) => {
             else_api::connectors::documents::pdf::run_worker()
         }
+        Some(else_api::host_jobs::supervisor::WORKER_ARG) => {
+            else_api::host_jobs::supervisor::run_worker()
+        }
         _ => {}
     }
     else_visual::isolate::use_this_executable();
     else_api::connectors::documents::pdf::use_this_executable();
+    else_api::host_jobs::supervisor::use_this_executable();
     let command = Cli::parse().command.unwrap_or(Command::Serve);
     match command {
         Command::Context { kind } => {

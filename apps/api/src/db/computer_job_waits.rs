@@ -1,11 +1,14 @@
-//! A bot's wait on one of its background computer jobs (`computer_job` with
-//! `wait`).
+//! A bot's wait on one of its background jobs: in its computer
+//! (`computer_job` with `wait`) or on the owner's machine (`host_job` with
+//! `wait`). A wait's `job_id` names a row of the `waitable_jobs` view,
+//! which says where the job runs; the wait itself never depends on that.
 //!
 //! The attempt parks and its turn waits with no provider process. Whatever
 //! ends the job settles the wait and requeues the turn as a continuation
 //! that receives the job's outcome: an exit, a cancel, the job deadline, or
-//! a lost computer. Both transitions are triggers on `guest_jobs.status`,
-//! so no code path that ends a job can miss one. A new owner message joins
+//! a lost computer or supervisor. Both transitions are triggers on the job
+//! table's status (`guest_jobs` or `host_jobs`), so no code path that ends
+//! a job can miss one. A new owner message joins
 //! the waiting turn and keeps the wait on it. The owner may stop
 //! the wait, which also cancels its job ([`stop_by_owner`]); the bot
 //! receives that like an outcome. Any other end of the turn first withdraws
@@ -70,14 +73,12 @@ pub async fn create(
         .await?
         .filter(|caller| caller.attempt == attempt)
         .ok_or(CreateError::NotRunning)?;
-    let job: Option<JobStatus> = sqlx::query_scalar(
-        "SELECT status FROM guest_jobs WHERE id = ?1 AND bot_id = ?2
-             AND id NOT IN (SELECT job_id FROM watcher_checks)",
-    )
-    .bind(job_id)
-    .bind(caller.bot_id)
-    .fetch_optional(&mut *tx)
-    .await?;
+    let job: Option<JobStatus> =
+        sqlx::query_scalar("SELECT status FROM waitable_jobs WHERE id = ?1 AND bot_id = ?2")
+            .bind(job_id)
+            .bind(caller.bot_id)
+            .fetch_optional(&mut *tx)
+            .await?;
     if job.ok_or(CreateError::NoSuchJob)?.is_ended() {
         return Ok(None);
     }
@@ -143,6 +144,36 @@ pub async fn publish_settled(conn: &mut SqliteConnection, job_id: Uuid) -> Resul
     Ok(())
 }
 
+/// Where a waited-on job runs, from `job_waits.place`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::Type)]
+#[sqlx(type_name = "text", rename_all = "lowercase")]
+pub enum Place {
+    Computer,
+    Host,
+}
+
+/// Publish each turn waiting on `job_id`, whose card shows new output.
+pub async fn publish_progress(
+    conn: &mut SqliteConnection,
+    job_id: Uuid,
+) -> Result<(), sqlx::Error> {
+    let turns: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT DISTINCT bot_id, turn_id FROM computer_job_waits
+         WHERE job_id = ?1 AND status = 'pending'",
+    )
+    .bind(job_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    for (bot_id, turn_id) in turns {
+        events::turn_changed(conn, bot_id, turn_id).await?;
+    }
+    Ok(())
+}
+
+/// Lines of output a wait's card shows, each cut to [`CARD_LINE`] chars.
+const CARD_LINES: usize = 3;
+const CARD_LINE: usize = 200;
+
 /// A wait whose job still runs, as the owner's turn view shows it.
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct Pending {
@@ -155,6 +186,9 @@ pub struct Pending {
     pub purpose: Option<String>,
     pub job_status: JobStatus,
     pub created_at: String,
+    pub place: Place,
+    pub output_tail: Option<String>,
+    pub job_started_at: String,
 }
 
 impl From<&Pending> for else_wire::waits::ComputerJobWait {
@@ -166,8 +200,28 @@ impl From<&Pending> for else_wire::waits::ComputerJobWait {
             purpose: row.purpose.clone(),
             job_status: Some(row.job_status.into()),
             created_at: Some(row.created_at.clone()),
+            place: Some(match row.place {
+                Place::Computer => else_wire::waits::JobPlace::Computer,
+                Place::Host => else_wire::waits::JobPlace::Host,
+            }),
+            output: row.output_tail.as_deref().and_then(last_lines),
+            job_started_at: Some(row.job_started_at.clone()),
         }
     }
+}
+
+/// The last non-empty lines of `output`, for a card.
+fn last_lines(output: &str) -> Option<String> {
+    let mut lines: Vec<String> = output
+        .lines()
+        .map(str::trim_end)
+        .filter(|line| !line.trim().is_empty())
+        .rev()
+        .take(CARD_LINES)
+        .map(|line| line.chars().take(CARD_LINE).collect())
+        .collect();
+    lines.reverse();
+    (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
 impl From<JobStatus> for else_wire::waits::JobStatus {
@@ -190,13 +244,13 @@ pub async fn pending_for_turns(
     turn_ids: &[Uuid],
 ) -> Result<HashMap<Uuid, Vec<Pending>>, sqlx::Error> {
     let rows: Vec<Pending> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT w.id, w.turn_id, w.job_id, substr(j.command, 1, 500) AS command,
-             j.purpose, j.status AS job_status, w.created_at
-         FROM computer_job_waits w JOIN guest_jobs j ON j.id = w.job_id
-         WHERE w.status = 'pending'
+        "SELECT id, turn_id, job_id, substr(command, 1, 500) AS command, purpose,
+             job_status, created_at, place, output_tail, job_started_at
+         FROM job_waits
+         WHERE status = 'pending'
            AND {}
-         ORDER BY w.created_at, w.id",
-        in_ids("w.turn_id", "?1")
+         ORDER BY created_at, id",
+        in_ids("turn_id", "?1")
     )))
     .bind(Json(turn_ids))
     .fetch_all(&mut *conn)
@@ -221,6 +275,7 @@ pub struct Outcome {
     /// `Settled` when the job ended, `Stopped` when the owner stopped the
     /// wait and cancelled the job.
     pub wait: Status,
+    pub place: Place,
 }
 
 /// Settled waits of `turn_id` that no attempt has received yet.
@@ -229,11 +284,11 @@ pub async fn undelivered(
     turn_id: Uuid,
 ) -> Result<Vec<Outcome>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT w.id, w.job_id, j.command, j.status, j.exit_code,
-             coalesce(j.output_tail, '') AS output_tail, j.error, w.status AS wait,
-             j.out_of_memory, coalesce(c.memory_mib, 0) AS memory_mib
-         FROM computer_job_waits w JOIN guest_jobs j ON j.id = w.job_id
-         LEFT JOIN bot_computers c ON c.bot_id = j.bot_id
+        "SELECT w.id, w.job_id, w.command, w.job_status AS status, w.exit_code,
+             coalesce(w.output_tail, '') AS output_tail, w.error, w.status AS wait,
+             w.out_of_memory, coalesce(c.memory_mib, 0) AS memory_mib, w.place
+         FROM job_waits w
+         LEFT JOIN bot_computers c ON c.bot_id = w.job_bot_id
          WHERE w.turn_id = ?1 AND w.delivered_attempt IS NULL
            AND w.status IN ('settled', 'stopped')
          ORDER BY w.created_at, w.id",
@@ -253,14 +308,14 @@ pub async fn stop_by_owner(
     id: Uuid,
 ) -> Result<Option<super::waits::Stop>, sqlx::Error> {
     use super::waits::Stop;
-    let found: Option<(Status, Uuid, Uuid)> = sqlx::query_as(
-        "SELECT status, turn_id, job_id FROM computer_job_waits WHERE id = ?1 AND bot_id = ?2",
+    let found: Option<(Status, Uuid, Uuid, Place)> = sqlx::query_as(
+        "SELECT status, turn_id, job_id, place FROM job_waits WHERE id = ?1 AND bot_id = ?2",
     )
     .bind(id)
     .bind(bot_id)
     .fetch_optional(&mut *conn)
     .await?;
-    let Some((status, turn_id, job_id)) = found else {
+    let Some((status, turn_id, job_id, place)) = found else {
         return Ok(None);
     };
     Ok(Some(match status {
@@ -274,7 +329,15 @@ pub async fn stop_by_owner(
             .bind(id)
             .execute(&mut *conn)
             .await?;
-            crate::computers::jobs::request_cancel(&mut *conn, bot_id, Some(job_id)).await?;
+            match place {
+                Place::Computer => {
+                    crate::computers::jobs::request_cancel(&mut *conn, bot_id, Some(job_id))
+                        .await?;
+                }
+                Place::Host => {
+                    crate::host_jobs::request_cancel(&mut *conn, bot_id, Some(job_id)).await?;
+                }
+            }
             Stop::Stopped { turn_id }
         }
         Status::Settled | Status::Cancelled => Stop::Ended,

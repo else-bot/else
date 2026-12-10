@@ -71,6 +71,9 @@ fn tools(delegation: &DelegationContext) -> Vec<Tool> {
         Tool::AskPermission,
         Tool::Diagnose,
     ];
+    if delegation.host_tools() {
+        tools.push(Tool::HostJobs);
+    }
     if delegation.acts_for_owner() {
         tools.extend([
             Tool::Mail,
@@ -343,6 +346,15 @@ mod tests {
         assert!(task(Origin::RoutineRun).contains(&Tool::Diagnose));
         for origin in [Origin::SocialEvent, Origin::ConnectorEvent] {
             assert!(!task(origin).contains(&Tool::Diagnose), "{origin:?}");
+        }
+    }
+
+    #[test]
+    fn only_turns_with_the_host_shell_can_start_host_jobs() {
+        assert!(task(Origin::OwnerRequest).contains(&Tool::HostJobs));
+        assert!(task(Origin::RoutineRun).contains(&Tool::HostJobs));
+        for origin in [Origin::SocialEvent, Origin::ConnectorEvent] {
+            assert!(!task(origin).contains(&Tool::HostJobs), "{origin:?}");
         }
     }
 

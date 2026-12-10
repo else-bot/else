@@ -13,6 +13,7 @@ mod desktop_stream;
 pub mod error;
 pub mod guest_tools;
 pub mod host_hook;
+mod host_job_tools;
 mod mail_attachments;
 pub mod maintenance;
 pub mod mcp;
@@ -85,6 +86,8 @@ pub struct AppState {
     pub server_instance_id: Uuid,
     pub auth_failures: auth::FailureLimiter,
     pub computers: crate::runtime::Computers,
+    /// Long commands bots run on this machine past their turns.
+    pub host_jobs: Arc<crate::host_jobs::HostJobs>,
     /// The installation key for encrypted task and connector credentials.
     pub secret_key: Arc<crate::credentials::SecretKey>,
     /// The backup service, or why it did not start (for `else_status`).

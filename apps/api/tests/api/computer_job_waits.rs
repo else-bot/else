@@ -146,10 +146,7 @@ async fn a_request_parked_on_a_job_continues_with_its_exit_status_when_it_fails(
     assert_eq!(shown_waits(app, &bot, turn).await, json!([]));
     assert_eq!(app.waiting_on(&bot).await, Value::Null, "the job ended");
     let packet = h.packets().await.last().unwrap().clone();
-    assert!(
-        packet.contains("[else.bot computer job results]"),
-        "{packet}"
-    );
+    assert!(packet.contains("[else.bot job results]"), "{packet}");
     assert!(
         packet.contains(&format!(
             "<computer_job id=\"{job}\" status=\"failed\" exit_code=\"3\">"

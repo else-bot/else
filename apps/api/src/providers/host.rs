@@ -583,7 +583,7 @@ pub fn project_dir(root: &Path, bot_id: Uuid) -> std::io::Result<PathBuf> {
     Ok(dir)
 }
 
-fn passed_env() -> impl Iterator<Item = (OsString, OsString)> {
+pub(crate) fn passed_env() -> impl Iterator<Item = (OsString, OsString)> {
     std::env::vars_os().filter(|(key, _)| {
         key.to_str()
             .is_some_and(|k| PASSED_ENV.contains(&k) || k.starts_with("LC_"))

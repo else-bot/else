@@ -16,6 +16,17 @@ wire_state! {
 }
 
 wire_state! {
+    /// Where a waited-on job runs.
+    pub enum JobPlace {
+        /// The bot's own computer.
+        Computer = "computer",
+        /// The owner's machine, where else.bot runs.
+        Host = "host",
+    }
+    _ => Other(String)
+}
+
+wire_state! {
     /// Whether a wait still watches the event that wakes it.
     pub enum EventWatch {
         Watching = "watching",
@@ -68,9 +79,9 @@ pub struct McpWait {
     pub created_at: Option<String>,
 }
 
-/// A background job in the bot's computer that a waiting turn continues
-/// after. A pending wait is the only hold of its attempt. The details are
-/// absent from older servers.
+/// A background job, in the bot's computer or on the owner's machine, that
+/// a waiting turn continues after. A pending wait is the only hold of its
+/// attempt. The details are absent from older servers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ComputerJobWait {
     pub id: Uuid,
@@ -85,6 +96,15 @@ pub struct ComputerJobWait {
     pub job_status: Option<JobStatus>,
     #[serde(default, deserialize_with = "timestamp")]
     pub created_at: Option<String>,
+    /// Absent from older servers, whose job waits are all in the computer.
+    #[serde(default)]
+    pub place: Option<JobPlace>,
+    /// The last lines of the job's output, when it printed any.
+    #[serde(default)]
+    pub output: Option<String>,
+    /// When the job started, which can be before the wait.
+    #[serde(default, deserialize_with = "timestamp")]
+    pub job_started_at: Option<String>,
 }
 
 fn timestamp<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {

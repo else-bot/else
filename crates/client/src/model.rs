@@ -84,6 +84,19 @@ impl Wait<'_> {
         }
     }
 
+    /// Since when it has waited: a job's own start, which can be before the
+    /// wait.
+    pub fn started_at(&self) -> Option<DateTime<Utc>> {
+        match self {
+            Self::Job(wait) => wait
+                .job_started_at
+                .as_deref()
+                .and_then(|at| at.parse().ok())
+                .or_else(|| self.created_at()),
+            _ => self.created_at(),
+        }
+    }
+
     /// Whether the owner can still stop it: a task that ended only waits
     /// for its sender to read the outcome.
     pub fn stoppable(&self) -> bool {

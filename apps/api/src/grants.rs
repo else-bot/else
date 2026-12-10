@@ -40,6 +40,9 @@ pub enum Tool {
     EditBot,
     /// Use the bot's own computer (commands, jobs, files, browser).
     Computer,
+    /// Run long commands on the owner's machine past the turn: only where
+    /// the provider gets the host shell too.
+    HostJobs,
     /// Ask the owner for credentials (owner conversations only).
     RequestSecret,
     /// Ask the owner a question or for permission (owner conversations only).

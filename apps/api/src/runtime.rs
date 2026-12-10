@@ -268,6 +268,13 @@ pub async fn start(
         );
     }
     let events = crate::events::EventHub::start(pool.clone(), shutdown.clone());
+    let host_jobs = crate::host_jobs::HostJobs::new(
+        pool.clone(),
+        &config.data_dir,
+        &config.bots_dir,
+        crate::host_jobs::supervisor::Launch::detect(),
+    );
+    background.spawn("host jobs", host_jobs.clone().run(shutdown.clone()));
 
     if let Some(computers) = computers.manager() {
         background.spawn("computers", computers.clone().run(shutdown.clone()));
@@ -349,6 +356,7 @@ pub async fn start(
         server_instance_id: Uuid::new_v4(),
         auth_failures: Default::default(),
         computers,
+        host_jobs,
         secret_key,
         backups,
         mcps,

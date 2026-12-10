@@ -273,9 +273,11 @@ impl ElseApp {
         let title = wait.title();
         let source = match wait {
             Wait::Mcp(wait) => else_client::waits::source(wait),
-            _ => "Computer job".to_owned(),
+            Wait::Job(job) => else_client::waits::job_source(job).to_owned(),
+            Wait::Task(_) => String::new(),
         };
-        let elapsed = elapsed_since(wait.created_at(), Utc::now());
+        let output = wait.output().map(str::to_owned);
+        let elapsed = elapsed_since(wait.started_at(), Utc::now());
         let status = wait.status();
         let details = expanded.then(|| match wait {
             Wait::Mcp(wait) => mcp_details(wait),
@@ -382,7 +384,20 @@ impl ElseApp {
                                             .truncate()
                                             .child(status.unwrap_or_else(|| "Running".to_owned())),
                                     ),
-                            ),
+                            )
+                            .when_some(output, |column, output| {
+                                column.child(
+                                    div()
+                                        .w_full()
+                                        .min_w_0()
+                                        .pt_0p5()
+                                        .text_xs()
+                                        .whitespace_normal()
+                                        .text_color(theme.muted_foreground)
+                                        .font_family(theme.mono_font_family.clone())
+                                        .child(output),
+                                )
+                            }),
                     )
                     .child(
                         v_flex()

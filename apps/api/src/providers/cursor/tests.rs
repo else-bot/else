@@ -938,10 +938,10 @@ pub(crate) fn pinned_fingerprints() -> Vec<(String, &'static str, String)> {
     crate::providers::fingerprints::each_case(
         &mut input,
         [
-            "6af7c5dd6f9f79213a040834575580c3",
-            "2e26d0c1972fb8512fda34db6145b045",
-            "5d8355ccde5ffa2b77111ae64bc1bbb5",
-            "e217587a431378fbbbcbb806d3836f30",
+            "0ceac665c086faee2cb1e1da202d9947",
+            "1270694a2d803c37030cbeb47a7352c0",
+            "51c1741b1f0928ae22168e5d484b2410",
+            "c80e687a25b9bf2880b5e2cd0d0b3610",
         ],
         |input, tools| {
             if !tools {
