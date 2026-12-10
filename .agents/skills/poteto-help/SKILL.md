@@ -23,8 +23,8 @@ Edit [the model settings](../../rules/pstack-models.md) directly. That file owns
 the default roles, selective risk escalation, and delegation policy. Resolve
 its presets before choosing a model. Keep model defaults out of skill prose.
 
-Cross-provider delegation requires a runtime that supports it, such as T3.
-Report unsupported capabilities without changing the requested models.
+Roles use only Claude presets (Opus and Fable). Report an unsupported model
+or effort without substituting another model.
 
 ## Pick a workflow
 
