@@ -64,7 +64,7 @@ export function Shell() {
         handleAccessibilityLabel="Resize the pane"
       >
         <ResizablePanel
-          size={layout().sidebarWidth}
+          size={panes().sidebar}
           minSize={180}
           maxSize={420}
           fixed
