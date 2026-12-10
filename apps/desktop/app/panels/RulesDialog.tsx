@@ -176,18 +176,24 @@ function HistoryBody(props: { bot: string; state: RulesState; shown: number | nu
           </BaseButton>
         ))}
       </Scroll>
-      <VersionDetail bot={props.bot} version={props.shown} />
+      <VersionDetail
+        bot={props.bot}
+        version={props.shown}
+        kept={props.state.history.some((version) => version.version === props.shown)}
+      />
     </View>
   );
 }
 
-function VersionDetail(props: { bot: string; version: number }) {
+/** The version shown; `kept` says the history still has it, since "View"
+ * on an old rule change can name one the server no longer keeps. */
+function VersionDetail(props: { bot: string; version: number; kept: boolean }) {
   const state = useBot(props.bot, (lease) => BotRules.version(lease, props.version), NO_VERSION).state;
   return (
     <Scroll class="flex-1" contentClass="gap-4">
       {() => {
         const now = state();
-        if (!now.found) return <Quiet text="Loading…" />;
+        if (!now.found) return <Quiet text={props.kept ? "Loading…" : `Version ${props.version} is no longer kept.`} />;
         return (
           <View class="gap-4">
             <If when={now.undone}>{(text) => <Text class="text-xs text-muted-foreground">{text()}</Text>}</If>
