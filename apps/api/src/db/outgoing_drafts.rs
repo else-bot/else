@@ -116,12 +116,15 @@ impl From<&OutgoingDraft> for else_wire::outgoing::OutgoingDraft {
 /// The [`DraftKind`] of draft `d` as JSON, or NULL when it has none: the one
 /// definition both granting and matching use. A platform that sends as the
 /// owner ([`Platform::sends_as_owner`]) never has a task kind, only its
-/// destination's, and none without the account it sends from.
+/// destination's, and none without the account it sends from. A GitHub
+/// post has none: it goes out through the owner's own sign-in, and a
+/// destination such as a repository or a description covers too much.
 ///
 /// [`Platform::sends_as_owner`]: crate::app::outgoing::Platform::sends_as_owner
 macro_rules! kind {
     () => {
-        "CASE WHEN json_extract(d.content, '$.platform') = 'whatsapp'
+        "CASE WHEN json_extract(d.content, '$.platform') = 'github' THEN NULL
+        WHEN json_extract(d.content, '$.platform') = 'whatsapp'
             AND json_extract(d.content, '$.account_id') IS NULL
             AND json_extract(d.content, '$.account') IS NULL THEN NULL
         WHEN json_extract(d.content, '$.channel') = 'message'

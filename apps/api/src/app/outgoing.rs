@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use crate::connectors::types::{Draft, MailCommand, MessageRef, OutgoingAttachment};
 
+pub mod github;
 pub mod send;
 
 /// The connected transports a caller may send a draft through.
@@ -297,10 +298,19 @@ pub enum Platform {
     Telegram,
     Discord,
     WhatsApp,
+    /// A new issue, a comment, or a description on GitHub, posted with the
+    /// GitHub MCP's sign-in.
+    GitHub,
 }
 
 impl Platform {
-    pub const ALL: [Self; 4] = [Self::X, Self::Telegram, Self::Discord, Self::WhatsApp];
+    pub const ALL: [Self; 5] = [
+        Self::X,
+        Self::Telegram,
+        Self::Discord,
+        Self::WhatsApp,
+        Self::GitHub,
+    ];
 
     pub fn as_str(self) -> &'static str {
         self.into()
@@ -313,13 +323,14 @@ impl Platform {
             Self::Telegram => "Telegram message",
             Self::Discord => "Discord message",
             Self::WhatsApp => "WhatsApp message",
+            Self::GitHub => "GitHub post",
         }
     }
 
     fn needs_destination(self) -> bool {
         match self {
             Self::X => false,
-            Self::Telegram | Self::Discord | Self::WhatsApp => true,
+            Self::Telegram | Self::Discord | Self::WhatsApp | Self::GitHub => true,
         }
     }
 
@@ -355,6 +366,13 @@ impl Platform {
                 max_total_bytes: 100 * MIB,
                 images_only: false,
             },
+            Self::GitHub => FileRules {
+                medium: "a GitHub post",
+                max_files: MAX_FILES,
+                max_file_bytes: 10 * MIB,
+                max_total_bytes: 50 * MIB,
+                images_only: true,
+            },
         }
     }
 
@@ -364,7 +382,7 @@ impl Platform {
     pub fn sends_as_owner(self) -> bool {
         match self {
             Self::WhatsApp => true,
-            Self::X | Self::Telegram | Self::Discord => false,
+            Self::X | Self::Telegram | Self::Discord | Self::GitHub => false,
         }
     }
 }
@@ -376,6 +394,7 @@ impl From<Platform> for DraftPlatform {
             Platform::Telegram => Self::Telegram,
             Platform::Discord => Self::Discord,
             Platform::WhatsApp => Self::WhatsApp,
+            Platform::GitHub => Self::GitHub,
         }
     }
 }
@@ -429,6 +448,24 @@ impl DraftFile {
             self.media_type.as_str(),
             "image/png" | "image/jpeg" | "image/gif" | "image/webp"
         )
+    }
+
+    /// The file as a message attachment, for staging it.
+    pub fn attachment(&self) -> crate::app::messages::Attachment {
+        crate::app::messages::Attachment {
+            id: self.id,
+            name: self.name.clone(),
+            media_type: self.media_type.clone(),
+            size: self.size,
+        }
+    }
+
+    /// Where a host or computer send finds the approved bytes: the
+    /// conversation staging directory, which the computer mounts under
+    /// `~/work`.
+    pub fn staged_path(&self) -> String {
+        let relative = crate::providers::attachments::relative_path(&self.attachment());
+        format!("~/work/{}", relative.display())
     }
 }
 
@@ -598,6 +635,19 @@ impl Content {
                 .clone()
                 .unwrap_or_else(|| "the public timeline".to_owned()),
         }
+    }
+
+    /// How to send draft `id` when its channel needs more than sending its
+    /// text with the bot's own tools.
+    pub fn send_steps(&self, id: Uuid) -> Option<String> {
+        let Self::Message(message) = self else {
+            return None;
+        };
+        if message.platform != Platform::GitHub {
+            return None;
+        }
+        let target = github::Target::parse(message.destination.as_deref()?)?;
+        Some(target.steps(id, &message.attachments))
     }
 
     /// The connected account an email goes from, if any.
@@ -885,8 +935,17 @@ impl Message {
         let platform = args["platform"]
             .as_str()
             .and_then(|p| p.parse::<Platform>().ok())
-            .ok_or("platform is x, telegram, discord or whatsapp")?;
+            .ok_or("platform is x, telegram, discord, whatsapp or github")?;
         let destination = handle(args, "destination")?;
+        let github = match platform {
+            Platform::GitHub => Some(
+                destination
+                    .as_deref()
+                    .and_then(github::Target::parse)
+                    .ok_or(github::DESTINATION)?,
+            ),
+            _ => None,
+        };
         if platform.needs_destination() && destination.is_none() {
             return Err("a social message needs its destination chat or channel");
         }
@@ -899,8 +958,8 @@ impl Message {
                     .ok_or("account_id must be a native social connection UUID")
             })
             .transpose()?;
-        if account_id.is_some() && platform == Platform::X {
-            return Err("X has no native social connector");
+        if account_id.is_some() && matches!(platform, Platform::X | Platform::GitHub) {
+            return Err("only telegram, discord and whatsapp have native social connections");
         }
         let account = handle(args, "account")?;
         let reply_to = handle(args, "reply_to")?;
@@ -917,6 +976,10 @@ impl Message {
         if task.is_some() && account.is_none() && account_id.is_none() {
             return Err("a task needs the account it sends from: account or account_id");
         }
+        let body = body(args["body"].as_str().ok_or("body is text")?)?;
+        if let Some(target) = github {
+            target.check(&body)?;
+        }
         Ok(Self {
             platform,
             account_id,
@@ -924,7 +987,7 @@ impl Message {
             account,
             destination,
             task,
-            body: body(args["body"].as_str().ok_or("body is text")?)?,
+            body,
             attachments: Vec::new(),
         })
     }
@@ -1241,6 +1304,39 @@ mod tests {
             args[key] = bad;
             assert!(Message::parse(&args).is_err(), "{args}");
         }
+    }
+
+    #[test]
+    fn a_github_post_names_a_repository_target_and_carries_only_images() {
+        let ok = json!({ "platform": "github", "destination": "else-bot/else#860",
+                         "body": "![card](card.png)" });
+        let comment = Message::parse(&ok).unwrap();
+        assert_eq!(comment.platform, Platform::GitHub);
+        assert_eq!(
+            Message::parse(&json!({ "platform": "github", "body": "x" })),
+            Err(github::DESTINATION)
+        );
+        for (key, bad) in [
+            ("destination", json!("else-bot")),
+            (
+                "destination",
+                json!("https://github.com/else-bot/else/issues/860"),
+            ),
+            ("account_id", json!(Uuid::nil())),
+        ] {
+            let mut args = ok.clone();
+            args[key] = bad;
+            assert!(Message::parse(&args).is_err(), "{args}");
+        }
+        let rules = Platform::GitHub.file_rules();
+        assert!(rules.check(&[file("card.png", "image/png", 10)]).is_ok());
+        assert_eq!(
+            rules.check(&[file("log.txt", "text/plain", 10)]),
+            Err(
+                "log.txt is text/plain; a GitHub post takes only PNG, JPEG, GIF, or WebP images"
+                    .into()
+            )
+        );
     }
 
     #[test]

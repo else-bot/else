@@ -125,7 +125,7 @@ pub(super) fn email_schema() -> Value {
 
 pub(super) fn message_schema() -> Value {
     json!({
-        "description": "Draft a message or post (x, telegram, discord, whatsapp) for the owner to review, edit, and \
+        "description": "Draft a message or post (x, telegram, discord, whatsapp, github) for the owner to review, edit, and \
             approve in a card; use it, not ask_permission, for anything you would send. With a \
             native connection, pass account_id and the destination from social_connections or a \
             public Telegram @username or t.me link; send_draft sends it once approved. To \
@@ -133,7 +133,10 @@ pub(super) fn message_schema() -> Value {
         "inputSchema": {
             "type": "object",
             "properties": {
-                "platform": { "type": "string", "enum": platforms() },
+                "platform": { "type": "string", "enum": platforms(),
+                              "description": "github, the only way to put images on GitHub: destination \
+                                  OWNER/REPO opens an issue titled by the body's first line, \
+                                  OWNER/REPO#N comments, OWNER/REPO#N description replaces it." },
                 "account_id": {"type":"string","format":"uuid","description":"Native social connection ID from social_connections. Sends through send_draft."},
                 "reply_to": handle("Optional remote message ID being replied to."),
                 "account": handle("The account you will send from, as the platform shows \
@@ -247,7 +250,7 @@ fn draft_json(draft: &OutgoingDraft) -> Value {
             .content
             .files()
             .iter()
-            .map(files::staged_path)
+            .map(outgoing::DraftFile::staged_path)
             .collect();
     }
     value
@@ -472,6 +475,8 @@ fn send_next(row: &OutgoingDraft) -> String {
              account and records the result; do not send with other tools or report_draft_send.",
             row.content.noun()
         )
+    } else if let Some(steps) = row.content.send_steps(row.id) {
+        steps
     } else {
         format!(
             "Send exactly this {} now, once: with a computer tool declared \

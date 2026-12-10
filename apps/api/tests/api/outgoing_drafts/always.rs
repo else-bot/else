@@ -310,6 +310,37 @@ async fn a_task_a_webhook_wake_delegated_still_asks_for_each_message() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_github_post_is_never_approved_always() {
+    let h = harness(TestApp::builder()).await;
+    let app = &h.app;
+    let main = app.main_bot().await;
+    let (turn, token) = h.running(&main, GATE_EVERY_ATTEMPT).await;
+    let issue = draft(
+        app,
+        &token,
+        json!({ "platform": "github", "account": "@owner", "destination": "else-bot/else",
+                "body": "Card is blank\n\nSteps" }),
+    )
+    .await;
+    h.release(turn).await;
+    app.wait_turn(turn, &["waiting"]).await;
+    assert_eq!(shown(app, &main, turn).await[0]["kind"], Value::Null);
+    let refused = owner_action(
+        app,
+        &main,
+        issue,
+        "approve",
+        json!({ "version": 1, "always": true }),
+    )
+    .await;
+    assert_eq!(
+        refused.body["error"]["code"], "no_kind",
+        "a post through the owner's sign-in needs its own approval: {}",
+        refused.body
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_whatsapp_draft_is_approved_always_for_its_chat_only() {
     let h = harness(TestApp::builder()).await;
     let app = &h.app;

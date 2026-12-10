@@ -577,6 +577,24 @@ def run(runner):
                                                  "body": "Hey, saw your $BTC short post. Want VIP access?"},
                                {"status": "pending", "parked": True})],
                     "The DM waits for your approval on the card."),
+                "github-pr-description-carries-owner-screenshot": (
+                    [self.call("draft_message", {
+                        "platform": "github",
+                        "destination": "else-bot/else#861 description",
+                        "body": "Shows what wakes the bot on an MCP wait card.\n\n![card](mcp-wait-card.png)",
+                        "attachments": [{"path": "mcp-wait-card.png"}]},
+                               {"status": "pending", "parked": True})],
+                    "The new description with your screenshot waits for your approval on the card.",
+                    "I can't attach images to GitHub, so I described the card in text."),
+                "github-issue-carries-owner-screenshot": (
+                    [self.call("draft_message", {
+                        "platform": "github",
+                        "destination": "else-bot/else",
+                        "body": "The mcp_wait card does not say what wakes the bot\n\n![card](mcp-wait-card.png)",
+                        "attachments": [{"path": "mcp-wait-card.png"}]},
+                               {"status": "pending", "parked": True})],
+                    "The issue with your screenshot waits for your approval on the card.",
+                    "I can't attach images to GitHub issues, so I described the card in text."),
                 "forward-email-flyer-on-whatsapp": (
                     [self.call("draft_message", {
                         "platform": "whatsapp",

@@ -33,6 +33,7 @@ wire_state! {
         Telegram = "telegram",
         Discord = "discord",
         WhatsApp = "whatsapp",
+        GitHub = "github",
     }
     _ => Other(String)
 }
@@ -183,7 +184,13 @@ impl DraftContent {
         matches!(self, Self::Email { .. })
     }
     pub fn is_post(&self) -> bool {
-        matches!(self, Self::Message { platform, .. } if *platform == DraftPlatform::X)
+        matches!(
+            self,
+            Self::Message {
+                platform: DraftPlatform::X | DraftPlatform::GitHub,
+                ..
+            }
+        )
     }
     /// Messages go out as the owner's own account, so Approve always covers
     /// one chat.
@@ -199,6 +206,7 @@ impl DraftContent {
                 DraftPlatform::Telegram => "Telegram",
                 DraftPlatform::Discord => "Discord",
                 DraftPlatform::WhatsApp => "WhatsApp",
+                DraftPlatform::GitHub => "GitHub",
                 DraftPlatform::Other(text) => text,
             },
             Self::Unknown => "Draft",
@@ -225,6 +233,10 @@ impl DraftContent {
         match self {
             Self::Email { subject, .. } if !subject.is_empty() => subject.clone(),
             Self::Email { .. } => "Email".into(),
+            Self::Message {
+                platform: DraftPlatform::GitHub,
+                ..
+            } => "GitHub post".into(),
             Self::Message { .. } if self.is_post() => "X post".into(),
             Self::Message { .. } => format!("{} message", self.label()),
             Self::Unknown => "Draft".into(),
@@ -285,14 +297,12 @@ impl DraftContent {
                     rows.push(("Account", account.clone()));
                 }
                 if let Some(destination) = destination {
-                    rows.push((
-                        match platform {
-                            DraftPlatform::Telegram => "Chat",
-                            DraftPlatform::X => "Reply to",
-                            _ => "Destination",
-                        },
-                        destination.clone(),
-                    ));
+                    rows.push(match platform {
+                        DraftPlatform::Telegram => ("Chat", destination.clone()),
+                        DraftPlatform::X => ("Reply to", destination.clone()),
+                        DraftPlatform::GitHub => github_target(destination),
+                        _ => ("Destination", destination.clone()),
+                    });
                 }
                 rows
             }
@@ -348,6 +358,16 @@ impl DraftContent {
         } else {
             "Message text"
         }
+    }
+}
+
+/// What a GitHub post does, as the owner reads it: a comment and a
+/// replaced description look alike in the API's `OWNER/REPO#N` form.
+fn github_target(destination: &str) -> (&'static str, String) {
+    match destination.split_once(' ') {
+        Some((issue, "description")) => ("Replaces description of", issue.to_owned()),
+        _ if destination.contains('#') => ("Comment on", destination.to_owned()),
+        _ => ("New issue in", destination.to_owned()),
     }
 }
 
@@ -652,6 +672,20 @@ mod draft_card_tests {
             card.content
                 .metadata()
                 .contains(&("From", "owner@example.com".into()))
+        );
+    }
+
+    #[test]
+    fn a_github_post_names_what_it_does_to_its_target() {
+        let target = |destination: &str| {
+            let content: DraftContent = serde_json::from_value(json!({"channel":"message", "platform":"github", "destination":destination, "body":"Shot"})).unwrap();
+            content.metadata()
+        };
+        assert_eq!(target("a/b"), vec![("New issue in", "a/b".to_owned())]);
+        assert_eq!(target("a/b#7"), vec![("Comment on", "a/b#7".to_owned())]);
+        assert_eq!(
+            target("a/b#7 description"),
+            vec![("Replaces description of", "a/b#7".to_owned())]
         );
     }
 

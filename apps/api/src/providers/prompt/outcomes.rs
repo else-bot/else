@@ -614,6 +614,8 @@ fn drafts_block(input: &TurnInput) -> String {
                 "send it now with send_draft and draft_id \"{id}\"; else.bot sends exactly this \
                  email once from its connected account and records the result."
             )
+        } else if let Some(steps) = note.content.send_steps(id) {
+            steps
         } else {
             format!(
                 "send exactly this {noun} now, once (a computer tool with effect external and \

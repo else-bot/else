@@ -200,6 +200,59 @@ async fn an_x_post_takes_pictures_the_owner_may_remove_and_stages_them_for_its_s
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_approved_github_post_tells_the_bot_where_its_image_goes() {
+    let root = tempfile::tempdir().unwrap();
+    let h = harness(TestApp::builder().projects(root.path())).await;
+    let app = &h.app;
+    let main = app.main_bot().await;
+    let image = png(10);
+    project(root.path(), &main, &[("card.png", &image)]);
+    let (turn, token) = h.running(&main, GATE_EVERY_ATTEMPT).await;
+    let id = draft(
+        app,
+        &token,
+        json!({ "platform": "github", "destination": "else-bot/else#860",
+                "body": "The wait card:\n\n![card](card.png)",
+                "attachments": [{ "path": "card.png" }] }),
+    )
+    .await;
+    h.release(turn).await;
+    app.wait_turn(turn, &["waiting"]).await;
+    let card = shown(app, &main, turn).await[0].clone();
+    let files = files_of(&card);
+    assert_eq!(files.len(), 1, "the owner sees the image on the card");
+    let file_id = files[0]["id"].as_str().unwrap().to_owned();
+    let sha256 = files[0]["sha256"].as_str().unwrap().to_owned();
+    let approved = owner_action(
+        app,
+        &main,
+        id,
+        "approve",
+        json!({ "version": 1, "attachments": [file_id] }),
+    )
+    .await;
+    assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+
+    h.continued(turn, &token).await;
+    let packet = h.packets().await.last().unwrap().clone();
+    assert_eq!(
+        sha256, "3a7ad067801c8a83e637a7a1fdbb799beb731443e2f45272234780f16b3122e9",
+        "png(10) is fixed bytes"
+    );
+    for step in [
+        format!("approved_draft \"{id}\", and github set to the GitHub MCP's id"),
+        format!(
+            "\"file\":\"~/work/.attachments/{file_id}/card.png\",\"name\":\"card.png\",\
+             \"commit_as\":\"3a7ad067801c8a83.png\",\"link\":\
+             \"https://github.com/else-bot/else/blob/else-attachments/3a7ad067801c8a83.png?raw=true\""
+        ),
+        "POST https://api.github.com/repos/else-bot/else/issues/860/comments".to_owned(),
+    ] {
+        assert!(packet.contains(&step), "{step} in {packet}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_changed_attachment_fails_the_send_and_nothing_leaves() {
     let root = tempfile::tempdir().unwrap();
     let mail = Arc::new(FakeMail::default());
