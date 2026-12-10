@@ -10,6 +10,7 @@ import { Sidebar } from "../components/Sidebar";
 import { Conversation, NoConversation } from "../components/Conversation";
 import { DetailsPanel } from "../panels/DetailsPanel";
 import { SettingsSheet } from "../settings/SettingsSheet";
+import { fitPanes } from "./panes";
 import { activeServer } from "../servers";
 import { details, keepSelection, resetWindow, select, selected, setDetails } from "../store";
 
@@ -50,8 +51,13 @@ export function Shell() {
       });
     }
   });
+  // The shell's width once laid out: a narrow window hides the sidebar
+  // while details show and caps the details panel, as GPUI did.
+  const width = signal<number | null>(null);
+  const panes = () =>
+    fitPanes(width(), layout().sidebarWidth, layout().detailsWidth, details() && selected() !== null);
   return (
-    <View class="flex-1">
+    <View class="flex-1" onLayout={(e) => width.set(e.bounds.size.width)}>
       <ResizablePanelGroup
         class="flex-1"
         handleClass="bg-sidebar-border"
@@ -62,6 +68,7 @@ export function Shell() {
           minSize={180}
           maxSize={420}
           fixed
+          visible={panes().sidebarShown}
           onResize={({ size }) => Layout.setSidebarWidth(size)}
         >
           <Sidebar />
@@ -76,7 +83,7 @@ export function Shell() {
           </View>
         </ResizablePanel>
         <ResizablePanel
-          size={layout().detailsWidth}
+          size={panes().details}
           minSize={280}
           maxSize={560}
           fixed
