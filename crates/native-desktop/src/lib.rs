@@ -14,8 +14,8 @@
 
 pub mod appearance;
 pub mod clipboard;
+#[cfg(target_os = "macos")]
 mod dock;
-mod notifications;
 mod picture;
 
 use nsh_core::prelude::*;
@@ -38,42 +38,21 @@ impl Desktop {
         env!("ELSE_VERSION").to_owned()
     }
 
-    /// Shows `label` on the app's icon in the macOS Dock ("3", "99+!",
-    /// "!"); none clears it. Elsewhere it does nothing.
-    pub fn set_dock_badge(label: Option<String>, cx: &mut ModuleCx) {
-        drop(cx.run_on_main_thread(move || dock::set_label(label.as_deref())));
-    }
-
-    /// Whether this crate posts the system notifications (Linux, over
-    /// D-Bus); elsewhere the app uses NSH's `Notifications`.
-    pub fn posts_notifications(_cx: &mut ModuleCx) -> bool {
-        cfg!(target_os = "linux")
-    }
-
-    /// Posts a notification on Linux, replacing the one showing under
-    /// `tag`; does nothing elsewhere.
-    pub fn notify(tag: String, title: String, body: String, _cx: &mut ModuleCx) {
-        #[cfg(target_os = "linux")]
-        notifications::show(tag, title, body);
-        #[cfg(not(target_os = "linux"))]
-        drop((tag, title, body));
-    }
-
-    /// Takes down the notification showing under `tag` on Linux.
-    pub fn close_notification(tag: String, _cx: &mut ModuleCx) {
-        #[cfg(target_os = "linux")]
-        notifications::close(tag);
-        #[cfg(not(target_os = "linux"))]
-        drop(tag);
-    }
-
-    /// Resolves with the tag of the next notification the owner clicks on
-    /// Linux; never elsewhere. Call it again for the one after.
-    pub async fn next_notification_press() -> Option<String> {
-        #[cfg(target_os = "linux")]
-        return notifications::on_press().await;
-        #[cfg(not(target_os = "linux"))]
-        std::future::pending().await
+    /// Shows the app icon's badge: `label` in the macOS Dock ("3", "99+!",
+    /// "!"), `unread` through NSH's `Notifications.setBadge` elsewhere (a
+    /// Linux dock's Unity launcher count, which has no `!`). None and 0
+    /// clear it.
+    pub fn set_dock_badge(label: Option<String>, unread: u32, cx: &mut ModuleCx) {
+        #[cfg(target_os = "macos")]
+        {
+            let _ = unread;
+            drop(cx.run_on_main_thread(move || dock::set_label(label.as_deref())));
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (label, cx);
+            set_badge(unread);
+        }
     }
 
     /// A server icon's picture from an image file's bytes: a 128-pixel

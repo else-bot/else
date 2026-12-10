@@ -56,15 +56,20 @@ function ServerDialogs() {
 }
 
 /** Unread replies across the servers that answer, `!` while something
- * waits on the owner or a task failed. */
+ * waits on the owner or a task failed (macOS only: a Linux dock shows the
+ * count). */
 function dockBadge() {
-  const label = follow(Servers.dockBadge(), null);
-  effect(() => Desktop.setDockBadge(label()));
-  cleanup(() => Desktop.setDockBadge(null));
+  const badge = follow(Servers.dockBadge(), { label: null, unread: 0 });
+  effect(() => {
+    const { label, unread } = badge();
+    Desktop.setDockBadge(label ?? null, unread);
+  });
+  cleanup(() => Desktop.setDockBadge(null, 0));
 }
 
-/** Shows Rust's notifications: NSH's on macOS (a signed bundle), D-Bus on
- * Linux; the replies the owner is reading are left out. */
+/** Shows Rust's notifications through NSH's `Notifications` (macOS's
+ * notification centre for a signed bundle, the freedesktop service on
+ * Linux); the replies the owner is reading are left out. */
 function notifications() {
   // What the owner is looking at: the selected bot, while the window has
   // the keyboard.
@@ -85,39 +90,13 @@ function notifications() {
     const parts = Servers.parseTag(tag);
     if (parts) openBot(parts[0], parts[1]);
   };
-  // Registered now: a cleanup called in the `.then` below has no owner and
-  // would be dropped, leaving a second listener after a reconnect.
-  let listening = true;
-  let stopPresses: (() => void) | null = null;
-  cleanup(() => {
-    listening = false;
-    stopPresses?.();
-  });
-  Desktop.postsNotifications().then((own) => {
-    if (!listening) return;
-    if (own) {
-      const next = () =>
-        Desktop.nextNotificationPress().then((tag) => {
-          if (!listening) return;
-          if (tag) open(tag);
-          next();
-        });
-      next();
-      return;
-    }
-    try {
-      stopPresses = Notifications.on("press", (press) => open(press.id));
-    } catch {
-      // No notifications capability or platform support.
-    }
-  });
+  try {
+    cleanup(Notifications.on("press", (press) => open(press.id)));
+  } catch {
+    // No notifications capability or platform support.
+  }
   let asked = false;
   const stopAlerts = Servers.onAlert(async (event) => {
-    if (await Desktop.postsNotifications()) {
-      if (event.kind === "show") Desktop.notify(event.tag, event.title, event.body);
-      else Desktop.closeNotification(event.tag);
-      return;
-    }
     try {
       if (event.kind === "close") {
         await Notifications.close(event.tag);

@@ -855,7 +855,17 @@ fn entries() -> Vec<ServerEntry> {
 }
 
 /// The Dock badge's label across every server that answers.
-fn dock_label() -> Option<String> {
+/// The app icon's badge: the Dock's label on macOS, and the unread count a
+/// Linux dock shows (the Unity launcher API has no `!`).
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct DockBadge {
+    /// `"3"`, `"99+!"`, `"!"`; none clears it.
+    pub label: Option<String>,
+    /// Unread replies; 0 clears it.
+    pub unread: u32,
+}
+
+fn dock_badge() -> DockBadge {
     let saved = registry().get().0;
     let observed = observations().get();
     let active = match session::link().get() {
@@ -876,7 +886,11 @@ fn dock_label() -> Option<String> {
             (entry.health == Health::Online).then(|| entry.attention.clone())?
         })
         .collect();
-    badge::Badge::of(&counts).label()
+    let badge = badge::Badge::of(&counts);
+    DockBadge {
+        label: badge.label(),
+        unread: badge.unread(),
+    }
 }
 
 /// One row of the quick switcher.
@@ -1083,11 +1097,11 @@ impl Servers {
         computed(entries)
     }
 
-    /// The Dock badge's label, live: unread replies across the servers that
-    /// answer, with `!` while any has a request waiting or a failed task;
-    /// none clears it.
-    pub fn dock_badge(_cx: &mut ModuleCx) -> Memo<Option<String>> {
-        computed(dock_label)
+    /// The app icon's badge, live: unread replies across the servers that
+    /// answer, its label with `!` while any has a request waiting or a
+    /// failed task.
+    pub fn dock_badge(_cx: &mut ModuleCx) -> Memo<DockBadge> {
+        computed(dock_badge)
     }
 
     /// Why the icons file could not be read, live; the rail then shows
