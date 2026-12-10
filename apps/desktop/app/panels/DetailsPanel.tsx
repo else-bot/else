@@ -6,7 +6,7 @@
 // inside the panel, with Back; the rules open in a dialog (`openRules`), as
 // in the GPUI app. The state is Rust's (`Details`, `BotModel`, `BotRules`,
 // `BotRoutines`).
-import { type Accessor, effect, type JSX, Scroll, signal, Text, untracked, View } from "nsh";
+import { type Accessor, effect, type JSX, Scroll, signal, Text, untracked, View, type ViewRef } from "nsh";
 import { Button as BaseButton, Switch as BaseSwitch } from "nsh/base";
 import { isAvailable } from "nsh/desktop";
 import { showMenu } from "../ui/ContextMenu";
@@ -419,13 +419,19 @@ function Item(props: { bot: string; item: DetailsItem; onOpen: (view: PanelView)
         </BaseButton>
         <View class="flex-row items-center gap-1">
           <If when={item().kind === "routine"}>
-            <IconButton
-              icon="ellipsis"
-              size="sm"
-              label={`Actions for ${item().title}`}
-              disabled={busy()}
-              onPress={() => routineMenu(props.bot, item())}
-            />
+            {(() => {
+              let button: ViewRef | undefined;
+              return (
+                <IconButton
+                  ref={(node) => (button = node)}
+                  icon="ellipsis"
+                  size="sm"
+                  label={`Actions for ${item().title}`}
+                  disabled={busy()}
+                  onPress={() => routineMenu(props.bot, item(), button)}
+                />
+              );
+            })()}
           </If>
           <If when={item().trigger}>
             {(trigger) => (
@@ -487,7 +493,7 @@ function Toggle(props: { label: string; on: boolean; disabled: boolean; onChange
 
 /** A routine's actions: whether it posts only news, and Delete; a
  * reminder has only Delete. */
-async function routineMenu(bot: string, item: DetailsItem) {
+async function routineMenu(bot: string, item: DetailsItem, button?: ViewRef) {
   if (!isAvailable) return;
   const remove = async () => {
     const reminder = item.quiet === null;
@@ -512,5 +518,5 @@ async function routineMenu(bot: string, item: DetailsItem) {
           { type: "separator" as const },
         ]),
     { label: "Delete…", onSelect: remove },
-  ]);
+  ], button);
 }
