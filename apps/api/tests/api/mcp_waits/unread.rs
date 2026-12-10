@@ -36,6 +36,7 @@ async fn each_reply_before_the_turn_parks_again_is_unread() {
         .await;
     assert_eq!(read.status, StatusCode::OK, "{}", read.body);
 
+    std::fs::write(dir.path().join("job.WEB-286"), "working").unwrap();
     std::fs::write(&state, "result_available").unwrap();
     check_now(app).await;
     let token = h.continued(turn, &token).await;
@@ -43,7 +44,6 @@ async fn each_reply_before_the_turn_parks_again_is_unread() {
     deploy["arguments"]["taskId"] = json!("WEB-286");
     let parked = tool(app, &token, "mcp_wait", deploy).await;
     assert_eq!(parked.result["status"], "waiting", "{}", parked.body);
-    std::fs::write(dir.path().join("job.WEB-286"), "working").unwrap();
     h.release(turn).await;
     rests_after(app, turn, 2, "waiting", "the reply parks on a new wait").await;
 

@@ -159,12 +159,13 @@ impl BotRecord {
     }
 }
 
-/// SQL over a turn `t` of an owner conversation: it ended, or it is parked
-/// on a request to the owner. Replies of a turn still working are progress
-/// updates, so they are neither the latest reply nor unread.
+/// SQL over a turn `t` of an owner conversation: it ended, it is parked on
+/// its jobs and tasks, or it is parked on a request to the owner. Replies of
+/// a turn still working are progress updates, so they are neither the latest
+/// reply nor unread.
 macro_rules! handed_back {
     () => {
-        "(t.status IN ('completed', 'interrupted', 'failed', 'uncertain')
+        "(t.status IN ('completed', 'interrupted', 'failed', 'uncertain', 'waiting')
             OR EXISTS (SELECT 1 FROM owner_questions p WHERE p.turn_id = t.id AND p.status = 'pending')
             OR EXISTS (SELECT 1 FROM computer_handoffs p WHERE p.turn_id = t.id AND p.status = 'pending')
             OR EXISTS (SELECT 1 FROM skill_installs p WHERE p.turn_id = t.id AND p.status = 'pending')
