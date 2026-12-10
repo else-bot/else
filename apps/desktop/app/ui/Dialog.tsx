@@ -41,6 +41,10 @@ export function Dialog(props: {
   /** Near the top of the window, as GPUI places a dialog it does not centre. */
   top?: boolean;
   testID?: string;
+  /** Closing asks first (unsaved edits): the platform alert it opens is
+   * drawn under the dialog while a field in it holds the focus, so Escape
+   * then only leaves the field, and the next Escape asks. */
+  asks?: boolean;
 }) {
   useModal(() => props.open);
   // Escape in a focused field only leaves the field in NSH; GPUI's dialogs
@@ -48,7 +52,7 @@ export function Dialog(props: {
   // focus. Elsewhere Escape goes to the dialog (and to an open list in it)
   // as usual.
   effect(() => {
-    if (props.open && fieldFocused()) keymap.bind("escape", () => props.onOpenChange(false), { when: "always" });
+    if (props.open && !props.asks && fieldFocused()) keymap.bind("escape", () => props.onOpenChange(false), { when: "always" });
   });
   return (
     <BaseDialog
