@@ -25,7 +25,7 @@ use crate::grants::Grant;
 pub(crate) mod approval;
 mod browser;
 mod input_progress;
-mod job_wait;
+pub(in crate::http) mod job_wait;
 mod mcp_spool;
 mod resize;
 mod schemas;

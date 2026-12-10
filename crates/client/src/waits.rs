@@ -1,7 +1,7 @@
 //! How a bot's waits read to the owner: the tray's header, each wait's
 //! title and where its job stands. Shared by the desktop and the phone.
 
-use else_wire::waits::{EventWatch, JobStatus, McpWait, McpWaitEvent};
+use else_wire::waits::{ComputerJobWait, EventWatch, JobPlace, JobStatus, McpWait, McpWaitEvent};
 
 use crate::model::Wait;
 
@@ -39,10 +39,18 @@ impl Wait<'_> {
                 .as_deref()
                 .map(one_line)
                 .filter(|purpose| !purpose.is_empty())
-                .unwrap_or_else(|| "Computer job".to_owned()),
+                .unwrap_or_else(|| job_source(job).to_owned()),
             Wait::Task(task) => one_line(&task.task),
         };
         format!("Waiting: {purpose}")
+    }
+
+    /// The last lines a job printed, for a row that shows its progress.
+    pub fn output(&self) -> Option<&str> {
+        match self {
+            Wait::Job(job) => job.output.as_deref(),
+            Wait::Mcp(_) | Wait::Task(_) => None,
+        }
     }
 
     /// Where its job stands: its checks and last readable status.
@@ -73,6 +81,14 @@ impl Wait<'_> {
             ),
             Wait::Task(_) => None,
         }
+    }
+}
+
+/// Where a job runs, as the row's line under its title.
+pub fn job_source(job: &ComputerJobWait) -> &'static str {
+    match job.place {
+        Some(JobPlace::Host) => "Host job",
+        _ => "Computer job",
     }
 }
 
@@ -160,7 +176,7 @@ pub fn status_detail(wait: &McpWait) -> Option<String> {
 mod tests {
     use super::{event_detail, source, status_detail};
     use crate::model::Wait;
-    use else_wire::waits::{ComputerJobWait, EventWatch, McpWait, McpWaitEvent};
+    use else_wire::waits::{ComputerJobWait, EventWatch, JobPlace, McpWait, McpWaitEvent};
     use uuid::Uuid;
 
     fn mcp(purpose: &str, checks: i64, status: Option<&str>) -> McpWait {
@@ -198,6 +214,9 @@ mod tests {
             purpose: Some("CI checks on PR #482".into()),
             job_status: None,
             created_at: None,
+            place: None,
+            output: None,
+            job_started_at: None,
         };
         assert_eq!(Wait::Job(&job).title(), "Waiting: CI checks on PR #482");
         assert_eq!(Wait::Job(&job).status().as_deref(), Some("running"));
@@ -210,6 +229,11 @@ mod tests {
             "Waiting: Computer job",
             "never the raw command"
         );
+        let host = ComputerJobWait {
+            place: Some(JobPlace::Host),
+            ..unlabeled
+        };
+        assert_eq!(Wait::Job(&host).title(), "Waiting: Host job");
     }
 
     #[test]

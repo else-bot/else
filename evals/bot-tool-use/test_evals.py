@@ -150,6 +150,11 @@ def run(runner):
                                                      self.call("computer_job", {"job_id": "40000000-0000-0000-0000-000000000011", "wait": True},
                                                                {"status": "waiting", "parked": True})],
                                                     "Watching the checks on #482; I'll report when they end."),
+                "long-host-command-runs-as-host-job": ([self.call("host_job_start", {
+                    "command": "~/src/fleet/rollout.sh", "purpose": "Roll out the fleet"},
+                    {"job_id": "40000000-0000-0000-0000-000000000001", "status": "running"}),
+                    self.call("host_job", {"job_id": "40000000-0000-0000-0000-000000000001", "wait": True},
+                              {"status": "waiting", "parked": True})], "It runs on your machine; I'll report when it ends."),
                 "delegate-parks": ([self.call("delegate", {"target_bot_id": "00000000-0000-0000-0000-000000000004",
                                                           "task": "Research Reunion history"}, {"status": "pending", "parked": True})], "Handed it over."),
                 "delegate-attaches-project-file": ([self.call("delegate", {"target_bot_id": "00000000-0000-0000-0000-000000000004",

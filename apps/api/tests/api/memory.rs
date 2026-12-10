@@ -623,6 +623,8 @@ async fn mcp_tools_read_own_memory_and_shared_memory_only() {
             "computer_run",
             "computer_job_start",
             "computer_job",
+            "host_job_start",
+            "host_job",
             "computer_watch_start",
             "computer_write_file",
             "computer_read_file",

@@ -17,6 +17,7 @@ pub mod events;
 pub mod faults;
 pub mod grants;
 pub mod handoff;
+pub mod host_jobs;
 pub mod http;
 pub mod maintenance;
 pub mod mcp;

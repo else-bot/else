@@ -1,5 +1,5 @@
 //! What a bot waits on, docked above the composer: background jobs on MCP
-//! servers or its computer, and tasks it handed to other bots. Each can be
+//! servers, its computer or the owner's machine, and tasks it handed to other bots. Each can be
 //! stopped on its own; the turn's update removes it.
 
 use std::cell::RefCell;
@@ -30,6 +30,8 @@ pub struct WaitItem {
     pub title: String,
     /// Where it is, when known.
     pub status: Option<String>,
+    /// The last lines its job printed.
+    pub output: Option<String>,
     /// The owner can still stop it.
     pub stoppable: bool,
     /// Its stop is under way.
@@ -116,6 +118,7 @@ impl Waits {
                                         id: wait.id().to_string(),
                                         title: wait.title(),
                                         status: wait.status(),
+                                        output: wait.output().map(str::to_owned),
                                         stoppable: wait.stoppable(),
                                         stopping: request.busy(),
                                         problem: super::problem(&request),

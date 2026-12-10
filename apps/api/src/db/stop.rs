@@ -122,6 +122,9 @@ pub async fn halt_accepted(
             for turn in stopped {
                 lifecycle::end_all(conn, turn, "cancelled", halt.message()).await?;
             }
+            // Host jobs end only here, not on Stop, since they exist to
+            // outlive the work.
+            crate::host_jobs::request_cancel(&mut *conn, bot_id, None).await?;
             crate::computers::jobs::request_cancel(&mut *conn, bot_id, None).await?
         }
     };

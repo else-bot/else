@@ -8,8 +8,9 @@ use serde_json::{Value, json};
 use super::AppState;
 use super::tool_result::{Done, ToolResult};
 use super::{
-    bot_tools, connectors, delegation_tools, guest_tools, mcp_wait, memory_tools, outgoing_tools,
-    owner_tools, routines, rules, shared_mcp, skills, social_tools, visual_tools, webhooks,
+    bot_tools, connectors, delegation_tools, guest_tools, host_job_tools, mcp_wait, memory_tools,
+    outgoing_tools, owner_tools, routines, rules, shared_mcp, skills, social_tools, visual_tools,
+    webhooks,
 };
 use crate::app::tools::{ToolDef, ToolId};
 use crate::grants::Grant;
@@ -151,6 +152,12 @@ fn binding(id: ToolId) -> Binding {
         }),
         ToolId::ComputerJob => bind(guest_tools::job_schema, |c| {
             Box::pin(guest_tools::call(c, guest_tools::Op::Job))
+        }),
+        ToolId::HostJobStart => bind(host_job_tools::start_schema, |c| {
+            Box::pin(host_job_tools::start(c.state, c.grant, c.args))
+        }),
+        ToolId::HostJob => bind(host_job_tools::job_schema, |c| {
+            Box::pin(host_job_tools::job(c.state, c.grant, c.args))
         }),
         ToolId::ComputerWatchStart => bind(guest_tools::watch::start_schema, |c| {
             Box::pin(guest_tools::call(c, guest_tools::Op::WatchStart))
@@ -295,6 +302,9 @@ fn binding(id: ToolId) -> Binding {
         }),
         ToolId::ComputerJobCancel => bind(guest_tools::job_cancel_schema, |c| {
             Box::pin(guest_tools::call(c, guest_tools::Op::JobCancel))
+        }),
+        ToolId::HostJobCancel => bind(host_job_tools::cancel_schema, |c| {
+            Box::pin(host_job_tools::cancel(c.state, c.grant, c.args))
         }),
         ToolId::ComputerWatches => bind(guest_tools::watch::list_schema, |c| {
             Box::pin(guest_tools::call(c, guest_tools::Op::Watches))

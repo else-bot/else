@@ -1082,8 +1082,8 @@ pub(crate) fn pinned_fingerprints() -> [(crate::app::providers::Origin, &'static
         service_tier: "priority".into(),
     };
     [
-        (Origin::OwnerRequest, "b1bcc186dcb9c2ff60ba4b75928ce0cc"),
-        (Origin::ConnectorEvent, "60a3bb40f58a035ad24a01584c79c961"),
+        (Origin::OwnerRequest, "75f4e30500692a9e0a2c7ab8383030f9"),
+        (Origin::ConnectorEvent, "951865b4cc2f226e3b1247b377b9ff4b"),
     ]
     .map(|(origin, expected)| {
         input.delegation.origin = origin;

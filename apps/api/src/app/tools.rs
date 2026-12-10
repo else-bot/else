@@ -54,6 +54,8 @@ pub enum ToolId {
     ComputerRun,
     ComputerJobStart,
     ComputerJob,
+    HostJobStart,
+    HostJob,
     ComputerWatchStart,
     ComputerWriteFile,
     ComputerReadFile,
@@ -102,6 +104,7 @@ pub enum ToolId {
     SocialTriggerDelete,
     MailTriggerDelete,
     ComputerJobCancel,
+    HostJobCancel,
     ComputerWatches,
     ComputerWatchStop,
     ComputerSecrets,
@@ -430,6 +433,8 @@ pub const TOOLS: &[ToolDef] = &[
         .parking()
         .computer(EffectRule::Undeclared)
         .standing(),
+    ToolDef::listed(ToolId::HostJobStart, "host_job_start", &[Tool::HostJobs]),
+    ToolDef::listed(ToolId::HostJob, "host_job", &[Tool::HostJobs]).parking(),
     ToolDef::listed(
         ToolId::ComputerWatchStart,
         "computer_watch_start",
@@ -613,6 +618,7 @@ pub const TOOLS: &[ToolDef] = &[
     )
     .computer(EffectRule::Undeclared)
     .standing(),
+    ToolDef::deferred(ToolId::HostJobCancel, "host_job_cancel", &[Tool::HostJobs]),
     ToolDef::deferred(
         ToolId::ComputerWatches,
         "computer_watches",

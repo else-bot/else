@@ -1,5 +1,5 @@
 // What the bot waits on, docked above the composer: background jobs on MCP
-// servers or its computer, and tasks it handed to other bots. Each row can
+// servers, its computer or the owner's machine, and tasks it handed to other bots. Each row can
 // be stopped on its own; the turn's update removes it. The tray is Rust's
 // (`else-native`'s `Waits`).
 import { type Accessor, Image, signal, Text, token, View } from "nsh";
@@ -61,6 +61,9 @@ function WaitRow(props: { bot: string; wait: WaitItem }) {
         <Text class="line-clamp-2 text-[15px] leading-5 text-foreground">{wait().title}</Text>
         <If when={wait().status}>
           {(status) => <Text class="line-clamp-1 text-[13px] text-muted-foreground">{status()}</Text>}
+        </If>
+        <If when={wait().output}>
+          {(output) => <Text class="line-clamp-2 font-mono text-[12px] text-muted-foreground">{output()}</Text>}
         </If>
         <If when={wait().problem}>{(problem) => <Text class="text-[13px] text-destructive">{problem()}</Text>}</If>
       </View>
