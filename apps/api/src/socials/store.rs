@@ -583,15 +583,12 @@ pub async fn authorize(
         .await?
         .is_some_and(|caller| caller.bot_id == bot)
     {
+        tracing::debug!(connection = %c.id, %turn, "social access refused: the turn is not this bot's asking turn");
         return Err(Error::Forbidden);
     }
     let kind: Option<crate::db::turns::ItemKind> = sqlx::query_scalar(
-        "SELECT i.kind FROM social_connections c JOIN turns t ON t.id=?3
-         JOIN items i ON i.id=t.owner_item_id
-         WHERE c.id=?1 AND c.state='active' AND c.generation=?2",
+        "SELECT i.kind FROM turns t JOIN items i ON i.id=t.owner_item_id WHERE t.id=?1",
     )
-    .bind(c.id)
-    .bind(c.generation)
     .bind(turn)
     .fetch_optional(&mut *tx)
     .await?;
@@ -607,6 +604,7 @@ pub async fn authorize(
             .fetch_all(&mut *tx)
             .await?;
             if chats.is_empty() {
+                tracing::debug!(connection = %c.id, %turn, "social access refused: no message on this connection woke the turn");
                 return Err(Error::Forbidden);
             }
             Access::Woken(chats)
@@ -614,7 +612,20 @@ pub async fn authorize(
         _ => Access::Owner,
     };
     if (write || send) && !access.mutates() || destination.is_some_and(|d| !access.allows(d)) {
+        tracing::debug!(connection = %c.id, %turn, "social access refused: a woken turn may only read its own chat");
         return Err(Error::Forbidden);
+    }
+    let (state, health, generation): (ConnectionState, Health, i64) =
+        sqlx::query_as("SELECT state,health,generation FROM social_connections WHERE id=?1")
+            .bind(c.id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(Error::NotFound)?;
+    if let Some(error) = state.unusable(health) {
+        return Err(error);
+    }
+    if generation != c.generation {
+        return Err(Error::Inactive);
     }
     tx.commit().await?;
     Ok(access)
@@ -940,11 +951,16 @@ pub async fn settle_setup(
         };
     }
     if let Some(cid) = connection {
-        let valid: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM social_connections WHERE id=?1 AND provider=?2 AND state='active')",
-        ).bind(cid).bind(setup.provider).fetch_one(&mut *tx).await?;
-        if !valid {
-            return Err(Error::Forbidden);
+        let (state, health): (ConnectionState, Health) = sqlx::query_as(
+            "SELECT state,health FROM social_connections WHERE id=?1 AND provider=?2",
+        )
+        .bind(cid)
+        .bind(setup.provider)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(Error::Forbidden)?;
+        if let Some(error) = state.unusable(health) {
+            return Err(error);
         }
     }
     let next = sqlx::query_as(sqlx::AssertSqlSafe(format!(

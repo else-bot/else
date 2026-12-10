@@ -145,6 +145,17 @@ async fn connections(s: &AppState, g: &Grant, args: &Value) -> ToolResult {
             match store::authorize(&mut conn, &c, g.bot_id, g.turn_id, None, false, false).await {
                 Ok(access) => access,
                 Err(Error::Forbidden) => continue,
+                Err(paused @ (Error::Paused | Error::Restored)) => {
+                    list.push(json!({
+                        "connection": {
+                            "id": c.id,
+                            "provider": c.provider,
+                            "display_name": c.display_name,
+                        },
+                        "paused": paused.to_string(),
+                    }));
+                    continue;
+                }
                 Err(error) => return Err(error.into()),
             }
         };

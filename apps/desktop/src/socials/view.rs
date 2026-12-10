@@ -77,7 +77,10 @@ impl SocialsView {
                                 self.busy || !self.available,
                                 cx,
                             )
-                            .label(connection.display_name.clone())
+                            .label(
+                                resume_label(&connection)
+                                    .unwrap_or_else(|| connection.display_name.clone()),
+                            )
                             .on_click(cx.listener(move |view, _, window, cx| {
                                 view.complete(connection.clone(), None, window, cx)
                             })),
@@ -187,7 +190,9 @@ impl SocialsView {
                             connection.id
                         )))
                         .control(Tier::Secondary, Scale::Standard, blocked, cx)
-                        .label(format!("Use {} already linked", connection.display_name))
+                        .label(resume_label(connection).unwrap_or_else(|| {
+                            format!("Use {} already linked", connection.display_name)
+                        }))
                         .on_click(cx.listener(
                             move |view, _, window, cx| {
                                 let note = view
@@ -505,4 +510,10 @@ impl Render for SocialsView {
             root.child(self.render_form(cx))
         }
     }
+}
+
+/// The setup card's label for a paused bot, which choosing resumes.
+fn resume_label(connection: &Connection) -> Option<String> {
+    (connection.state == ConnectionState::Paused)
+        .then(|| format!("Resume {}", connection.display_name))
 }

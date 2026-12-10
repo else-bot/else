@@ -240,6 +240,16 @@ impl ConnectionState {
             _ => Ok(Some(to)),
         }
     }
+    /// Why a connection in this state with `health` cannot be used now, or
+    /// `None` when it can.
+    pub fn unusable(self, health: Health) -> Option<Error> {
+        match (self, health) {
+            (Self::Active, _) => None,
+            (Self::Paused, Health::Restored) => Some(Error::Restored),
+            (Self::Paused, _) => Some(Error::Paused),
+            (Self::Removed, _) => Some(Error::NotFound),
+        }
+    }
     /// The health a connection reports on entering this state.
     pub fn health(self) -> Health {
         match self {
@@ -689,6 +699,14 @@ pub enum Error {
     Forbidden,
     #[error("The connection changed. Reload it before retrying.")]
     Inactive,
+    #[error(
+        "The owner paused this connection. The owner resumes it in Settings → Socials, then you retry. Do not connect it again."
+    )]
+    Paused,
+    #[error(
+        "This connection was paused when the server was restored from a backup. The owner resumes it in Settings → Socials, then you retry. Do not connect it again."
+    )]
+    Restored,
     #[error("An existing connection already uses this bot identity.")]
     Duplicate,
     #[error("This action ID was already used for a different operation.")]
