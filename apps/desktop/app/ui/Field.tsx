@@ -3,9 +3,16 @@
 // field shows an eye that reveals what it holds, as GPUI's `mask_toggle`.
 // Focus draws no ring: the caret shows where typing goes.
 import type { InputRef } from "nsh";
-import { signal, Text, View } from "nsh";
+import { signal, Text, untracked, View } from "nsh";
 import { Input } from "nsh/base";
 import { IconButton } from "./Button";
+
+// How many fields have the keyboard focus (one at most; counted so a blur
+// and a focus in either order settle the same).
+const focused = signal(0);
+
+/** One of the app's fields has the keyboard focus. */
+export const fieldFocused = () => focused() > 0;
 
 export function Field(props: {
   label: string;
@@ -45,6 +52,8 @@ export function Field(props: {
           masked={props.masked && !shown()}
           multiline={props.multiline}
           autoFocus={props.autoFocus}
+          onFocus={() => focused.set(untracked(focused) + 1)}
+          onBlur={() => focused.set(Math.max(0, untracked(focused) - 1))}
           readonly={props.readonly}
           autoCapitalize="none"
           autoCorrect={false}
