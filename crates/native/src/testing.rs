@@ -84,6 +84,15 @@ pub(crate) fn run<T: 'static>(scenario: impl Future<Output = T> + 'static) -> T 
     }
 }
 
+/// Waits, as a task, until `ready` holds; panics past [`SETTLE`].
+pub(crate) async fn until(what: &str, mut ready: impl FnMut() -> bool) {
+    let deadline = Instant::now() + SETTLE;
+    while !ready() {
+        assert!(Instant::now() < deadline, "{what} within {SETTLE:?}");
+        timer(Duration::from_millis(5)).await;
+    }
+}
+
 /// A request the server got.
 #[derive(Debug)]
 pub(crate) struct Received {
