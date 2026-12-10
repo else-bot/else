@@ -512,7 +512,7 @@ impl Render for SocialsView {
     }
 }
 
-/// The setup card's label for a paused bot, which choosing resumes.
+/// The setup card's label for a paused bot. Choosing it resumes the bot.
 fn resume_label(connection: &Connection) -> Option<String> {
     (connection.state == ConnectionState::Paused)
         .then(|| format!("Resume {}", connection.display_name))

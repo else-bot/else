@@ -290,23 +290,13 @@ async fn complete(
     ApiJson(input): ApiJson<Complete>,
 ) -> Result<Json<wire::SetupEnvelope>, ApiError> {
     let m = &s.socials;
-    let settle =
-        || store::settle_setup(&s.db, id, Some(input.connection_id), input.note.as_deref());
-    let setup = match settle().await {
-        // The owner choosing a paused bot on the card asks to resume it.
-        Err(Error::Paused | Error::Restored) => {
-            if let store::StateChange::Changed(_) =
-                store::set_state(&s.db, input.connection_id, ConnectionState::Active)
-                    .await
-                    .map_err(error)?
-            {
-                signal(m, input.connection_id);
-            }
-            settle().await
-        }
-        settled => settled,
+    let settled = store::settle_setup(&s.db, id, Some(input.connection_id), input.note.as_deref())
+        .await
+        .map_err(error)?;
+    if settled.resumed {
+        signal(m, input.connection_id);
     }
-    .map_err(error)?;
+    let setup = settled.setup;
     m.stop_pairing(Purpose::Setup(id)).await;
     s.scheduler.wake();
     Ok(Json(wire::SetupEnvelope {
@@ -319,7 +309,8 @@ async fn cancel(
 ) -> Result<Json<wire::SetupEnvelope>, ApiError> {
     let setup = store::settle_setup(&s.db, id, None, None)
         .await
-        .map_err(error)?;
+        .map_err(error)?
+        .setup;
     s.socials.stop_pairing(Purpose::Setup(id)).await;
     s.scheduler.wake();
     Ok(Json(wire::SetupEnvelope {

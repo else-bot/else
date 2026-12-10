@@ -452,6 +452,12 @@ async fn a_restored_connection_tells_bots_to_resume_and_the_setup_card_resumes_i
     let db = &app.db;
     let c = account(db, "restored").await;
     destinations(db, c.id).await;
+    let discord = account(db, "restored-discord").await;
+    sqlx::query("UPDATE social_connections SET provider='discord' WHERE id=?1")
+        .bind(discord.id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
     store::restore_passive(&mut db.pool.acquire().await.unwrap())
         .await
         .unwrap();
@@ -486,6 +492,20 @@ async fn a_restored_connection_tells_bots_to_resume_and_the_setup_card_resumes_i
         "POST",
         &format!("/v1/connectors/socials/setups/{}/complete", setup.id),
         common::TOKEN,
+        json!({ "connection_id": discord.id }),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(
+        store::connection(&db.pool, discord.id).await.unwrap().state,
+        ConnectionState::Paused,
+        "a bot of another provider stays paused"
+    );
+    let (status, body) = http(
+        &app.router,
+        "POST",
+        &format!("/v1/connectors/socials/setups/{}/complete", setup.id),
+        common::TOKEN,
         json!({ "connection_id": c.id }),
     )
     .await;
@@ -497,8 +517,31 @@ async fn a_restored_connection_tells_bots_to_resume_and_the_setup_card_resumes_i
         "choosing the paused bot on the card resumes it"
     );
     let listed = social_result(tool(app, &grant, "social_connections", json!({})).await);
-    assert_eq!(
-        listed["connections"][0]["destinations"][0]["id"], "100",
-        "{listed}"
+    let resumed = listed["connections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["connection"]["id"] == json!(c.id))
+        .unwrap();
+    assert_eq!(resumed["destinations"][0]["id"], "100", "{listed}");
+
+    store::set_state(&db.pool, c.id, ConnectionState::Paused)
+        .await
+        .unwrap();
+    let draft = tool(
+        app,
+        &grant,
+        "draft_message",
+        json!({ "platform": "telegram", "account_id": c.id, "destination": "100", "body": "Hi" }),
+    )
+    .await;
+    assert!(draft.error, "{}", draft.body);
+    assert!(
+        draft
+            .result
+            .to_string()
+            .contains("The owner paused this connection."),
+        "a draft on a paused connection names the fix: {}",
+        draft.body
     );
 }

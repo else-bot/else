@@ -240,14 +240,13 @@ impl ConnectionState {
             _ => Ok(Some(to)),
         }
     }
-    /// Why a connection in this state with `health` cannot be used now, or
-    /// `None` when it can.
-    pub fn unusable(self, health: Health) -> Option<Error> {
+    /// Why a connection in this state with `health` cannot be used now.
+    pub fn usable(self, health: Health) -> Result<(), Error> {
         match (self, health) {
-            (Self::Active, _) => None,
-            (Self::Paused, Health::Restored) => Some(Error::Restored),
-            (Self::Paused, _) => Some(Error::Paused),
-            (Self::Removed, _) => Some(Error::NotFound),
+            (Self::Active, _) => Ok(()),
+            (Self::Paused, Health::Restored) => Err(Error::Restored),
+            (Self::Paused, _) => Err(Error::Paused),
+            (Self::Removed, _) => Err(Error::NotFound),
         }
     }
     /// The health a connection reports on entering this state.

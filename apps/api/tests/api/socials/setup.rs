@@ -137,7 +137,8 @@ async fn setup_needs_only_its_provider_connection_and_requeues() {
     common::seed::force_status(&db.pool, turn, TurnStatus::Waiting).await;
     let done = store::settle_setup(&db.pool, request.id, Some(c.id), None)
         .await
-        .unwrap();
+        .unwrap()
+        .setup;
     assert_eq!(done.status, store::SetupStatus::Connected);
     let status: String = sqlx::query_scalar("SELECT status FROM turns WHERE id=?1")
         .bind(turn)
@@ -149,6 +150,7 @@ async fn setup_needs_only_its_provider_connection_and_requeues() {
         store::settle_setup(&db.pool, request.id, Some(c.id), None)
             .await
             .unwrap()
+            .setup
             .status,
         store::SetupStatus::Connected,
         "a retry of the same completion changes nothing"
@@ -168,12 +170,16 @@ async fn an_external_turn_sees_no_connection_it_was_not_delivered_from() {
     destinations(&db, c.id).await;
     let bot = bot(&db).await;
     let external = turn(&db, bot, ItemKind::Connector).await;
+    store::restore_passive(&mut db.pool.acquire().await.unwrap())
+        .await
+        .unwrap();
     let c = store::connection(&db.pool, c.id).await.unwrap();
     assert!(
-        authorize(&db, &c, bot, external, None, false)
-            .await
-            .is_err(),
-        "an incoming message elsewhere cannot read this connection"
+        matches!(
+            authorize(&db, &c, bot, external, None, false).await,
+            Err(Error::Forbidden)
+        ),
+        "an incoming message elsewhere cannot read this connection or learn it is paused"
     );
 }
 

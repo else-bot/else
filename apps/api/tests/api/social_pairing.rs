@@ -212,7 +212,8 @@ async fn a_scanned_code_links_an_encrypted_device_and_returns_the_owners_words()
         Some("  Only read the Family group; never draft.  "),
     )
     .await
-    .unwrap();
+    .unwrap()
+    .setup;
     assert_eq!(
         done.note.as_deref(),
         Some("Only read the Family group; never draft.")

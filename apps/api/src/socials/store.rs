@@ -241,6 +241,16 @@ pub async fn set_state(
     let Some(to) = from.transition(to)? else {
         return Ok(StateChange::Unchanged(stored(&mut tx, id).await?));
     };
+    let connection = move_state(&mut tx, id, from, to).await?;
+    tx.commit().await?;
+    Ok(StateChange::Changed(connection))
+}
+async fn move_state(
+    tx: &mut SqliteConnection,
+    id: Uuid,
+    from: ConnectionState,
+    to: ConnectionState,
+) -> Result<Connection, Error> {
     let removed = to == ConnectionState::Removed;
     let updated=sqlx::query("UPDATE social_connections SET state=?3,generation=generation+1,health=?4,credential=CASE WHEN ?5 THEN NULL ELSE credential END,credential_salt=CASE WHEN ?5 THEN NULL ELSE credential_salt END,request_id=CASE WHEN ?5 THEN NULL ELSE request_id END,request_digest=CASE WHEN ?5 THEN NULL ELSE request_digest END WHERE id=?1 AND state=?2").bind(id).bind(from).bind(to).bind(to.health()).bind(removed).execute(&mut *tx).await?;
     if updated.rows_affected() == 0 {
@@ -264,12 +274,10 @@ pub async fn set_state(
         .fetch_all(&mut *tx)
         .await?;
         for bot in bots {
-            crate::db::events::bot_updated(&mut tx, bot).await?;
+            crate::db::events::bot_updated(&mut *tx, bot).await?;
         }
     }
-    let connection = stored(&mut tx, id).await?;
-    tx.commit().await?;
-    Ok(StateChange::Changed(connection))
+    Ok(stored(tx, id).await?)
 }
 async fn stored(conn: &mut SqliteConnection, id: Uuid) -> Result<Connection, sqlx::Error> {
     sqlx::query_as(sqlx::AssertSqlSafe(format!(
@@ -592,7 +600,10 @@ pub async fn authorize(
     .bind(turn)
     .fetch_optional(&mut *tx)
     .await?;
-    let access = match kind.ok_or(Error::Forbidden)? {
+    let access = match kind.ok_or_else(|| {
+        tracing::debug!(connection = %c.id, %turn, "social access refused: the turn has no owner item");
+        Error::Forbidden
+    })? {
         crate::db::turns::ItemKind::Connector => {
             let chats: Vec<String> = sqlx::query_scalar(
                 "SELECT DISTINCT destination FROM social_deliveries
@@ -615,15 +626,14 @@ pub async fn authorize(
         tracing::debug!(connection = %c.id, %turn, "social access refused: a woken turn may only read its own chat");
         return Err(Error::Forbidden);
     }
+    // Access first, so a turn without it never learns the connection's state.
     let (state, health, generation): (ConnectionState, Health, i64) =
         sqlx::query_as("SELECT state,health,generation FROM social_connections WHERE id=?1")
             .bind(c.id)
             .fetch_optional(&mut *tx)
             .await?
             .ok_or(Error::NotFound)?;
-    if let Some(error) = state.unusable(health) {
-        return Err(error);
-    }
+    state.usable(health)?;
     if generation != c.generation {
         return Err(Error::Inactive);
     }
@@ -914,12 +924,17 @@ pub async fn request_setup(
     tx.commit().await?;
     Ok(setup)
 }
+pub struct Settled {
+    pub setup: Setup,
+    /// The owner chose a paused connection, which this resumed.
+    pub resumed: bool,
+}
 pub async fn settle_setup(
     pool: &SqlitePool,
     id: Uuid,
     connection: Option<Uuid>,
     note: Option<&str>,
-) -> Result<Setup, Error> {
+) -> Result<Settled, Error> {
     let note = note.map(str::trim).filter(|n| !n.is_empty());
     if note.is_some_and(|n| n.len() > 4000 || n.contains('\0')) {
         return Err(Error::Invalid(
@@ -945,25 +960,37 @@ pub async fn settle_setup(
             && setup.connection_id == connection
             && setup.note.as_deref() == note
         {
-            Ok(setup)
+            Ok(Settled {
+                setup,
+                resumed: false,
+            })
         } else {
             Err(Error::Conflict)
         };
     }
+    let mut resumed = false;
     if let Some(cid) = connection {
-        let (state, health): (ConnectionState, Health) = sqlx::query_as(
-            "SELECT state,health FROM social_connections WHERE id=?1 AND provider=?2",
+        let state: ConnectionState = sqlx::query_scalar(
+            "SELECT state FROM social_connections WHERE id=?1 AND provider=?2",
         )
         .bind(cid)
         .bind(setup.provider)
         .fetch_optional(&mut *tx)
         .await?
-        .ok_or(Error::Forbidden)?;
-        if let Some(error) = state.unusable(health) {
-            return Err(error);
+        .ok_or_else(|| {
+            tracing::debug!(setup = %id, connection = %cid, "social setup refused: the connection is for another provider");
+            Error::Forbidden
+        })?;
+        match state {
+            ConnectionState::Active => {}
+            ConnectionState::Paused => {
+                move_state(&mut tx, cid, state, ConnectionState::Active).await?;
+                resumed = true;
+            }
+            ConnectionState::Removed => return Err(Error::NotFound),
         }
     }
-    let next = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+    let next: Setup = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "UPDATE social_setups SET status=?2,connection_id=?3,note=?4 WHERE id=?1 AND status='pending' RETURNING {SETUP_COLUMNS}"
     )))
     .bind(id)
@@ -975,7 +1002,10 @@ pub async fn settle_setup(
     crate::db::turns::lifecycle::continue_waiting(&mut tx, setup.turn_id).await?;
     crate::db::events::turn_changed(&mut tx, setup.bot_id, setup.turn_id).await?;
     tx.commit().await?;
-    Ok(next)
+    Ok(Settled {
+        setup: next,
+        resumed,
+    })
 }
 
 pub async fn setup_outcomes(

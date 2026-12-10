@@ -228,6 +228,7 @@ impl Manager {
         )
         .await?;
         if access != Access::Owner {
+            tracing::debug!(connection = %id, %turn, "social lookup refused: only work for the owner may look a username up");
             return Err(Error::Forbidden);
         }
         let cancel = self.scheduler.cancellation(turn).await.unwrap_or_default();
