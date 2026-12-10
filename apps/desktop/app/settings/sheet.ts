@@ -40,13 +40,17 @@ async function mayLeave(): Promise<boolean> {
   return go;
 }
 
-/** Opens the sheet at `section`, or where it was. */
-export async function openSettings(section?: SectionId) {
-  if (untracked(shown) && section && section !== untracked(current) && !(await mayLeave())) return;
+/** Opens the sheet at `section`, or where it was; whether it did. Leaving
+ * the pane shown, or replacing its page (`replacing`), asks first when it
+ * holds edits. */
+export async function openSettings(section?: SectionId, replacing = false): Promise<boolean> {
+  const leaving = untracked(shown) && section !== undefined && (replacing || section !== untracked(current));
+  if (leaving && !(await mayLeave())) return false;
   if (section) current.set(section);
   if (section !== "email") emailBot.set(null);
   usageBot.set(null);
   shown.set(true);
+  return true;
 }
 
 /** Opens the Email pane with its add form, the new inbox handed to `bot`. */
