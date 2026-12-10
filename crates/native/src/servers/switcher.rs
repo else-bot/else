@@ -405,11 +405,63 @@ impl Picker {
     }
 }
 
-/// Puts `target` first, keeping at most [`RECENTS`].
-pub fn remember(recents: &mut Vec<Target>, target: Target) {
+/// Puts `target` first, keeping at most [`RECENTS`]; whether that changed
+/// them (it was not first already).
+pub fn remember(recents: &mut Vec<Target>, target: Target) -> bool {
+    if recents.first() == Some(&target) {
+        return false;
+    }
     recents.retain(|r| *r != target);
     recents.insert(0, target);
     recents.truncate(RECENTS);
+    true
+}
+
+/// Why a server's rows dim in the switcher, as the GPUI switcher says it:
+/// its health as `ServerEntry::health` names it. None while it answers or
+/// is being checked.
+pub fn trouble(health: &str) -> Option<&'static str> {
+    match health {
+        "offline" => Some("Offline"),
+        "unauthorized" => Some("Sign in needed"),
+        "incompatible" => Some("Unsupported API"),
+        _ => None,
+    }
+}
+
+/// What a row says after its name: "Bot · Home", "Offline · Bot · Home",
+/// "Server · Offline". A bot's server goes unsaid while the search is
+/// narrowed to it.
+pub fn row_detail(target: Target, server: &str, scoped: bool, trouble: Option<&str>) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    match target {
+        Target::Bot { .. } => {
+            parts.extend(trouble);
+            parts.push("Bot");
+            if !scoped {
+                parts.push(server);
+            }
+        }
+        Target::Server { .. } => {
+            parts.push("Server");
+            parts.extend(trouble);
+        }
+    }
+    parts.join(" · ")
+}
+
+/// Over the rows: "Recent" while nothing is typed outside a server.
+pub fn heading(query: &str, scoped: bool, rows: usize) -> Option<&'static str> {
+    (query.is_empty() && !scoped && rows > 0).then_some("Recent")
+}
+
+/// What shows in place of rows, as the GPUI switcher says it.
+pub fn empty_text(query: &str, scoped: bool) -> String {
+    match (query.is_empty(), scoped) {
+        (true, true) => "No bots on this server yet.".to_owned(),
+        (true, false) => "Type to search every bot and server.".to_owned(),
+        (false, _) => format!("No bots or servers match “{query}”."),
+    }
 }
 
 /// What the switcher keeps across launches: recent items and each server's
@@ -526,7 +578,7 @@ mod tests {
         let path = dir.path().join("switcher.json");
         let mut memory = Memory::default();
         let server = Uuid::new_v4();
-        remember(&mut memory.recents, Target::Server { server });
+        let _ = remember(&mut memory.recents, Target::Server { server });
         let small = Uuid::new_v4();
         memory.bots.insert(small, vec![bot("Kept")]);
         let long = "x".repeat(200);
@@ -821,12 +873,57 @@ mod tests {
             })
             .collect();
         for target in &targets {
-            remember(&mut recents, *target);
+            let _ = remember(&mut recents, *target);
         }
-        remember(&mut recents, targets[RECENTS + 1 - 3]);
+        let _ = remember(&mut recents, targets[RECENTS + 1 - 3]);
         assert_eq!(recents.len(), RECENTS);
         assert_eq!(recents[0], targets[RECENTS - 2]);
         assert_eq!(recents[1], targets[RECENTS + 1]);
+        assert!(
+            !remember(&mut recents, targets[RECENTS - 2]),
+            "the first again changes nothing to save"
+        );
+    }
+
+    #[test]
+    fn rows_say_what_they_are_and_where_as_the_gpui_switcher_does() {
+        let bot = Target::Bot {
+            server: Uuid::nil(),
+            bot: Uuid::nil(),
+        };
+        let server = Target::Server {
+            server: Uuid::nil(),
+        };
+        assert_eq!(
+            row_detail(bot, "This computer", false, None),
+            "Bot · This computer"
+        );
+        assert_eq!(row_detail(bot, "This computer", true, None), "Bot");
+        assert_eq!(
+            row_detail(bot, "Home", false, trouble("offline")),
+            "Offline · Bot · Home"
+        );
+        assert_eq!(row_detail(server, "Home", false, None), "Server");
+        assert_eq!(
+            row_detail(server, "Home", false, trouble("unauthorized")),
+            "Server · Sign in needed"
+        );
+        assert_eq!(trouble("checking"), None);
+        assert_eq!(trouble("online"), None);
+        assert_eq!(heading("", false, 2), Some("Recent"));
+        assert_eq!(heading("re", false, 2), None);
+        assert_eq!(
+            heading("", true, 2),
+            None,
+            "a server's bots are not recents"
+        );
+        assert_eq!(heading("", false, 0), None);
+        assert_eq!(
+            empty_text("", false),
+            "Type to search every bot and server."
+        );
+        assert_eq!(empty_text("", true), "No bots on this server yet.");
+        assert_eq!(empty_text("zz", false), "No bots or servers match “zz”.");
     }
 
     #[test]
@@ -835,7 +932,7 @@ mod tests {
         let path = dir.path().join("switcher.json");
         let index = index();
         let mut memory = Memory::default();
-        remember(
+        let _ = remember(
             &mut memory.recents,
             Target::Server {
                 server: index.servers[0].id,
