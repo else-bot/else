@@ -12,12 +12,10 @@ import { Button } from "../ui/Button";
 import { Field } from "../ui/Field";
 import { Segments } from "../ui/Segments";
 import { PageHeading } from "./Kit";
+import { initialLocation, type Location } from "./serverLocation";
 
 /** Where the form is. */
 type Step = { kind: "editing" } | { kind: "checking" } | { kind: "failed"; message: string };
-
-/** Where the server's bots run. */
-type Location = "local" | "remote";
 
 /** The form's fields and its save. */
 function serverForm(server: string | null, done: () => void) {
@@ -59,7 +57,7 @@ function serverForm(server: string | null, done: () => void) {
     () => name() !== (entry?.name ?? "") || address() !== (entry?.origin ?? "") || key() !== "",
   );
 
-  return { name, address, key, checking, ready, problem, submit, changed, editing: server !== null };
+  return { name, address, key, checking, ready, problem, submit, changed, editing: server !== null, host: entry?.host ?? null };
 }
 
 /** Add a server (`server` null) or edit a saved one; `onDone` goes back to
@@ -70,8 +68,9 @@ export function ServerEditorPage(props: { server: string | null; onDone: () => v
   effect(() => props.onDirty(form.changed()));
   cleanup(() => props.onDirty(false));
   const local = launch.local;
-  // As in GPUI, adding starts on this machine's server when there is one.
-  const location = signal<Location>(local && !form.editing ? "local" : "remote");
+  // As in GPUI: adding starts on this machine's server when there is one,
+  // and editing starts where the saved server is.
+  const location = signal<Location>(initialLocation(local?.address ?? null, form.editing ? form.host : null));
   return (
     <View testID="server-editor">
       <View class="flex-row">
