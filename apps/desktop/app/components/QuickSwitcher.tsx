@@ -37,7 +37,7 @@ export function QuickSwitcher() {
       onOpenChange={(e) => e.open || Servers.closeSwitcher()}
       accessibilityLabel="Quick switcher"
       animation="fade"
-      backdropClass="bg-black/40"
+      backdropClass="bg-scrim"
       class="mx-auto mt-[72px] w-[500px] max-w-[92%] overflow-hidden rounded-(--radius-lg) border border-border bg-popover shadow-lg"
     >
       <If when={open()}>
