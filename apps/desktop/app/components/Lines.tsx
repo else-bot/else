@@ -3,7 +3,7 @@
 // in), notes, the typing line, work between bots, email and the cards the
 // bot waits on. Hovering a message shows its actions (react, reply, copy);
 // the secondary button outside its text opens the same as a menu.
-import { Clipboard, computed, type JSX, signal, Text, View } from "nsh";
+import { cleanup, Clipboard, computed, type JSX, signal, Text, View } from "nsh";
 import { Button as BaseButton, TextView, type TextViewCodeBlock } from "nsh/base";
 import { isAvailable, Menu, type MenuItem } from "nsh/desktop";
 import { BotAvatar, type ChatLine, Chats, type ExchangeItem, Links, type MailItem, type OutcomeItem } from "else-native";
@@ -259,10 +259,13 @@ function CodeBlock(props: { block: TextViewCodeBlock }) {
   // A fence longer than any run of backticks in the code.
   const fence = () => "`".repeat(Math.max(3, ...(block().code.match(/`+/g) ?? []).map((run) => run.length + 1)));
   const copied = signal(false);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  cleanup(() => clearTimeout(timer));
   const copy = () => {
     Clipboard.writeText(block().code);
     copied.set(true);
-    setTimeout(() => copied.set(false), 1500);
+    clearTimeout(timer);
+    timer = setTimeout(() => copied.set(false), 1500);
   };
   return (
     <View>
