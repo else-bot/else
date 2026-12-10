@@ -25,6 +25,8 @@ mod server;
 mod servers;
 mod session;
 mod settings;
+#[cfg(test)]
+mod testing;
 mod tsx;
 
 /// What TSX imports from `else-native`.
