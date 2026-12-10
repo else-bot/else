@@ -18,7 +18,7 @@ sudo pacman -S --needed base-devel pkgconf git curl ca-certificates jq sqlite zs
   clang gtk4 webkitgtk-6.0
 ```
 
-The desktop app (`apps/desktop`) is TSX on [NSH](https://nsh.dev) 0.8.1: install that CLI
+The desktop app (`apps/desktop`) is TSX on [NSH](https://nsh.dev) 0.9.0: install that CLI
 ([installation](https://nsh.dev/docs/installation)) to run or package it. On Linux it needs GTK 4.14
 or later and WebKitGTK 6.0 (Debian 13, Ubuntu 24.04 or newer); the GTK packages above are only for
 the desktop. On macOS the Command Line Tools are enough for the API and the app.

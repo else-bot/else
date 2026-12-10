@@ -51,7 +51,7 @@ cargo build --workspace --locked --bins --target-dir .else-dev/.build
 scripts/package-desktop.sh
 ```
 
-`package-desktop.sh` builds the NSH app with the pinned NSH 0.8.1 into
+`package-desktop.sh` builds the NSH app with the pinned NSH 0.9.0 into
 `.else-dev/desktop-package/else.bot.app` ([details](native-desktop.md)).
 Finish both builds before starting a run. The helper copies the API, the whole
 app bundle (its runner reads `nsh/` inside it and is signed with it) and the
