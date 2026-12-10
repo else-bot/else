@@ -13,6 +13,7 @@ import { Button, IconButton } from "../ui/Button";
 import { confirm } from "../ui/Dialog";
 import { Field } from "../ui/Field";
 import { Icon } from "../ui/Icon";
+import { popupShadow } from "../ui/popup";
 import { Note, Problem } from "../ui/Text";
 import { GroupedList, ListRow, PageHeading } from "./Kit";
 import type { PaneProps } from "./sections";
@@ -233,7 +234,7 @@ function AddForm(props: { pane: Pane; form: InboxForm; onDirty: (dirty: boolean)
                 onChange={({ value }) => bot.set(value === "" ? null : value)}
                 accessibilityLabel="Email bot"
                 offset={4}
-                popupClass="rounded-(--radius-lg) border border-border bg-popover p-1 shadow-md"
+                popupClass={`rounded-(--radius-lg) border border-border bg-popover p-1 ${popupShadow("shadow-md")}`}
                 itemClass="cursor-pointer rounded-(--radius) px-2 py-1.5 text-[13px] text-popover-foreground focus:bg-hover"
                 trigger={
                   <View class="h-8 w-[320px] cursor-pointer flex-row items-center justify-between rounded-(--radius) border border-input bg-background px-2.5 hover:bg-hover">

@@ -10,6 +10,7 @@ import { Animated, createAnimatedValue, effect, Easing, keymap, lifecycle, type 
 import { Button as BaseButton, HoverCard } from "nsh/base";
 import { isAvailable, type MenuItem } from "nsh/desktop";
 import { showMenu } from "../ui/ContextMenu";
+import { popupShadow } from "../ui/popup";
 import type { ServerEntry } from "else-native";
 import {
   detail,
@@ -160,7 +161,7 @@ function RailItem(props: {
         offset={8}
         openDelay={400}
         open={props.dragged ? false : undefined}
-        popupClass="rounded-(--radius) border border-border bg-popover shadow-md"
+        popupClass={`rounded-(--radius) border border-border bg-popover ${popupShadow("shadow-md")}`}
         trigger={button}
       >
         <RailCard entry={entry()} update={update() && entry().health === "online"} />
