@@ -533,7 +533,7 @@ async fn until_event_status(app: &TestApp, turn: Uuid, status: &str) {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_gap_checks_the_status_until_a_check_sees_the_job_running() {
     let server = Server::new(true, &["poll"]);
-    let (h, _, turn, _, _) = parked(&server).await;
+    let (h, main, turn, _, _) = parked(&server).await;
     let app = &h.app;
     server.fail_status.store(true, Ordering::SeqCst);
     server.gap.store(true, Ordering::SeqCst);
@@ -548,9 +548,18 @@ async fn a_gap_checks_the_status_until_a_check_sees_the_job_running() {
     )
     .await;
 
+    let shown = &shown_waits(app, &main, turn).await[0];
+    assert_eq!(shown["event"], json!({ "name": EVENT, "status": "gap" }));
+
     server.fail_status.store(false, Ordering::SeqCst);
     check_now(app).await;
     until_event_status(app, turn, "watching").await;
+    let shown = &shown_waits(app, &main, turn).await[0];
+    assert_eq!(
+        shown["event"],
+        json!({ "name": EVENT, "status": "watching" })
+    );
+    assert_eq!(shown["status_pointer"], "/workState");
     server.publish("t1");
     app.wait_turn(turn, &["completed"]).await;
     assert_eq!(wait_row(app, turn).await.0, "finished");
@@ -574,9 +583,14 @@ async fn a_push_subscription_the_server_ends_switches_to_polling_when_offered() 
 async fn a_subscription_the_server_ends_falls_back_to_status_calls() {
     let server = Server::new(true, &["push"]);
     server.terminate.store(true, Ordering::SeqCst);
-    let (h, _, turn, _, _) = parked(&server).await;
+    let (h, main, turn, _, _) = parked(&server).await;
     let app = &h.app;
     until_event_status(app, turn, "dropped").await;
+    assert_eq!(
+        shown_waits(app, &main, turn).await[0]["event"]["status"],
+        "dropped",
+        "the owner sees the failed subscription"
+    );
     *server.job.lock().unwrap() = "result_available";
     check_now(app).await;
     app.wait_turn(turn, &["completed"]).await;
