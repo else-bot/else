@@ -186,11 +186,25 @@ version_ge() {
 	[ "$(printf '%s\n%s\n' "$2" "$1" | sort -t. -k1,1n -k2,2n -k3,3n | head -1)" = "$2" ]
 }
 
-# Installed versions are X.Y.Z releases or dev-COMMIT builds of main; each
+# Installed versions are X.Y.Z releases or dev-COMMIT builds of a commit; each
 # names its directory in $VERSIONS.
 dev_build() { [[ "$1" =~ ^dev-[0-9a-f]{40}$ ]]; }
 source_ref() { if dev_build "$1"; then echo "${1#dev-}"; else echo "v$1"; fi; }
-release_name() { if dev_build "$1"; then echo "main@${1:4:7}"; else echo "v$1"; fi; }
+# The branch a dev build's commit is the tip of, once known (main on the dev
+# channel; after the fetch for an explicit dev-COMMIT): its name says it.
+SOURCE_BRANCH=""
+release_name() {
+	if ! dev_build "$1"; then echo "v$1"
+	elif [ -n "$SOURCE_BRANCH" ]; then echo "$SOURCE_BRANCH@${1:4:7}"
+	else echo "${1:4:7}"; fi
+}
+# The origin branch whose tip is commit $1 in the source checkout, main
+# first; nothing when no branch ends there.
+source_branch() {
+	local branches
+	branches="$(git -C "$SRC" for-each-ref --points-at "$1" --format='%(refname:lstrip=3)' refs/remotes/origin | grep -vx HEAD || true)"
+	if grep -qx main <<<"$branches"; then echo main; else head -n 1 <<<"$branches"; fi
+}
 
 saved_channel() {
 	[ -f "$CHANNEL_FILE" ] || { echo stable; return 0; }
@@ -600,6 +614,7 @@ resolve_release() {
 		head="$(git ls-remote "$REPO_URL" refs/heads/main)" || die "cannot reach $REPO_URL"
 		WANT_VERSION="dev-$(printf '%s\n' "$head" | awk '$2 == "refs/heads/main" {print $1}')"
 		dev_build "$WANT_VERSION" || die "$REPO_URL has no main branch"
+		SOURCE_BRANCH=main
 	else
 		local tags
 		tags="$(git ls-remote --tags --refs "$REPO_URL" 'v*')" ||
@@ -636,6 +651,7 @@ fetch_source() {
 	fi
 	git -C "$SRC" -c advice.detachedHead=false checkout -q --force "$ref"
 	git -C "$SRC" clean -q -fdx
+	if dev_build "$WANT_VERSION"; then SOURCE_BRANCH="$(source_branch "$ref")"; fi
 	ok "checked out $(release_name "$WANT_VERSION")"
 }
 
