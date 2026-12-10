@@ -21,6 +21,7 @@ import { Welcome } from "./app/pages/Welcome";
 import { TitleBar } from "./app/components/TitleBar";
 import { ServerWindow } from "./app/components/ServerWindow";
 import { Desktop } from "else-native-desktop";
+import { MenuHost } from "./app/ui/ContextMenu";
 
 /** How the start went: still going, done, the saved server is this
  * computer's installed one (the connect screen starts it), or why the
@@ -57,26 +58,28 @@ const connected = computed(() => session() !== 0);
 function App() {
   return (
     <View class="flex-1 bg-background">
-      <TitleBar />
-      <View class="flex-1">
-        {() => {
-          const now = start();
-          if (now.kind === "starting") return null;
-          if (connected())
-            return (
-              <ServerWindow>
-                {() => {
-                  session();
-                  return untracked(() => <Welcome>{() => <Shell />}</Welcome>);
-                }}
-              </ServerWindow>
-            );
-          return <Connect problem={now.kind === "failed" ? now.problem : null} autoStart={now.kind === "local"} />;
-        }}
-      </View>
-      <If when={isAvailable}>
-        <ApplicationMenu />
-      </If>
+      <MenuHost>
+        <TitleBar />
+        <View class="flex-1">
+          {() => {
+            const now = start();
+            if (now.kind === "starting") return null;
+            if (connected())
+              return (
+                <ServerWindow>
+                  {() => {
+                    session();
+                    return untracked(() => <Welcome>{() => <Shell />}</Welcome>);
+                  }}
+                </ServerWindow>
+              );
+            return <Connect problem={now.kind === "failed" ? now.problem : null} autoStart={now.kind === "local"} />;
+          }}
+        </View>
+        <If when={isAvailable}>
+          <ApplicationMenu />
+        </If>
+      </MenuHost>
     </View>
   );
 }

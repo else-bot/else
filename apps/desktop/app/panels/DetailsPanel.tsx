@@ -8,7 +8,8 @@
 // `BotRoutines`).
 import { type Accessor, effect, type JSX, Scroll, signal, Text, untracked, View } from "nsh";
 import { Button as BaseButton, Switch as BaseSwitch } from "nsh/base";
-import { isAvailable, Menu } from "nsh/desktop";
+import { isAvailable } from "nsh/desktop";
+import { showMenu } from "../ui/ContextMenu";
 import { BotAvatar, BotRoutines, type DetailsItem, type DetailsState, Details } from "else-native";
 import { type Scope, useScope } from "else-native/scope";
 import { detailsTab, showDetailsTab } from "../computer";
@@ -498,7 +499,7 @@ async function routineMenu(bot: string, item: DetailsItem) {
     }
   };
   const quiet = item.quiet;
-  await Menu.popup([
+  await showMenu([
     ...(quiet === null
       ? []
       : [
