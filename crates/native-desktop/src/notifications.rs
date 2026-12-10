@@ -1,4 +1,4 @@
-//! System notifications on Linux, where NSH 0.8.1 posts none: sent over
+//! System notifications on Linux: sent over
 //! the session bus to `org.freedesktop.Notifications`, naming the installed
 //! desktop entry (`else-bot`) so notification centres draw the app's icon.
 //! A notification posted again under its tag replaces the one showing, and
