@@ -773,6 +773,18 @@ build_release dev-0000000000000000000000000000000000000000 "$ELSE_HOME" else-api
         self.git("commit", "-qm", message)
         return self.git("rev-parse", "HEAD").stdout.strip()
 
+    def test_a_dev_build_is_named_after_the_branch_it_tops(self):
+        self.source_toolchain()
+        main = self.commit_main("on main")
+        result = self.run_installer("--yes", "--app-only", "--channel", "dev")
+        self.assertIn(f"checked out main@{main[:7]}", result.stdout)
+
+        self.git("checkout", "-qb", "t3/feature")
+        feature = self.commit_main("on a feature branch")
+        result = self.run_installer("--yes", "--app-only", "--version", f"dev-{feature}")
+        self.assertIn(f"checked out t3/feature@{feature[:7]}", result.stdout)
+        self.assertNotIn("main@", result.stdout)
+
     def test_dev_channel_builds_each_main_commit_and_is_remembered(self):
         self.run_installer("--yes", "--app-only", "--version", "0.0.2")
         self.source_toolchain()
