@@ -261,7 +261,7 @@ pub mod live {
         Some((real, changed))
     }
 
-    fn rgb(c: Rgb) -> Hsla {
+    fn rgb(c: Rgb) -> Rgba {
         nsh_core::prelude::rgb(u32::from(c.0) << 16 | u32::from(c.1) << 8 | u32::from(c.2))
     }
 
