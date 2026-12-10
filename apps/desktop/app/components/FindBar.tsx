@@ -44,7 +44,7 @@ export function FindBar(props: { bot: string }) {
   // around it when it has not, then brings it near the middle and flashes it.
   effect(() => {
     const target = view().target;
-    if (target) untracked(() => show(bot, target));
+    if (target) untracked(() => show(bot, target, () => view().target));
   });
   const close = () => {
     closeFind();
@@ -84,10 +84,16 @@ export function FindBar(props: { bot: string }) {
   );
 }
 
-function show(bot: string, target: FindTarget) {
+/** Loads and shows `target`, unless the field has moved on by the time
+ * its messages load: a later step or search shows its own. */
+function show(bot: string, target: FindTarget, current: () => FindTarget | null | undefined) {
+  const still = () => {
+    const now = untracked(current);
+    return now?.item === target.item && now.step === target.step;
+  };
   Chats.reveal(bot, target.item, target.seq).then(
-    () => revealMessage(bot, target.item),
-    (error) => alertProblem("Couldn't load that message")(message(error)),
+    () => still() && revealMessage(bot, target.item),
+    (error) => still() && alertProblem("Couldn't load that message")(message(error)),
   );
 }
 
