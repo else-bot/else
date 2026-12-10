@@ -162,9 +162,20 @@ impl Room {
 
     /// Sends `typed` alone, without the composer's files or quote: a
     /// question card's own answer, which skips the card as a new message
-    /// does; whether the server took it.
+    /// does. It has its own request, so the composer's unconfirmed message
+    /// keeps its request ID. Whether the server took it; why not, for the
+    /// card to show, when it did not.
     pub async fn send_answer(&self, typed: String) -> Result<bool, String> {
-        self.send_from(typed, SentFrom::Card).await
+        if self.send_from(typed, SentFrom::Card).await? {
+            return Ok(true);
+        }
+        let problem = self.answers.with_untracked(|o| {
+            session::problem(
+                o,
+                "Your answer may have been sent. Sending it again unchanged cannot post it twice.",
+            )
+        });
+        problem.map_or(Ok(false), Err)
     }
 
     async fn send_from(&self, typed: String, from: SentFrom) -> Result<bool, String> {
@@ -202,7 +213,11 @@ impl Room {
             answers_notice: None,
             reaction: None,
         };
-        let op = self.outbox.with_untracked(|o| match o.unconfirmed_op() {
+        let outbox = if composer { self.outbox } else { self.answers };
+        if !composer && outbox.with_untracked(Request::busy) {
+            return Err("Your answer is still sending.".into());
+        }
+        let op = outbox.with_untracked(|o| match o.unconfirmed_op() {
             Some(unconfirmed) if unconfirmed.message == message => unconfirmed.clone(),
             _ => Outgoing {
                 request_id: Uuid::new_v4(),
@@ -210,7 +225,6 @@ impl Room {
             },
         });
         let client = session::current()?.client.clone();
-        let outbox = self.outbox;
         let pending = self.pending;
         let removed = self.removed;
         let quote = self.quote;
