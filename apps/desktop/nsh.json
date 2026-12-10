@@ -12,6 +12,7 @@
     },
     "else-native-desktop": {
       "path": "../../crates/native-desktop"
-    }
+    },
+    "nsh-oauth2": "^0.2.0"
   }
 }
