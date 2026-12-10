@@ -14,6 +14,7 @@ import {
   detail,
   openServer,
   openServerDialog,
+  openServerPage,
   openSlot,
   removeServer,
   servers,
@@ -67,7 +68,7 @@ export function ServerRail() {
         </Each>
       </View>
       <BaseButton
-        onPress={() => openServerDialog({ kind: "add" })}
+        onPress={() => openServerPage({ kind: "add" })}
         accessibilityLabel="Add a server"
         testID="rail-add"
         class="group mx-1.5 my-2 cursor-pointer items-center gap-[5px] rounded-[10px] py-2"
@@ -307,7 +308,7 @@ async function openServerMenu(entry: ServerEntry, at: number, position?: { x: nu
   const count = servers().length;
   const items: MenuItem[] = [
     { label: "Change icon…", onSelect: () => openServerDialog({ kind: "icon", server: entry.id }) },
-    { label: "Edit connection…", onSelect: () => openServerDialog({ kind: "edit", server: entry.id }) },
+    { label: "Edit connection…", onSelect: () => openServerPage({ kind: "edit", server: entry.id }) },
     { label: "Check now", onSelect: () => Servers.recheck(entry.id).catch(() => {}) },
     { type: "separator" },
     { label: "Move up", disabled: at === 0, onSelect: () => shiftServer(entry.id, -1) },
