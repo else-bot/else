@@ -241,7 +241,7 @@ function DraftCard(props: { bot: string; ask: AskItem }) {
               value={subject()}
               onChange={({ value }) => subject.set(value)}
               accessibilityLabel="Subject"
-              class="h-8 rounded-(--radius) border border-input bg-background px-2.5 text-[13px] text-foreground focus:border-ring"
+              class="h-8 rounded-(--radius) border border-input bg-background px-2.5 text-[13px] text-foreground"
             />
           </View>
         </If>
@@ -252,7 +252,7 @@ function DraftCard(props: { bot: string; ask: AskItem }) {
             value={body()}
             onChange={({ value }) => body.set(value)}
             accessibilityLabel="Message"
-            class="min-h-[120px] rounded-(--radius) border border-input bg-background p-2.5 text-[13px] leading-5 text-foreground focus:border-ring"
+            class="min-h-[120px] rounded-(--radius) border border-input bg-background p-2.5 text-[13px] leading-5 text-foreground"
           />
         </View>
         <View class="flex-row flex-wrap justify-end gap-2">
@@ -305,7 +305,7 @@ function SecretCard(props: { bot: string; ask: AskItem }) {
                 autoCapitalize="none"
                 autoCorrect={false}
                 accessibilityLabel={name()}
-                class="h-8 rounded-(--radius) border border-input bg-background px-2.5 text-[13px] text-foreground focus:border-ring"
+                class="h-8 rounded-(--radius) border border-input bg-background px-2.5 text-[13px] text-foreground"
               />
             </View>
           )}
@@ -369,7 +369,7 @@ function NoticeCard(props: { bot: string; ask: AskItem }) {
                 onChange={({ value }) => words.set(value)}
                 placeholder="Your answer"
                 accessibilityLabel="Your answer"
-                class="min-h-[60px] rounded-(--radius) border border-input bg-background p-2.5 text-[13px] leading-5 text-foreground focus:border-ring"
+                class="min-h-[60px] rounded-(--radius) border border-input bg-background p-2.5 text-[13px] leading-5 text-foreground"
               />
               <View class="flex-row flex-wrap justify-end gap-2">
                 <CardButton label="Cancel" fill="plain" enabled={idle()} onPress={() => replying.set(false)} />

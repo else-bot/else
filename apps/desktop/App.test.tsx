@@ -81,6 +81,17 @@ test("with no server here, the welcome says so and the remote form needs both fi
   await app.waitFor("text:Start on this Mac");
 });
 
+test("the owner key stays hidden until its eye shows it, and hides again", async () => {
+  const app = await remoteForm();
+  await app.type("Owner key", KEY);
+  await app.press("Show owner key");
+  await app.waitFor("Hide owner key");
+  expect(app.value("Owner key")).toBe(KEY);
+  await app.press("Hide owner key");
+  await app.waitFor("Show owner key");
+  expect(app.enabled("Connect to server")).toBe(false);
+});
+
 test("the remote form refuses plain http to a public host and stays on the form", async () => {
   const app = await remoteForm();
   await app.type("Server address", "http://192.168.1.4:7878");
