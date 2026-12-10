@@ -29,10 +29,10 @@ EOF
 LEGACY_MIN_RUST="1.94.0"
 MSB_VERSION="0.7.13"
 # The NSH CLI that builds the desktop app from source, pinned by checksum.
-NSH_VERSION="0.8.1"
-NSH_SHA256_MACOS_ARM64="9ecbf28fb7ecca8793c07adda622df5aaed51bf16bdd148c98738750f2f12c55"
-NSH_SHA256_LINUX_X86_64="3c75ac3c33a3e1b589a920e7c13899b412e403387e4882f9ebca5d73a144b076"
-NSH_SHA256_LINUX_ARM64="abce29ca4316c14785978327860d378a9e44701bb3c91d1468073841166ba63e"
+NSH_VERSION="0.9.0"
+NSH_SHA256_MACOS_ARM64="eed54ce5bdcafee33fcc99d63203b5bfcae478cb805c72df35c8b65aa27a9913"
+NSH_SHA256_LINUX_X86_64="d6fd87bed647299bafbe81da9b1f5d65a035e4c8af420a237c285cbd632cd200"
+NSH_SHA256_LINUX_ARM64="5b9b3d87e7d710413bea63b3a50f16906da379d2f5180a9031a9e422ae5445a0"
 # The desktop app as `nsh package` writes it: the macOS bundle or the Linux
 # directory, and the runner inside it.
 DESKTOP_ID="bot.else.desktop"

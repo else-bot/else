@@ -43,7 +43,7 @@ env:
   CARGO_BUILD_JOBS: 2
   CARGO_PROFILE_RELEASE_STRIP: debuginfo
   IMAGE_REPO: ghcr.io/else-bot/else-guest
-  NSH_VERSION: 0.8.1
+  NSH_VERSION: 0.9.0
 
 jobs:
   plan:
@@ -350,21 +350,21 @@ jobs:
             target: x86_64-unknown-linux-gnu
             nsh: linux
             nsh_archive: nsh-linux-x86_64.tar.gz
-            nsh_sha256: 3c75ac3c33a3e1b589a920e7c13899b412e403387e4882f9ebca5d73a144b076
+            nsh_sha256: d6fd87bed647299bafbe81da9b1f5d65a035e4c8af420a237c285cbd632cd200
             app: else.bot
           - platform: linux-arm64
             runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
             nsh: linux
             nsh_archive: nsh-linux-arm64.tar.gz
-            nsh_sha256: abce29ca4316c14785978327860d378a9e44701bb3c91d1468073841166ba63e
+            nsh_sha256: 5b9b3d87e7d710413bea63b3a50f16906da379d2f5180a9031a9e422ae5445a0
             app: else.bot
           - platform: macos-arm64
             runner: macos-15
             target: aarch64-apple-darwin
             nsh: macos
             nsh_archive: nsh-macos-arm64.tar.gz
-            nsh_sha256: 9ecbf28fb7ecca8793c07adda622df5aaed51bf16bdd148c98738750f2f12c55
+            nsh_sha256: eed54ce5bdcafee33fcc99d63203b5bfcae478cb805c72df35c8b65aa27a9913
             app: else.bot.app
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
