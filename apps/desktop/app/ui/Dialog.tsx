@@ -33,6 +33,8 @@ export function Dialog(props: {
   wide?: boolean;
   /** The two-column dialogs (Create bot, New category), as wide as GPUI's. */
   large?: boolean;
+  /** The rules dialog, wide enough to clear the sidebar and details. */
+  xl?: boolean;
   testID?: string;
 }) {
   useModal(() => props.open);
@@ -46,7 +48,7 @@ export function Dialog(props: {
       animation="fade"
       backdropClass="bg-transparent"
       class={`m-auto max-w-full gap-4 rounded-(--radius-lg) border border-border bg-popover p-5 shadow-xl ${
-        props.large ? "w-[704px]" : props.wide ? "w-[520px]" : "w-[400px]"
+        props.xl ? "w-[880px]" : props.large ? "w-[704px]" : props.wide ? "w-[520px]" : "w-[400px]"
       }`}
     >
       <View class="flex-row items-start gap-3">

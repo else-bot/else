@@ -1,14 +1,15 @@
 // The details panel on the right (Primary+Shift+B): the bot's avatar and
 // name (Edit), its model, rules, category and mute, its routines,
-// reminders, what it watches and what wakes it, and Delete. The model, the
-// rules, a version and a routine open inside the panel, with Back. The
+// reminders, what it watches and what wakes it, and Delete. The model and
+// a routine open inside the panel, with Back; the rules open in a dialog
+// (`openRules`), as in the GPUI app. The
 // state is Rust's (`Details`, `BotModel`, `BotRules`, `BotRoutines`).
 import { type Accessor, effect, Scroll, signal, Text, untracked, View } from "nsh";
 import { isAvailable, Menu } from "nsh/desktop";
 import { BotAvatar, type DetailsItem, type DetailsState, Details } from "else-native";
 import { type Scope, useScope } from "else-native/scope";
 import { detailsTab, showDetailsTab } from "../computer";
-import { deleteBot, editBot, moveToCategory, setDetails } from "../store";
+import { deleteBot, editBot, moveToCategory, openRules, setDetails } from "../store";
 import { Button, IconButton } from "../ui/Button";
 import { alertProblem, confirm } from "../ui/Dialog";
 import { Switch } from "../ui/Switch";
@@ -16,18 +17,14 @@ import { Segments } from "../ui/Segments";
 import { Note, Problem } from "../ui/Text";
 import { modelRequest } from "../components/switchModel";
 import { ComputerPanel } from "./ComputerTab";
-import { ruleRequest } from "../components/viewRuleChange";
 import { ModelView } from "./ModelView";
 import { RoutineView } from "./RoutineView";
-import { RulesView, VersionView } from "./RulesView";
 import { ActionRow, divided, Group, LinkRow } from "./Rows";
 
 /** What the panel shows: the details, or a page opened from them. */
 export type PanelView =
   | { view: "details" }
   | { view: "model" }
-  | { view: "rules" }
-  | { view: "version"; version: number }
   | { view: "routine"; routine: string };
 
 const EMPTY: DetailsState = {
@@ -68,10 +65,6 @@ export function DetailsPanel(props: { bot: string }) {
     switch (now.view) {
       case "model":
         return "Model";
-      case "rules":
-        return "Rules";
-      case "version":
-        return `v${now.version}`;
       case "routine":
         return "Routine";
       default:
@@ -82,11 +75,6 @@ export function DetailsPanel(props: { bot: string }) {
   effect(() => {
     const asked = modelRequest();
     if (asked?.bot === bot && untracked(() => top().view) !== "model") untracked(() => push({ view: "model" }));
-  });
-  // "View" on a rule change in the transcript opens that version.
-  effect(() => {
-    const asked = ruleRequest();
-    if (asked?.bot === bot) untracked(() => push({ view: "version", version: asked.version }));
   });
   // Back on the details, the model and rules are read again.
   effect(() => {
@@ -123,10 +111,6 @@ export function DetailsPanel(props: { bot: string }) {
           switch (now.view) {
             case "model":
               return <ModelView bot={bot} onSaved={back} />;
-            case "rules":
-              return <RulesView bot={bot} onVersion={(version) => push({ view: "version", version })} />;
-            case "version":
-              return <VersionView bot={bot} version={now.version} />;
             case "routine":
               return <RoutineView bot={bot} routine={now.routine} onGone={back} />;
             default:
@@ -162,7 +146,7 @@ function DetailsView(props: { bot: string; onOpen: (view: PanelView) => void }) 
         <LinkRow
           title="Rules"
           value={rulesValue(state())}
-          onPress={state().rulesOpen ? () => props.onOpen({ view: "rules" }) : null}
+          onPress={state().rulesOpen ? () => openRules(props.bot) : null}
         />
       </Group>
       <Group note={state().muteNote}>
