@@ -1,8 +1,10 @@
-// The Primary+K quick switcher: one search over every saved server and the
-// bots last seen on each (an offline server's too), ranked in Rust with the
-// recently opened first. ↑ and ↓ (Ctrl+P and Ctrl+N) move, Enter opens,
-// Tab on a server searches within it, Esc closes or leaves that server.
-import { computed, keymap, signal, Text, View } from "nsh";
+// The Primary+K quick switcher, as the GPUI app draws it: one search over
+// every saved server and the bots last seen on each (an offline server's
+// too), ranked in Rust with the recently opened first, under "Recent" while
+// nothing is typed. ↑ and ↓ (Ctrl+P and Ctrl+N) move, Enter opens, Tab on a
+// server searches within it, Esc closes or leaves that server; the footer
+// says so.
+import { computed, keymap, Scroll, signal, Text, View } from "nsh";
 import { Button as BaseButton, Dialog as BaseDialog, Input } from "nsh/base";
 import { BotAvatar, type SwitcherOutcome, type SwitcherRow, Servers } from "else-native";
 import { openBot, openServer, servers, switcher } from "../servers";
@@ -35,8 +37,8 @@ export function QuickSwitcher() {
       onOpenChange={(e) => e.open || Servers.closeSwitcher()}
       accessibilityLabel="Quick switcher"
       animation="fade"
-      backdropClass="bg-transparent"
-      class="mx-auto mt-20 w-[500px] max-w-full overflow-hidden rounded-(--radius-lg) border border-border bg-popover shadow-xl"
+      backdropClass="bg-black/40"
+      class="mx-auto mt-[72px] w-[500px] max-w-[92%] overflow-hidden rounded-(--radius-lg) border border-border bg-popover shadow-lg"
     >
       <If when={open()}>
         <Body />
@@ -66,12 +68,16 @@ function Body() {
   );
   return (
     <View>
-      <View class="h-11 flex-row items-center gap-2 border-b border-border px-3">
-        <Icon name="search" tone="muted" />
+      <View class="h-12 flex-row items-center gap-2 border-b border-border px-3">
+        <Icon name="search" tone="muted" size="md" />
         <If when={switcher().scope}>
           {(scope) => (
-            <View class="rounded-(--radius) bg-secondary px-1.5 py-0.5">
-              <Text class="text-xs font-medium text-foreground">{scope()}</Text>
+            <View class="flex-row items-center gap-1 rounded-(--radius) bg-secondary py-0.5 pr-2 pl-1">
+              <If when={servers().find((s) => s.name === scope())}>
+                {(entry) => <ServerIcon face={entry().icon} size={16} />}
+              </If>
+              <Text class="text-sm text-foreground">{scope()}</Text>
+              <Icon name="chevron-right" tone="foreground" size="xs" />
             </View>
           )}
         </If>
@@ -92,53 +98,106 @@ function Body() {
           autoCorrect={false}
           accessibilityLabel="Search bots and servers"
           testID="switcher-input"
-          class="h-10 flex-1 text-[14px] text-popover-foreground"
+          class="h-10 flex-1 text-base text-popover-foreground"
         />
       </View>
-      <View class="max-h-[320px] p-1">
-        {() => {
-          const rows = switcher().rows;
-          if (rows.length === 0) {
-            return (
-              <View class="items-center py-6">
-                <Text class="text-xs text-muted-foreground">
-                  {query() ? "No bot or server matches." : "Type to find a bot or server."}
-                </Text>
-              </View>
-            );
-          }
-          return rows.map((row, at) => <Row row={row} at={at} />);
-        }}
+      {() => {
+        const rows = switcher().rows;
+        if (rows.length === 0) {
+          return (
+            <View class="px-4 py-6">
+              <Text class="text-center text-sm text-muted-foreground" testID="switcher-empty">
+                {switcher().empty}
+              </Text>
+            </View>
+          );
+        }
+        return (
+          <View class="p-1">
+            <If when={switcher().heading}>
+              {(heading) => (
+                <Text class="px-3 pt-2 pb-1 text-xs font-semibold text-muted-foreground">{heading()}</Text>
+              )}
+            </If>
+            <Scroll class="max-h-[320px]" accessibilityLabel="Bots and servers">
+              {rows.map((row, at) => (
+                <Row row={row} at={at} scoped={switcher().scope !== null} />
+              ))}
+            </Scroll>
+          </View>
+        );
+      }}
+      <View class="flex-row items-center gap-4 border-t border-border px-3 py-[7px]">
+        <Hint keys={["↑", "↓"]} label="Move" />
+        <Hint keys={["↩"]} label="Open" />
+        <If when={switcher().scope === null}>
+          <Hint keys={["Tab"]} label="Search in server" />
+        </If>
+        <View class="flex-1" />
+        <Hint keys={["⎋"]} label={switcher().scope === null ? "Close" : "Leave server"} />
       </View>
     </View>
   );
 }
 
-function Row(props: { row: SwitcherRow; at: number }) {
+/** A key as the GPUI app's `Kbd` draws it. */
+function Kbd(props: { label: string }) {
+  return (
+    <View class="h-[18px] min-w-[18px] items-center justify-center rounded-[4px] border border-border bg-background px-1">
+      <Text class="text-[11px] text-muted-foreground">{props.label}</Text>
+    </View>
+  );
+}
+
+/** Keys and what they do, in the footer. */
+function Hint(props: { keys: string[]; label: string }) {
+  return (
+    <View class="flex-row items-center gap-1">
+      {props.keys.map((key) => (
+        <Kbd label={key} />
+      ))}
+      <Text class="text-xs text-muted-foreground">{props.label}</Text>
+    </View>
+  );
+}
+
+function Row(props: { row: SwitcherRow; at: number; scoped: boolean }) {
   const row = () => props.row;
   const server = () => servers().find((s) => s.id === row().server);
   return (
     <BaseButton
       onPress={() => Servers.switcherPick(props.at).then(follow, () => {})}
       onMouseEnter={() => Servers.switcherHover(props.at)}
-      accessibilityLabel={row().kind === "bot" ? `${row().name}, ${row().serverName}` : `${row().name}, server`}
+      accessibilityLabel={`${row().name}, ${row().detail}`}
       accessibilityState={{ selected: row().selected }}
       testID={`switcher-row-${props.at}`}
-      class={`h-10 cursor-pointer flex-row items-center gap-2.5 rounded-(--radius) px-2 ${
-        row().selected ? "bg-selected" : ""
+      class={`h-10 cursor-pointer flex-row items-center gap-3 rounded-(--radius) px-2 ${
+        row().selected ? "bg-accent" : ""
       }`}
     >
-      <If
-        when={row().kind === "bot"}
-        else={<If when={server()}>{(entry) => <ServerIcon face={entry().icon} size={24} />}</If>}
-      >
-        <BotAvatar shape={row().avatarShape} color={row().avatarColor} size={24} />
-      </If>
-      <Marked text={row().name} marks={row().marks} />
-      <View class="flex-1" />
-      <Text class="text-xs text-muted-foreground">
-        {row().kind === "bot" ? row().serverName : server()?.health === "online" || server()?.active ? "Server" : "Server · offline"}
-      </Text>
+      <View class={row().dim ? "opacity-55" : ""}>
+        <If
+          when={row().kind === "bot"}
+          else={<If when={server()}>{(entry) => <ServerIcon face={entry().icon} size={24} />}</If>}
+        >
+          <BotAvatar shape={row().avatarShape} color={row().avatarColor} size={24} />
+        </If>
+      </View>
+      <View class={`flex-1 ${row().dim ? "opacity-55" : ""}`}>
+        <Marked text={row().name} marks={row().marks} />
+      </View>
+      <View class="flex-row items-center gap-2">
+        <Text class="text-xs text-muted-foreground">{row().detail}</Text>
+        <If when={row().selected && row().kind === "server" && !props.scoped}>
+          <View class="flex-row items-center gap-1">
+            <Kbd label="Tab" />
+            <Text class="text-xs text-muted-foreground">Search in</Text>
+          </View>
+        </If>
+        <If when={row().selected}>
+          <Kbd label="↩" />
+        </If>
+      </View>
     </BaseButton>
   );
 }
@@ -157,8 +216,8 @@ function Marked(props: { text: string; marks: number[] }) {
     return out;
   };
   return (
-    <Text class="line-clamp-1 shrink text-[13px] text-popover-foreground">
-      {() => parts().map((part) => <Text class={part.on ? "font-semibold text-primary" : ""}>{part.text}</Text>)}
+    <Text class="line-clamp-1 text-sm text-popover-foreground">
+      {() => parts().map((part) => <Text class={part.on ? "font-semibold text-foreground" : ""}>{part.text}</Text>)}
     </Text>
   );
 }
