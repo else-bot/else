@@ -4,6 +4,7 @@
 import { keymap, Text, View } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import { Icon, type IconName, type IconTone } from "./Icon";
+import { popupShadow } from "./popup";
 
 export type ButtonVariant = "primary" | "secondary" | "ghost" | "destructive" | "quiet-destructive";
 export type ButtonSize = "sm" | "md";
@@ -116,7 +117,7 @@ export function IconButton(props: {
 
 function Tip(props: { text: string }) {
   return (
-    <View class="rounded-(--radius) border border-border bg-popover px-2 py-1 shadow-md">
+    <View class={`rounded-(--radius) border border-border bg-popover px-2 py-1 ${popupShadow("shadow-md")}`}>
       <Text class="text-xs text-popover-foreground">{props.text}</Text>
     </View>
   );

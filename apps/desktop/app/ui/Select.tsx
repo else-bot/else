@@ -4,6 +4,7 @@
 import { Text, View } from "nsh";
 import { Select as BaseSelect } from "nsh/base";
 import { Icon } from "./Icon";
+import { popupShadow } from "./popup";
 
 export function Select(props: {
   label: string;
@@ -39,7 +40,7 @@ export function Select(props: {
           <Icon name="chevron-down" tone="muted" size="xs" />
         </View>
       }
-      popupClass="max-h-72 min-w-[220px] rounded-(--radius) border border-border bg-popover p-1 shadow-lg"
+      popupClass={`max-h-72 min-w-[220px] rounded-(--radius) border border-border bg-popover p-1 ${popupShadow("shadow-lg")}`}
       searchClass="mb-1 h-7 rounded-(--radius) border border-input bg-background px-2 text-[13px] text-foreground"
       itemClass="cursor-pointer rounded-[6px] px-2 py-1.5 text-[13px] text-popover-foreground hover:bg-hover selected:bg-selected"
     />
