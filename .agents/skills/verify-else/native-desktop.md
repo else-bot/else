@@ -1,6 +1,6 @@
 # Verify the native desktop
 
-The desktop is the NSH app in `apps/desktop`: TSX on NSH 0.8.1 (the
+The desktop is the NSH app in `apps/desktop`: TSX on NSH 0.9.0 (the
 `NSH_VERSION` that `install.sh` pins) with Rust modules from `crates/native`
 and `crates/native-desktop`. It is not a Cargo binary. Package it with
 [`scripts/package-desktop.sh`](../../../scripts/package-desktop.sh), which
@@ -131,8 +131,8 @@ cargo build --workspace --locked --bins
 scripts/package-desktop.sh
 ```
 
-`package-desktop.sh` uses `~/.nsh-0.8.1/bin/nsh` (or `NSH`, or the
-installer's `~/.else/toolchain/nsh-0.8.1`); when none reports 0.8.1 it
+`package-desktop.sh` uses `~/.nsh-0.9.0/bin/nsh` (or `NSH`, or the
+installer's `~/.else/toolchain/nsh-0.9.0`); when none reports 0.9.0 it
 downloads the release archive and checks it against `install.sh`'s
 `NSH_SHA256_*`. The `nsh` on a stale PATH may be another version: the script
 ignores it. The result is `.else-dev/desktop-package/else.bot/` with the
@@ -203,7 +203,7 @@ On macOS, `nsh test --attach` drives the window of a running `nsh run`
 session (not a packaged runner) with the same steps and queries as `nsh test`:
 
 ```sh
-export PATH=$HOME/.nsh-0.8.1/bin:$PATH
+export PATH=$HOME/.nsh-0.9.0/bin:$PATH
 cd apps/desktop
 ELSE_API_URL=... ELSE_OWNER_TOKEN_FILE=... ELSE_DESKTOP_CONFIG_FILE=/tmp/me/desktop.json \
     nsh run App.tsx --target macos &

@@ -73,7 +73,7 @@ Device builds get the group from their provisioning profile.
 
 ## Build and run
 
-Install NSH 0.8.1 or newer (`curl -fsSL https://nsh.dev/install.sh | sh`, or `nsh update`), the iOS Rust
+Install NSH 0.9.0 or newer (`curl -fsSL https://nsh.dev/install.sh | sh`, or `nsh update`), the iOS Rust
 targets (`rustup target add aarch64-apple-ios-sim aarch64-apple-ios`) and Xcode.
 Use rustup's cargo, not Homebrew's: `export PATH=$HOME/.cargo/bin:$PATH`.
 

@@ -95,7 +95,7 @@ FAKE_NSH = r'''#!/usr/bin/env python3
 import json, os, plistlib, sys
 from pathlib import Path
 if sys.argv[1:] == ["--version"]:
-    print("nsh 0.8.1")
+    print("nsh 0.9.0")
     sys.exit()
 args = sys.argv[1:]
 value = lambda flag, default=None: args[args.index(flag) + 1] if flag in args else default
@@ -587,7 +587,7 @@ printf '%s\\n' "$ELSE_INSTALL_STAGE" > "$TEST_PHASE"
     def test_failed_fallback_build_preserves_current_installation(self):
         self.run_installer("--yes", "--app-only", "--version", "0.0.1")
         self.source_toolchain()
-        executable(self.installation / "toolchain/nsh-0.8.1/bin/nsh", '#!/bin/sh\n[ "$1" != --version ] || { echo "nsh 0.8.1"; exit; }\necho "build failed" >&2\nexit 1\n')
+        executable(self.installation / "toolchain/nsh-0.9.0/bin/nsh", '#!/bin/sh\n[ "$1" != --version ] || { echo "nsh 0.9.0"; exit; }\necho "build failed" >&2\nexit 1\n')
         (self.root / "releases/download/v0.0.2/SHA256SUMS").unlink()
         result = self.run_installer("--yes", "--app-only", "--version", "0.0.2", success=False)
         self.assertIn("build failed", result.stderr)
@@ -679,7 +679,7 @@ esac
     def source_toolchain(self):
         toolchain = self.installation / "toolchain/cargo/bin"
         executable(toolchain / "rustc", "#!/bin/sh\necho 'rustc 1.99.1'\n")
-        executable(self.installation / "toolchain/nsh-0.8.1/bin/nsh", FAKE_NSH)
+        executable(self.installation / "toolchain/nsh-0.9.0/bin/nsh", FAKE_NSH)
         executable(toolchain / "cargo", r'''#!/bin/bash
 set -eu
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
