@@ -1,7 +1,7 @@
 // A saved server's icon as the GPUI rail draws it: letters on a gradient
 // with a faint pattern from the name, a monogram, a pattern, an emoji, a
-// picture, or a laptop for this computer's server. Rust works out the
-// colours (`IconFace`); this lays them out at a size.
+// picture, or a laptop for the server this computer's installation runs.
+// Rust works out the colours (`IconFace`); this lays them out at a size.
 import { Image, Text, View } from "nsh";
 import type { IconFace } from "else-native";
 import { Icon } from "../ui/Icon";

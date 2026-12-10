@@ -1,19 +1,26 @@
-// Add a server, or Edit connection…: a saved server's name, address and
-// owner key, checked against the server before anything is saved. While
-// the check runs the form stays; closing it then saves nothing.
-import { cleanup, computed, signal, View } from "nsh";
+// Settings › Servers' editor, as GPUI's: Add server, or Edit server for a
+// saved one. Its name, where its bots run (this machine's server or a
+// remote one), and the address and owner key, checked against the server
+// before anything is saved. While the check runs the page stays; leaving
+// it then saves nothing.
+import { cleanup, computed, type JSX, signal, Text, View } from "nsh";
 import { Servers } from "else-native";
 import { message } from "else-native/scope";
+import { launch, localCard, startLocal } from "../local";
 import { servers } from "../servers";
 import { Button } from "../ui/Button";
-import { Dialog } from "../ui/Dialog";
 import { Field } from "../ui/Field";
+import { Segments } from "../ui/Segments";
+import { PageHeading } from "./Kit";
 
 /** Where the form is. */
 type Step = { kind: "editing" } | { kind: "checking" } | { kind: "failed"; message: string };
 
-/** The form's fields and its save, for a dialog or the Settings pane. */
-export function serverForm(server: string | null, done: () => void) {
+/** Where the server's bots run. */
+type Location = "local" | "remote";
+
+/** The form's fields and its save. */
+function serverForm(server: string | null, done: () => void) {
   const entry = server ? servers().find((s) => s.id === server) : undefined;
   let open = true;
   cleanup(() => {
@@ -51,71 +58,148 @@ export function serverForm(server: string | null, done: () => void) {
   return { name, address, key, checking, ready, problem, submit, editing: server !== null };
 }
 
-/** The form's fields. */
-export function ServerFields(props: { form: ReturnType<typeof serverForm> }) {
-  const form = props.form;
+/** Add a server (`server` null) or edit a saved one; `onDone` goes back to
+ * the list. */
+export function ServerEditorPage(props: { server: string | null; onDone: () => void }) {
+  const form = serverForm(props.server, props.onDone);
+  const local = launch.local;
+  // As in GPUI, adding starts on this machine's server when there is one.
+  const location = signal<Location>(local && !form.editing ? "local" : "remote");
   return (
-    <View class="gap-3">
-      <Field
-        label="Name"
-        value={form.name()}
-        onChange={form.name.set}
-        placeholder="From the address"
-        testID="server-name"
-      />
-      <Field
-        label="Address"
-        value={form.address()}
-        onChange={form.address.set}
-        onSubmit={form.submit}
-        placeholder="https://else.example.com or 100.93.170.39:7878"
-        mono
-        testID="server-address"
-      />
-      <Field
-        label="Owner key"
-        value={form.key()}
-        onChange={form.key.set}
-        onSubmit={form.submit}
-        placeholder={form.editing ? "Unchanged" : "From ~/.else/data/owner-token"}
-        help={form.editing ? "Leave it empty to keep the saved key." : "It stays on this computer and goes only to this server."}
-        error={form.problem()}
-        masked
-        mono
-        testID="server-key"
-      />
+    <View testID="server-editor">
+      <View class="flex-row">
+        <Button label="Back to servers" icon="chevron-left" variant="ghost" size="sm" onPress={props.onDone} />
+      </View>
+      <View class="pt-4 pb-6">
+        <PageHeading
+          title={form.editing ? "Edit server" : "Add server"}
+          description="Test the connection before saving it."
+        />
+      </View>
+      <SettingsRow label="Name" hint="A name for this connection">
+        <Field label="Server name" bare value={form.name()} onChange={form.name.set} testID="server-name" />
+      </SettingsRow>
+      <SettingsRow label="Run bots on" hint="Choose a location">
+        <Segments
+          label="Run bots on"
+          grow
+          value={location()}
+          onChange={location.set}
+          items={[
+            ...(local ? [{ value: "local" as const, label: "This machine" }] : []),
+            { value: "remote" as const, label: "Remote server" },
+          ]}
+        />
+      </SettingsRow>
+      <If
+        when={location() === "local" ? local : null}
+        else={
+          <>
+            <SettingsRow label="Server address" hint="HTTPS, Tailscale IP, or a local SSH tunnel">
+              <Field
+                label="Server address"
+                bare
+                value={form.address()}
+                onChange={form.address.set}
+                onSubmit={form.submit}
+                placeholder="https://else.example.com"
+                testID="server-address"
+              />
+            </SettingsRow>
+            <SettingsRow label="Owner key" hint="From your remote server">
+              <Field
+                label="Owner key"
+                bare
+                value={form.key()}
+                onChange={form.key.set}
+                onSubmit={form.submit}
+                placeholder={form.editing ? "Unchanged" : "Paste your owner key"}
+                help={
+                  form.editing
+                    ? "Leave it empty to keep the saved key."
+                    : "On your server, open ~/.else/data/owner-token."
+                }
+                masked
+                testID="server-key"
+              />
+            </SettingsRow>
+          </>
+        }
+      >
+        {(here) => (
+          <>
+            <SettingsRow label="Server address" hint="Local connection">
+              <Text class="font-mono text-sm text-foreground">{here().address}</Text>
+            </SettingsRow>
+            <SettingsRow label="Owner key" hint="On this device">
+              <View class="flex-row items-center gap-3">
+                <Text class="flex-1 font-mono text-sm text-foreground">
+                  {localCard().key === "loaded" ? "••••••••••••" : localCard().key === "unreadable" ? "Cannot be read" : "Not found"}
+                </Text>
+                <If when={localCard().key === "loaded"}>
+                  <Text class="text-xs text-muted-foreground">Loaded</Text>
+                </If>
+              </View>
+            </SettingsRow>
+          </>
+        )}
+      </If>
+      <If when={location() === "local" ? localCard().problem : form.problem()}>
+        {(why) => (
+          <View class="mt-4 gap-1 rounded-(--radius) border border-destructive/40 p-3">
+            <Text class="text-[13px] font-medium text-destructive">Could not connect</Text>
+            <Text class="text-xs text-muted-foreground">{why()}</Text>
+          </View>
+        )}
+      </If>
+      <View class="flex-row justify-end pt-5">
+        <If
+          when={location() === "local" ? local : null}
+          else={
+            <Button
+              label={form.checking() ? "Connecting…" : "Test and save"}
+              shortcut={form.checking() ? undefined : "enter"}
+              variant="primary"
+              disabled={!form.ready()}
+              onPress={form.submit}
+              testID="server-save"
+            />
+          }
+        >
+          {(here) => (
+            // In use already: Done, as in GPUI.
+            <If
+              when={servers().some((entry) => entry.active && entry.host === here().address) && !localCard().phase}
+              else={
+                <Button
+                  label={localCard().phase ? "Connecting…" : here().managed ? "Start local server" : "Connect locally"}
+                  variant="primary"
+                  disabled={!!localCard().phase}
+                  onPress={() => {
+                    startLocal();
+                  }}
+                />
+              }
+            >
+              <Button label="Done" onPress={props.onDone} />
+            </If>
+          )}
+        </If>
+      </View>
     </View>
   );
 }
 
-/** Add a server, or edit one (`server`), in a dialog. */
-export function ServerEditor(props: { server: string | null; onClose: () => void }) {
-  const form = serverForm(props.server, props.onClose);
+/** A setting's label and hint on the left, its control on the right, over
+ * a hairline, as GPUI's `settings_row`. */
+function SettingsRow(props: { label: string; hint: string; children: JSX.Element }) {
   return (
-    <Dialog
-      open
-      onOpenChange={(open) => open || props.onClose()}
-      title={props.server ? "Edit connection" : "Add a server"}
-      description={
-        props.server
-          ? "The address and key are checked against the server before they are saved."
-          : "Connect to another else.bot server. It joins the rail; the one in use stays connected until you switch."
-      }
-      testID="server-editor"
-      footer={
-        <>
-          <Button label="Cancel" variant="ghost" onPress={props.onClose} />
-          <Button
-            label={form.checking() ? "Checking…" : props.server ? "Save" : "Add server"}
-            variant="primary"
-            disabled={!form.ready()}
-            onPress={form.submit}
-            testID="server-save"
-          />
-        </>
-      }
-    >
-      <ServerFields form={form} />
-    </Dialog>
+    <View class="flex-row items-center border-t border-border py-5">
+      <View class="w-[43%] gap-1 pr-6">
+        <Text class="text-sm text-foreground">{props.label}</Text>
+        <Text class="text-xs text-muted-foreground">{props.hint}</Text>
+      </View>
+      <View class="min-w-0 flex-1">{props.children}</View>
+    </View>
   );
 }

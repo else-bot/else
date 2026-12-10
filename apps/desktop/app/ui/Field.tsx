@@ -1,8 +1,11 @@
 // A labelled text field: the label above, the input, then its help or its
-// error. The label is also the input's name for screen readers.
+// error. The label is also the input's name for screen readers. A masked
+// field shows an eye that reveals what it holds, as GPUI's `mask_toggle`.
+// Focus draws no ring: the caret shows where typing goes.
 import type { InputRef } from "nsh";
-import { Text, View } from "nsh";
+import { signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
+import { IconButton } from "./Button";
 
 export function Field(props: {
   label: string;
@@ -18,32 +21,50 @@ export function Field(props: {
   /** Shows the value but takes no typing. */
   readonly?: boolean;
   mono?: boolean;
+  /** No label above it: a row beside it names it (the label stays its
+   * name for screen readers). */
+  bare?: boolean;
   testID?: string;
   ref?: (input: InputRef) => void;
 }) {
   const message = () => props.error ?? props.help ?? null;
+  const shown = signal(false);
   return (
     <View class="gap-1.5">
-      <Text class="text-xs font-medium text-muted-foreground">{props.label}</Text>
-      <Input
-        ref={props.ref}
-        testID={props.testID}
-        value={props.value}
-        onChange={({ value }) => props.onChange(value)}
-        onSubmit={() => props.onSubmit?.()}
-        placeholder={props.placeholder}
-        masked={props.masked}
-        multiline={props.multiline}
-        autoFocus={props.autoFocus}
-        readonly={props.readonly}
-        autoCapitalize="none"
-        autoCorrect={false}
-        accessibilityLabel={props.label}
-        accessibilityState={{ invalid: !!props.error }}
-        class={`rounded-(--radius) border bg-background px-2.5 text-[13px] text-foreground ${
-          props.multiline ? "min-h-24 py-2" : "h-8"
-        } ${props.mono ? "font-mono" : ""} ${props.error ? "border-destructive" : "border-input focus:border-ring"}`}
-      />
+      <If when={!props.bare}>
+        <Text class="text-xs font-medium text-muted-foreground">{props.label}</Text>
+      </If>
+      <View class="relative">
+        <Input
+          ref={props.ref}
+          testID={props.testID}
+          value={props.value}
+          onChange={({ value }) => props.onChange(value)}
+          onSubmit={() => props.onSubmit?.()}
+          placeholder={props.placeholder}
+          masked={props.masked && !shown()}
+          multiline={props.multiline}
+          autoFocus={props.autoFocus}
+          readonly={props.readonly}
+          autoCapitalize="none"
+          autoCorrect={false}
+          accessibilityLabel={props.label}
+          accessibilityState={{ invalid: !!props.error }}
+          class={`rounded-(--radius) border bg-background px-2.5 text-[13px] text-foreground ${
+            props.multiline ? "min-h-24 py-2" : "h-8"
+          } ${props.masked ? "pr-8" : ""} ${props.mono ? "font-mono" : ""} ${props.error ? "border-destructive" : "border-input"}`}
+        />
+        <If when={props.masked}>
+          <View class="absolute inset-y-0 right-1 justify-center">
+            <IconButton
+              icon={shown() ? "eye-off" : "eye"}
+              label={shown() ? `Hide ${props.label.toLowerCase()}` : `Show ${props.label.toLowerCase()}`}
+              size="sm"
+              onPress={() => shown.update((now) => !now)}
+            />
+          </View>
+        </If>
+      </View>
       <If when={message()}>
         {(text) => (
           <Text class={`text-xs leading-4 ${props.error ? "text-destructive" : "text-muted-foreground"}`}>{text()}</Text>

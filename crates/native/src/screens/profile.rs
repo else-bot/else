@@ -23,6 +23,9 @@ pub struct OptionItem {
     /// A model listed since the owner last opened a model picker: it
     /// shows a "New" badge.
     pub fresh: bool,
+    /// A model the provider features: the desktop shows it as a card, and
+    /// the others under "More models".
+    pub featured: bool,
 }
 
 /// The picker's lists. A list left empty is not shown.
@@ -104,6 +107,7 @@ pub fn lists(
                     detail,
                     picked: choice.is_some_and(|c| c.provider_id == p.state.id),
                     fresh: false,
+                    featured: false,
                 }
             })
             .collect(),
@@ -123,6 +127,7 @@ pub fn lists(
         picked,
         enabled: usable,
         fresh: false,
+        featured: false,
     };
     lists.models = provider
         .catalog
@@ -130,6 +135,7 @@ pub fn lists(
         .iter()
         .map(|m| OptionItem {
             fresh: new.contains(&(provider.state.id.clone(), m.id.clone())),
+            featured: m.featured,
             ..option(&m.id, &m.label, m.id == choice.model)
         })
         .collect();
@@ -301,6 +307,23 @@ pub(crate) mod tests {
             .map(|m| (m.id.as_str(), m.fresh))
             .collect();
         assert_eq!(fresh, [("m1", false), ("m3", true)]);
+    }
+
+    #[test]
+    fn the_models_the_provider_features_are_marked() {
+        let mut providers = providers();
+        providers[0].catalog.models[0].featured = true;
+        let shown = lists(
+            &providers,
+            Some(&choice("a", "m1", "high", "default")),
+            &NewModels::new(),
+        );
+        let featured: Vec<_> = shown
+            .models
+            .iter()
+            .map(|m| (m.id.as_str(), m.featured))
+            .collect();
+        assert_eq!(featured, [("m1", true), ("m3", false)]);
     }
 
     #[test]

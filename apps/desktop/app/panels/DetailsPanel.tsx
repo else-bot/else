@@ -2,16 +2,17 @@
 // panel: the Details and Computer tabs in its header beside Find and the
 // panel toggle, the bot's avatar and name (Edit), then stacked sections
 // split by hairlines: Usage, Model, Rules, Routines, Reminders, Watching
-// and Triggers, with Delete bot at the foot. The model, the rules, a
-// version and a routine open inside the panel, with Back. The state is
-// Rust's (`Details`, `BotModel`, `BotRules`, `BotRoutines`).
+// and Triggers, with Delete bot at the foot. The model and a routine open
+// inside the panel, with Back; the rules open in a dialog (`openRules`), as
+// in the GPUI app. The state is Rust's (`Details`, `BotModel`, `BotRules`,
+// `BotRoutines`).
 import { type Accessor, effect, type JSX, Scroll, signal, Text, untracked, View } from "nsh";
 import { Button as BaseButton, Switch as BaseSwitch } from "nsh/base";
 import { isAvailable, Menu } from "nsh/desktop";
 import { BotAvatar, BotRoutines, type DetailsItem, type DetailsState, Details } from "else-native";
 import { type Scope, useScope } from "else-native/scope";
 import { detailsTab, showDetailsTab } from "../computer";
-import { deleteBot, editBot, finding, setDetails, toggleFind } from "../store";
+import { deleteBot, editBot, finding, openRules, setDetails, toggleFind } from "../store";
 import { openUsageFor } from "../settings/sheet";
 import { Button, IconButton } from "../ui/Button";
 import { alertProblem, confirm } from "../ui/Dialog";
@@ -20,17 +21,13 @@ import { Segments } from "../ui/Segments";
 import { Note, Problem, SectionLabel } from "../ui/Text";
 import { modelRequest } from "../components/switchModel";
 import { ComputerPanel } from "./ComputerTab";
-import { ruleRequest } from "../components/viewRuleChange";
 import { ModelView } from "./ModelView";
 import { RoutineView } from "./RoutineView";
-import { RulesView, VersionView } from "./RulesView";
 
 /** What the panel shows: the details, or a page opened from them. */
 export type PanelView =
   | { view: "details" }
   | { view: "model" }
-  | { view: "rules" }
-  | { view: "version"; version: number }
   | { view: "routine"; routine: string };
 
 const EMPTY: DetailsState = {
@@ -73,10 +70,6 @@ export function DetailsPanel(props: { bot: string }) {
     switch (now.view) {
       case "model":
         return "Model";
-      case "rules":
-        return "Rules";
-      case "version":
-        return `v${now.version}`;
       case "routine":
         return "Routine";
       default:
@@ -87,11 +80,6 @@ export function DetailsPanel(props: { bot: string }) {
   effect(() => {
     const asked = modelRequest();
     if (asked?.bot === bot && untracked(() => top().view) !== "model") untracked(() => push({ view: "model" }));
-  });
-  // "View" on a rule change in the transcript opens that version.
-  effect(() => {
-    const asked = ruleRequest();
-    if (asked?.bot === bot) untracked(() => push({ view: "version", version: asked.version }));
   });
   // Back on the details, the model and rules are read again.
   effect(() => {
@@ -139,10 +127,6 @@ export function DetailsPanel(props: { bot: string }) {
           switch (now.view) {
             case "model":
               return <ModelView bot={bot} onSaved={back} />;
-            case "rules":
-              return <RulesView bot={bot} onVersion={(version) => push({ view: "version", version })} />;
-            case "version":
-              return <VersionView bot={bot} version={now.version} />;
             case "routine":
               return <RoutineView bot={bot} routine={now.routine} onGone={back} />;
             default:
@@ -170,7 +154,7 @@ function BotPane(props: { bot: string; onOpen: (view: PanelView) => void; comput
         <Scroll class="flex-1" contentClass="pt-2 pb-6">
           <Usage bot={bot} />
           <ModelSection state={state()} onOpen={() => props.onOpen({ view: "model" })} />
-          <RulesSection state={state()} onOpen={() => props.onOpen({ view: "rules" })} />
+          <RulesSection state={state()} onOpen={() => openRules(bot)} />
           <Lists bot={bot} state={state()} onOpen={props.onOpen} />
         </Scroll>
         <If when={!state().main}>

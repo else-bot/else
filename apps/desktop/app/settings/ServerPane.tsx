@@ -1,16 +1,19 @@
 // The Settings sheet's "Server" pane: the servers saved on this desktop in
 // rail order, each with its health, and what to do with each: rename it,
 // edit its connection, change its icon, move it, remove it, or add
-// another. The Settings sheet (another component) lays the pane out; this
-// is the pane alone.
-import { signal, Text, View } from "nsh";
+// another. Adding or editing a connection opens GPUI's editor page in the
+// pane (`serverPage`). The Settings sheet (another component) lays the
+// pane out; this is the pane alone.
+import { cleanup, signal, Text, View } from "nsh";
 import { type ServerEntry, Servers } from "else-native";
 import { ServerIcon } from "../components/ServerIcon";
 import {
   detail,
   openServer,
   openServerDialog,
+  openServerPage,
   removeServer,
+  serverPage,
   servers,
   shiftServer,
 } from "../servers";
@@ -19,12 +22,25 @@ import { alertProblem } from "../ui/Dialog";
 import { Field } from "../ui/Field";
 import { Note, SectionLabel } from "../ui/Text";
 import { PageHeading } from "./Kit";
-import { ServerFields, serverForm } from "./ServerEditor";
+import { ServerEditorPage } from "./ServerEditor";
 
 /** The pane. Opening a server closes the sheet (`openServer`). */
 export function ServerPane() {
-  // The server whose row is being edited in place, or "add".
-  const editing = signal<string | null>(null);
+  // Leaving the pane goes back to the list for next time.
+  cleanup(() => openServerPage({ kind: "list" }));
+  const back = () => openServerPage({ kind: "list" });
+  return (
+    <View>
+      {() => {
+        const page = serverPage();
+        if (page.kind === "list") return <ServerList />;
+        return <ServerEditorPage server={page.kind === "edit" ? page.server : null} onDone={back} />;
+      }}
+    </View>
+  );
+}
+
+function ServerList() {
   return (
     <View class="gap-6" testID="server-pane">
       <PageHeading
@@ -40,7 +56,7 @@ export function ServerPane() {
                 for (const entry of servers()) Servers.recheck(entry.id).catch(() => {});
               }}
             />
-            <Button label="Add server" icon="plus" size="sm" onPress={() => editing.set("add")} testID="pane-add" />
+            <Button label="Add server" icon="plus" size="sm" onPress={() => openServerPage({ kind: "add" })} testID="pane-add" />
           </>
         }
       />
@@ -53,17 +69,12 @@ export function ServerPane() {
                 entry={entry()}
                 at={at()}
                 count={servers().length}
-                editing={editing() === entry().id}
-                onEdit={(open) => editing.set(open ? entry().id : null)}
                 onOpen={() => openServer(entry().id)}
               />
             )}
           </Each>
         </View>
       </View>
-      <If when={editing() === "add"}>
-        <InlineEditor server={null} onDone={() => editing.set(null)} />
-      </If>
     </View>
   );
 }
@@ -72,8 +83,6 @@ function ServerRow(props: {
   entry: ServerEntry;
   at: number;
   count: number;
-  editing: boolean;
-  onEdit: (open: boolean) => void;
   onOpen: () => void;
 }) {
   const entry = () => props.entry;
@@ -116,36 +125,16 @@ function ServerRow(props: {
         <IconButton icon="chevron-down" label="Move down" disabled={props.at + 1 >= props.count} onPress={() => shiftServer(entry().id, 1)} />
       </View>
       <View class="mt-2 flex-row gap-2 pl-11">
-        <Button label="Edit connection…" size="sm" variant="ghost" onPress={() => props.onEdit(!props.editing)} />
+        <Button
+          label="Edit connection…"
+          size="sm"
+          variant="ghost"
+          onPress={() => openServerPage({ kind: "edit", server: entry().id })}
+        />
         <Button label="Change icon…" size="sm" variant="ghost" onPress={() => openServerDialog({ kind: "icon", server: entry().id })} />
         <Button label="Check now" size="sm" variant="ghost" onPress={() => Servers.recheck(entry().id).catch(() => {})} />
         <View class="flex-1" />
         <Button label="Remove…" size="sm" variant="quiet-destructive" onPress={() => removeServer(entry())} />
-      </View>
-      <If when={props.editing}>
-        <View class="mt-3 pl-11">
-          <InlineEditor server={entry().id} onDone={() => props.onEdit(false)} />
-        </View>
-      </If>
-    </View>
-  );
-}
-
-/** The connection form in place, for a saved server or a new one. */
-function InlineEditor(props: { server: string | null; onDone: () => void }) {
-  const form = serverForm(props.server, props.onDone);
-  return (
-    <View class="gap-3 rounded-(--radius-lg) border border-border p-3">
-      <ServerFields form={form} />
-      <View class="flex-row justify-end gap-2">
-        <Button label="Cancel" variant="ghost" size="sm" onPress={props.onDone} />
-        <Button
-          label={form.checking() ? "Checking…" : props.server ? "Save" : "Add server"}
-          variant="primary"
-          size="sm"
-          disabled={!form.ready()}
-          onPress={form.submit}
-        />
       </View>
     </View>
   );

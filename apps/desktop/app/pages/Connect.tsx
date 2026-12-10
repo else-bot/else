@@ -183,7 +183,6 @@ function Remote(props: { form: ReturnType<typeof connectForm>; problem: string |
           onSubmit={form.submit}
           placeholder="Paste your owner key"
           masked
-          mono
           help="On your server, open ~/.else/data/owner-token."
         />
       </View>

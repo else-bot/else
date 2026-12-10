@@ -60,6 +60,7 @@ import monitor from "../../assets/icons/monitor.svg";
 import plug from "../../assets/icons/plug.svg";
 import send from "../../assets/icons/send.svg";
 import trash from "../../assets/icons/trash.svg";
+import zap from "../../assets/icons/zap.svg";
 
 const ICONS = {
   "arrow-up": arrowUp,
@@ -124,6 +125,8 @@ const ICONS = {
   plug,
   send,
   trash,
+  // Create bot's Fast speed.
+  zap,
 } as const;
 
 export type IconName = keyof typeof ICONS;

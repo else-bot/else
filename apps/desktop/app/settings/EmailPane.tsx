@@ -1,7 +1,8 @@
-// Settings → Email: the inboxes connected for any bot to use. Add one with
-// an app password or an IMAP server, or by signing in through the browser;
-// optionally a bot starts a conversation about it. Remove one for every
-// bot. The password stays in this view and goes with the form.
+// Settings → Email: the inboxes connected for any bot to use. The add form
+// shows as the pane loads, as in GPUI: add one with an app password or an
+// IMAP server, or by signing in through the browser; optionally a bot
+// starts a conversation about it. Remove one for every bot. The password
+// stays in this view and goes with the form.
 import { cleanup, effect, openUrl, signal, Text, untracked, View } from "nsh";
 import { Button as BaseButton, Select } from "nsh/base";
 import { type EmailState, type InboxForm, type InboxRow, SettingsEmail } from "else-native";
@@ -170,7 +171,7 @@ function AddForm(props: { pane: Pane; form: InboxForm; onDirty: (dirty: boolean)
   const cancel = () => props.pane.act((lease) => SettingsEmail.cancel(lease));
   return (
     <View class="gap-4 rounded-(--radius-lg) border border-border p-4">
-      <Text class="text-[13px] font-semibold text-foreground">Add email account</Text>
+      <Text class="text-base leading-[22px] font-semibold text-foreground">Add email account</Text>
       <If
         when={form().waiting}
         else={
@@ -221,9 +222,9 @@ function AddForm(props: { pane: Pane; form: InboxForm; onDirty: (dirty: boolean)
             </If>
             <View class="gap-1.5">
               <View class="flex-row items-center gap-2">
-                <Text class="text-[13px] font-medium text-foreground">Ask a bot to help</Text>
-                <View class="rounded-full bg-secondary px-1.5 py-px">
-                  <Text class="text-[10px] font-medium text-muted-foreground">Optional</Text>
+                <Text class="text-sm font-medium text-foreground">Ask a bot to help</Text>
+                <View class="rounded-[4px] bg-secondary px-1.5">
+                  <Text class="text-xs font-medium text-muted-foreground">Optional</Text>
                 </View>
               </View>
               <Select
@@ -245,8 +246,7 @@ function AddForm(props: { pane: Pane; form: InboxForm; onDirty: (dirty: boolean)
               />
               <Note text="The bot will ask what this inbox is for and whether you want a first triage. All your other bots can still use it when asked." />
             </View>
-            <View class="flex-row justify-end gap-2">
-              <Button label="Cancel" variant="ghost" onPress={cancel} />
+            <View class="flex-row justify-end">
               <Button label={form().submitLabel} variant="primary" disabled={!form().canSubmit} onPress={connect} />
             </View>
           </>
