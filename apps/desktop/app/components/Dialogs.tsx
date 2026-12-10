@@ -142,6 +142,7 @@ function BotFormDialog(props: { route: Extract<DialogRoute, { kind: "new-bot" | 
         open
         large
         testID="bot-form"
+        asks={state().closing !== "clean"}
         title="Create bot"
         description="A new bot for whatever you have in mind."
         onOpenChange={(open) => {
@@ -206,6 +207,7 @@ function BotFormDialog(props: { route: Extract<DialogRoute, { kind: "new-bot" | 
       open
       wide
       testID="bot-form"
+      asks={state().closing !== "clean"}
       title="Edit Bot"
       onOpenChange={(open) => {
         if (!open) cancel();
