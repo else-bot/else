@@ -2,6 +2,9 @@
   "name": "else-native-tests",
   "id": "bot.else.native-tests",
   "dependencies": {
-    "else-native": { "path": "../.." }
+    "else-native": {
+      "path": "../.."
+    },
+    "nsh-oauth2": "^0.2.0"
   }
 }
