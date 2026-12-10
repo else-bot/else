@@ -3,13 +3,14 @@
 // them. Made again for each server, so a switch starts afresh.
 import { type Accessor, effect, signal, untracked, View } from "nsh";
 import { ResizablePanel, ResizablePanelGroup } from "nsh/base";
-import { Layout, type LayoutState, Session } from "else-native";
+import { Layout, type LayoutState, Servers, Session } from "else-native";
 import { follow } from "else-native/session";
 import { Dialogs } from "../components/Dialogs";
 import { Sidebar } from "../components/Sidebar";
 import { Conversation, NoConversation } from "../components/Conversation";
 import { DetailsPanel } from "../panels/DetailsPanel";
 import { SettingsSheet } from "../settings/SettingsSheet";
+import { activeServer } from "../servers";
 import { details, keepSelection, resetWindow, select, selected, setDetails } from "../store";
 
 /** Until the server's layout is read: the GPUI app's first widths. */
@@ -30,6 +31,13 @@ export function Shell() {
   effect(() => {
     const bot = selected();
     if (bot) Layout.setLastBot(bot).catch(() => {});
+  });
+  // The bot shown goes first among the quick switcher's recents, as the
+  // GPUI app remembers it, however it was opened.
+  effect(() => {
+    const bot = selected();
+    const server = activeServer()?.id;
+    if (bot && server) Servers.remember(server, bot).catch(() => {});
   });
   // A bot deleted here or on another device: its panes close.
   const deleted = follow(Session.deletions(), { bot: null, serial: 0 });

@@ -81,20 +81,19 @@ export function Conversation(props: { bot: string }) {
           </Text>
           <Text class="line-clamp-1 text-xs text-muted-foreground">{state(record())}</Text>
         </View>
-        <IconButton icon="search" label="Find in conversation" shortcut="mod+f" selected={finding()} onPress={toggleFind} />
-        <IconButton
-          icon="panel-right"
-          label="Bot details"
-          shortcut="mod+shift+b"
-          selected={details()}
-          onPress={toggleDetails}
-          testID="toggle-details"
-        />
+        {/* While the details show, these sit in their header, as in the GPUI app. */}
+        <If when={!details()}>
+          <IconButton icon="search" label="Find in conversation" shortcut="mod+f" selected={finding()} onPress={toggleFind} />
+          <IconButton
+            icon="panel-right"
+            label="Bot details"
+            shortcut="mod+shift+b"
+            onPress={toggleDetails}
+            testID="toggle-details"
+          />
+        </If>
       </View>
-      <If when={finding()}>
-        <FindBar bot={props.bot} />
-      </If>
-      <View class="flex-1">
+      <View class="relative flex-1">
         <If
           when={chat().status === "ready"}
           else={
@@ -106,6 +105,10 @@ export function Conversation(props: { bot: string }) {
           }
         >
           <Transcript bot={props.bot} lines={chat().lines} />
+        </If>
+        {/* Floats over the transcript's top right, as in the GPUI app. */}
+        <If when={finding()}>
+          <FindBar bot={props.bot} />
         </If>
       </View>
       <If when={chat().notice}>
