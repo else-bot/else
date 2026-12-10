@@ -1,5 +1,6 @@
 // The dialogs over the window: New Bot and Edit Bot (`BotForms`), a
-// category's editor and the picker that moves a bot (`Categories`). One
+// category's editor and the picker that moves a bot (`Categories`), and a
+// bot's rules (`RulesDialog`). One
 // shows at a time (`dialog()` in the store); each opens its form in Rust
 // with the dialog and closes it with the dialog.
 import { type Accessor, effect, type JSX, Scroll, type Signal, signal, Text, untracked, View } from "nsh";
@@ -20,6 +21,7 @@ import {
 import { bots } from "else-native/session";
 import { type Form, useScope } from "else-native/scope";
 import { divided, Group, OptionRow } from "../panels/Rows";
+import { RulesDialog } from "../panels/RulesDialog";
 import { closeDialog, dialog, type DialogRoute, select } from "../store";
 import { Button } from "../ui/Button";
 import { alertProblem, confirm, Dialog } from "../ui/Dialog";
@@ -50,6 +52,8 @@ function shown(route: DialogRoute): JSX.Element {
       return <CategoryDialog category={route.category} />;
     case "move":
       return <MoveBotDialog bot={route.bot} />;
+    case "rules":
+      return <RulesDialog route={route} />;
   }
 }
 

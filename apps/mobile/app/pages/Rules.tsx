@@ -71,6 +71,7 @@ const NO_VERSION: VersionState = {
   found: false,
   title: "",
   byline: "",
+  undone: null,
   words: null,
   diff: [],
   restore: null,
