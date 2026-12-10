@@ -867,6 +867,10 @@ pub struct SwitcherRow {
     pub server_name: String,
     /// The characters of `name` the query matched, by index.
     pub marks: Vec<u32>,
+    /// After the name: "Bot · Home", "Server · Offline".
+    pub detail: String,
+    /// Its server is in trouble (offline, signed out): the row dims.
+    pub dim: bool,
     /// The bot's avatar, as the server names its shape and colour.
     pub avatar_shape: String,
     pub avatar_color: String,
@@ -885,6 +889,10 @@ pub struct SwitcherView {
     pub scope: Option<String>,
     /// Its rows, best first.
     pub rows: Vec<SwitcherRow>,
+    /// Over the rows: "Recent" while nothing is typed outside a server.
+    pub heading: Option<String>,
+    /// What shows in place of rows.
+    pub empty: String,
     /// The selected row's index.
     pub selected: u32,
 }
@@ -907,31 +915,45 @@ fn switcher_view() -> SwitcherView {
         return SwitcherView::default();
     };
     let index = untracked(switcher_index);
-    let rows = picker
+    let health: HashMap<String, String> = entries()
+        .into_iter()
+        .map(|entry| (entry.id, entry.health))
+        .collect();
+    let scoped = picker.scope.is_some();
+    let rows: Vec<SwitcherRow> = picker
         .hits
         .iter()
         .enumerate()
         .filter_map(|(at, hit)| {
             let selected = at == picker.selected;
             let marks = hit.name.iter().map(|m| *m as u32).collect();
+            let server = index.server(hit.target.server())?;
+            let trouble = health
+                .get(&server.id.to_string())
+                .and_then(|h| switcher::trouble(h));
+            let detail = switcher::row_detail(hit.target, &server.name, scoped, trouble);
             Some(match hit.target {
-                Target::Server { server } => SwitcherRow {
+                Target::Server { server: id } => SwitcherRow {
                     kind: "server".into(),
-                    server: server.to_string(),
-                    name: index.server(server)?.name.clone(),
+                    server: id.to_string(),
+                    name: server.name.clone(),
                     marks,
+                    detail,
+                    dim: trouble.is_some(),
                     selected,
                     ..SwitcherRow::default()
                 },
-                Target::Bot { server, bot } => {
-                    let (s, b) = index.bot(server, bot)?;
+                Target::Bot { server: id, bot } => {
+                    let (s, b) = index.bot(id, bot)?;
                     SwitcherRow {
                         kind: "bot".into(),
-                        server: server.to_string(),
+                        server: id.to_string(),
                         bot: Some(bot.to_string()),
                         name: b.name.clone(),
                         server_name: s.name.clone(),
                         marks,
+                        detail,
+                        dim: trouble.is_some(),
                         avatar_shape: crate::tsx::wire_name(&b.avatar.shape),
                         avatar_color: crate::tsx::wire_name(&b.avatar.color),
                         selected,
@@ -942,6 +964,8 @@ fn switcher_view() -> SwitcherView {
         .collect();
     SwitcherView {
         open: true,
+        heading: switcher::heading(&query, scoped, rows.len()).map(str::to_owned),
+        empty: switcher::empty_text(&query, scoped),
         query,
         scope: picker
             .scope
@@ -953,8 +977,9 @@ fn switcher_view() -> SwitcherView {
 
 /// Opens `target`: remembers it among the recents and closes the switcher.
 fn pick(target: Target) -> SwitcherOutcome {
-    with_memory(|memory| switcher::remember(&mut memory.recents, target));
-    save_memory();
+    if with_memory(|memory| switcher::remember(&mut memory.recents, target)) {
+        save_memory();
+    }
     switcher_state().set(SwitcherState::Closed);
     let (server, bot) = match target {
         Target::Server { server } => (server, None),
@@ -1370,8 +1395,11 @@ impl Servers {
             },
             None => Target::Server { server },
         };
-        with_memory(|memory| switcher::remember(&mut memory.recents, target));
-        save_memory();
+        // The bot shown is remembered as the GPUI app does, on each
+        // selection: saved only when it was not first already.
+        if with_memory(|memory| switcher::remember(&mut memory.recents, target)) {
+            save_memory();
+        }
         Ok(())
     }
 }

@@ -18,6 +18,8 @@ export const switcher: Accessor<SwitcherView> = follow(Servers.switcher(), {
   query: "",
   scope: null,
   rows: [],
+  heading: null,
+  empty: "",
   selected: 0,
 });
 
