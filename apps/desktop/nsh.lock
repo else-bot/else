@@ -16,6 +16,14 @@
       "version": "0.0.30",
       "path": "../../crates/native-desktop",
       "module": "else-native-desktop"
+    },
+    {
+      "name": "nsh-oauth2",
+      "version": "0.2.0",
+      "source": "crates.io",
+      "checksum": "sha256-09f0cc09a05560578c9fcce3636e15de5d50c5a1e0e5cee0fa46fe4f279986e2",
+      "dir": "nsh-oauth2/0.2.0",
+      "module": "nsh-oauth2"
     }
   ]
 }
