@@ -440,12 +440,14 @@ impl Inbox {
     }
 }
 
-/// The bot has nothing left to run, or its turn is parked on the owner.
-/// Replies before then are progress updates and stay silent; a turn
-/// continuing after its delegated tasks is queued, so it is not idle. A
+/// The bot has nothing left to run, or its turn is parked on its waits or
+/// the owner. Replies before then are progress updates and stay silent; a
+/// turn continuing after its waits settle is queued, so it is not idle. A
 /// takeover request leaves its turn running, so its reply waits for idle.
 fn handed_back(bot: &Bot) -> bool {
-    bot.activity.as_ref().is_none_or(|a| a.phase == Phase::Idle)
+    bot.activity
+        .as_ref()
+        .is_none_or(|a| a.phase == Phase::Idle || a.waiting_on.is_some())
         || matches!(
             bot.sidebar_status,
             Some(
@@ -609,6 +611,33 @@ mod tests {
             }]
         );
         assert!(!inbox.observe(&[done]), "announced once");
+    }
+
+    fn parked(bot: Bot) -> Bot {
+        let mut bot = busy(bot, Phase::Working);
+        bot.activity.as_mut().unwrap().waiting_on = Some(else_wire::bots::WaitingOn {
+            since: chrono::DateTime::from_timestamp(5, 0).unwrap(),
+            bots: Vec::new(),
+            jobs: 1,
+        });
+        bot
+    }
+
+    #[test]
+    fn each_reply_before_the_turn_parks_on_its_waits_is_announced() {
+        let mut inbox = Inbox::default();
+        inbox.observe(&[busy(bot(1, None, at(0, 0)), Phase::Working)]);
+        let first = parked(bot(1, Some((1, at(2, 7))), at(0, 0)));
+        assert!(inbox.observe(std::slice::from_ref(&first)));
+        assert_eq!(inbox.alerts(&[first], nobody).len(), 1);
+
+        let woken = busy(bot(1, None, at(0, 0)), Phase::Working);
+        assert!(!inbox.observe(std::slice::from_ref(&woken)));
+        assert!(inbox.alerts(&[woken], nobody).is_empty());
+
+        let again = parked(bot(1, Some((1, at(4, 9))), at(0, 0)));
+        assert!(inbox.observe(std::slice::from_ref(&again)));
+        assert_eq!(inbox.alerts(&[again], nobody).len(), 1);
     }
 
     #[test]
