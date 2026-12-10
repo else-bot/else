@@ -611,6 +611,33 @@ mod tests {
         assert!(!inbox.observe(&[done]), "announced once");
     }
 
+    fn parked(bot: Bot) -> Bot {
+        let mut bot = busy(bot, Phase::Working);
+        bot.activity.as_mut().unwrap().waiting_on = Some(else_wire::bots::WaitingOn {
+            since: chrono::DateTime::from_timestamp(5, 0).unwrap(),
+            bots: Vec::new(),
+            jobs: 1,
+        });
+        bot
+    }
+
+    #[test]
+    fn each_reply_before_the_turn_parks_on_its_waits_is_announced() {
+        let mut inbox = Inbox::default();
+        inbox.observe(&[busy(bot(1, None, at(0, 0)), Phase::Working)]);
+        let first = parked(bot(1, Some((1, at(2, 7))), at(0, 0)));
+        assert!(inbox.observe(std::slice::from_ref(&first)));
+        assert_eq!(inbox.alerts(&[first], nobody).len(), 1);
+
+        let woken = busy(bot(1, Some((1, at(2, 7))), at(0, 0)), Phase::Working);
+        assert!(!inbox.observe(std::slice::from_ref(&woken)));
+        assert!(inbox.alerts(&[woken], nobody).is_empty());
+
+        let again = parked(bot(1, Some((1, at(4, 9))), at(0, 0)));
+        assert!(inbox.observe(std::slice::from_ref(&again)));
+        assert_eq!(inbox.alerts(&[again], nobody).len(), 1);
+    }
+
     #[test]
     fn a_question_is_announced_and_so_is_the_answer_it_led_to() {
         let mut inbox = Inbox::default();
