@@ -71,6 +71,9 @@ pub(crate) struct Room {
     owner: Owner,
     chat: Signal<Chat>,
     outbox: Signal<Request<Outgoing>>,
+    /// A question card's typed answer, kept apart from the composer's
+    /// message so neither replaces the other's request ID.
+    answers: Signal<Request<Outgoing>>,
     pending: Signal<Vec<Pending>>,
     /// The file the owner last took out of the next message, for Undo.
     removed: Signal<Option<composer::Removed>>,
@@ -190,6 +193,7 @@ fn open_with(bot: Uuid, policy: Policy) -> Result<Lease, String> {
             owner: Owner::current(),
             chat,
             outbox: signal(Request::Idle),
+            answers: signal(Request::Idle),
             pending: signal(Vec::new()),
             removed: signal(None),
             attach_notice: signal(None),
