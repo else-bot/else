@@ -5,7 +5,7 @@
 import { type Accessor, signal, untracked } from "nsh";
 import { type ServerEntry, Servers, type SwitcherView } from "else-native";
 import { bots, follow, link } from "else-native/session";
-import { closeSettings, settingsOpen } from "./settings/sheet";
+import { closeSettings, openSettings, settingsOpen } from "./settings/sheet";
 import { select } from "./store";
 import { alertProblem, confirm } from "./ui/Dialog";
 
@@ -24,10 +24,23 @@ export const switcher: Accessor<SwitcherView> = follow(Servers.switcher(), {
 });
 
 /** A dialog about one saved server, at most one at a time. */
-export type ServerDialog =
-  | { kind: "icon"; server: string }
-  | { kind: "edit"; server: string }
-  | { kind: "add" };
+export type ServerDialog = { kind: "icon"; server: string };
+
+/** What Settings › Servers shows: the saved servers, or the editor that
+ * adds one or edits a saved one. */
+export type ServerPage = { kind: "list" } | { kind: "add" } | { kind: "edit"; server: string };
+
+const pageShown = signal<ServerPage>({ kind: "list" });
+
+/** Settings › Servers' page. */
+export const serverPage: Accessor<ServerPage> = pageShown;
+
+/** Shows `page` in Settings › Servers, opening the sheet there, as GPUI's
+ * rail Add and Edit connection… do. */
+export async function openServerPage(page: ServerPage) {
+  pageShown.set(page);
+  if (page.kind !== "list") await openSettings("server");
+}
 
 const dialogShown = signal<ServerDialog | null>(null);
 

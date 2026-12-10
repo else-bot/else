@@ -12,7 +12,11 @@ export type DialogRoute =
   | { kind: "new-bot" }
   | { kind: "edit-bot"; bot: string }
   | { kind: "category"; category: string | null }
-  | { kind: "move"; bot: string };
+  | { kind: "move"; bot: string }
+  | { kind: "rules"; bot: string; tab: RulesTab; version: number | null };
+
+/** The rules dialog's tabs. */
+export type RulesTab = "rules" | "history";
 
 const selectedBot = signal<string | null>(null);
 const detailsOpen = signal(false);
@@ -123,6 +127,12 @@ export function focusComposer() {
   composerInput?.focus();
 }
 
+/** Focuses the composer with the caret at `caret`. */
+export function focusComposerAt(caret: number) {
+  composerInput?.focus();
+  composerInput?.setSelection(caret);
+}
+
 export function focusSidebar() {
   sidebarView?.focus();
 }
@@ -148,6 +158,12 @@ export function moveToCategory(bot = untracked(selectedBot)) {
 export function movable(bot: string | null): boolean {
   const item = bots().find((b) => b.id === bot);
   return !!item && !item.main;
+}
+
+/** Opens `bot`'s rules: the Rules tab, or History on `version` (the
+ * newest when none). */
+export function openRules(bot: string, tab: RulesTab = "rules", version: number | null = null) {
+  openDialog({ kind: "rules", bot, tab, version });
 }
 
 export function editBot(bot = untracked(selectedBot)) {

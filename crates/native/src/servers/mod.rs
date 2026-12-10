@@ -68,6 +68,16 @@ fn icon_cache() -> Signal<IconCache> {
     global::<IconCache>()
 }
 
+/// The address of the server this computer's installation runs
+/// (`127.0.0.1:7878`), as the desktop found it at launch; none on a phone
+/// or without an installation.
+#[derive(Clone, Default, PartialEq)]
+struct ThisComputer(Option<String>);
+
+fn this_computer() -> Signal<ThisComputer> {
+    global::<ThisComputer>()
+}
+
 /// The bot whose conversation shows, and whether the window has the
 /// keyboard: its new replies need no notification.
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -687,7 +697,8 @@ pub struct ServerEntry {
     pub host: String,
     /// It is the server in use.
     pub active: bool,
-    /// It runs on this computer: its default icon is a laptop.
+    /// It is the server this computer's installation runs
+    /// (`Servers.setThisComputer`): its default icon is a laptop.
     pub device: bool,
     /// `"checking"`, `"connecting"`, `"online"`, `"offline"`,
     /// `"unauthorized"` or `"incompatible"`.
@@ -722,9 +733,24 @@ pub struct ServerEntry {
     pub choice: IconChoice,
 }
 
-/// Whether `origin` is this computer's.
-fn is_device(host: &str) -> bool {
+/// Whether `host` (`127.0.0.1:7878`) is a loopback address.
+fn is_loopback(host: &str) -> bool {
     host.starts_with("127.") || host.starts_with("localhost") || host.starts_with("[::1]")
+}
+
+/// Whether the server at `host` is the one this computer's installation
+/// runs (`installed`), however its loopback address is spelled: its
+/// default icon is a laptop, as on the GPUI desktop. Any other server,
+/// a development server on this computer too, shows its initials.
+fn is_device(host: &str, installed: Option<&str>) -> bool {
+    let port = |host: &str| host.rsplit_once(':').map(|(_, port)| port.to_owned());
+    installed.is_some_and(|installed| {
+        host == installed
+            || (is_loopback(host)
+                && is_loopback(installed)
+                && port(host).is_some()
+                && port(host) == port(installed))
+    })
 }
 
 fn health_words(health: &Health) -> (&'static str, &'static str, Option<String>) {
@@ -764,6 +790,7 @@ fn entries() -> Vec<ServerEntry> {
     };
     let live = session::live_state().get();
     let store = store().ok();
+    let installed = this_computer().get().0;
     saved
         .servers
         .iter()
@@ -789,7 +816,7 @@ fn entries() -> Vec<ServerEntry> {
                 .or_else(|| entry.and_then(|e| e.attention.clone()))
                 .unwrap_or_default();
             let host = server.profile.origin.display().to_owned();
-            let device = is_device(&host);
+            let device = is_device(&host, installed.as_deref());
             let icon = cache.icons.get(server.id);
             let picture = store
                 .as_ref()
@@ -1067,6 +1094,13 @@ impl Servers {
     /// generated icons.
     pub fn icons_problem(_cx: &mut ModuleCx) -> Memo<Option<String>> {
         computed(|| icon_cache().with(|c| c.problem.clone()))
+    }
+
+    /// Names the server this computer's installation runs (its address,
+    /// `127.0.0.1:7878`), as the desktop found it at launch: its default
+    /// icon is a laptop. None for no installation.
+    pub fn set_this_computer(address: Option<String>, _cx: &mut ModuleCx) {
+        this_computer().set(ThisComputer(address.filter(|a| !a.trim().is_empty())));
     }
 
     /// Checks a saved server again now instead of at its next interval.
@@ -1547,11 +1581,20 @@ mod tests {
     }
 
     #[test]
-    fn loopback_servers_are_this_computers() {
-        assert!(is_device("127.0.0.1:7878"));
-        assert!(is_device("localhost:7878"));
-        assert!(is_device("[::1]:7878"));
-        assert!(!is_device("100.93.170.39:7878"));
-        assert!(!is_device("else.example.com"));
+    fn only_the_installations_server_is_this_computers() {
+        let installed = Some("127.0.0.1:7878");
+        assert!(is_device("127.0.0.1:7878", installed));
+        assert!(
+            is_device("localhost:7878", installed),
+            "the same port, spelled another way"
+        );
+        assert!(is_device("[::1]:7878", installed));
+        assert!(
+            !is_device("127.0.0.1:51991", installed),
+            "a development server"
+        );
+        assert!(!is_device("100.93.170.39:7878", installed));
+        assert!(!is_device("else.example.com", installed));
+        assert!(!is_device("127.0.0.1:7878", None), "no installation here");
     }
 }

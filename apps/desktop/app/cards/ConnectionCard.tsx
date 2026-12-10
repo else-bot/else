@@ -40,7 +40,7 @@ export function ConnectionCard(props: { bot: string; ask: AskItem }) {
                 autoCorrect={false}
                 placeholder="App-specific password"
                 accessibilityLabel="App-specific password"
-                class="h-8 rounded-(--radius) border border-input bg-background px-2.5 text-[13px] text-foreground focus:border-ring"
+                class="h-8 rounded-(--radius) border border-input bg-background px-2.5 text-[13px] text-foreground"
               />
             </If>
             <View class="flex-row flex-wrap justify-end gap-2">
