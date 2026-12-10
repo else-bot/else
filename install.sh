@@ -988,7 +988,11 @@ install_commands() {
 		mkdir -p "$LINK_PREFIX/share/applications"
 		mkdir -p "$LINK_PREFIX/share/icons/hicolor/scalable/apps"
 		install -m 644 "$SRC/media/branding/else-bot.svg" "$LINK_PREFIX/share/icons/hicolor/scalable/apps/else-bot.svg"
-		cat >"$LINK_PREFIX/share/applications/else-bot.desktop" <<EOF
+		# Named after the app's id, which notifications and the launcher badge
+		# name as the desktop entry; earlier releases installed else-bot.desktop.
+		local legacy="$LINK_PREFIX/share/applications/else-bot.desktop"
+		if [ -f "$legacy" ] && grep -Fxq "Exec=$BIN/elsebot desktop" "$legacy"; then rm -f "$legacy"; fi
+		cat >"$LINK_PREFIX/share/applications/$DESKTOP_ID.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=else.bot
