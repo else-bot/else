@@ -23,3 +23,10 @@ export function ruleSpans(line: string): RuleSpan[] {
   });
   return spans;
 }
+
+/** The first `code span` of why a provider cannot run (`claude login`):
+ * the command that sets it up, which the picker offers to copy. */
+export function setupCommand(reason: string): string | null {
+  const command = /`([^`]*)`/.exec(reason)?.[1]?.trim();
+  return command ? command : null;
+}
