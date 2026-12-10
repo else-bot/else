@@ -734,4 +734,97 @@ mod tests {
         assert_eq!(Finding::Failed.label(), "Search failed");
         assert!(!FindView::of(&none, 0).can_step);
     }
+
+    use serde_json::json;
+
+    use crate::testing::{self, Server};
+
+    const BOT: &str = "00000000-0000-0000-0000-000000000b07";
+
+    /// A server whose searches the test answers.
+    fn server() -> Server {
+        Server::start(
+            |r| {
+                r.path
+                    .starts_with(&format!("/v1/bots/{BOT}/conversation/search?"))
+            },
+            |_| (503, testing::error("unavailable", "not here")),
+        )
+    }
+
+    fn hits(total: usize, seq: i64) -> serde_json::Value {
+        json!({"total": total, "hits": [{"item_id": Uuid::from_u128(seq as u128), "seq": seq, "count": total}]})
+    }
+
+    /// The find field as it shows: its label and the match's place.
+    fn shown(view: Memo<FindView>) -> (String, Option<(f64, u32)>) {
+        let view = view.get_untracked();
+        (view.label, view.target.map(|t| (t.seq, t.step)))
+    }
+
+    #[test]
+    fn the_find_field_searches_finds_fails_and_clears() {
+        testing::run(async {
+            let mut server = server();
+            testing::connect(&server);
+            let cx = &mut ModuleCx::default();
+            let lease = Search::open(BOT.into(), cx).unwrap();
+            let view = Search::finding(lease, cx).unwrap();
+            assert_eq!(shown(view), (String::new(), None), "empty");
+
+            Search::locate(BOT.into(), " hello ".into(), cx).unwrap();
+            assert_eq!(shown(view), ("…".to_owned(), None), "searching");
+            let (asked, reply) = server.next().await;
+            assert_eq!(
+                asked.path,
+                format!("/v1/bots/{BOT}/conversation/search?q=hello")
+            );
+            reply.send((200, hits(3, 9))).unwrap();
+            testing::until("the matches land", || shown(view).0 != "…").await;
+            assert_eq!(shown(view), ("1 of 3".to_owned(), Some((9.0, 1))));
+
+            Search::locate(BOT.into(), "gone".into(), cx).unwrap();
+            let (_, reply) = server.next().await;
+            reply
+                .send((500, testing::error("internal", "boom")))
+                .unwrap();
+            testing::until("the failure lands", || shown(view).0 != "…").await;
+            assert_eq!(shown(view), ("Search failed".to_owned(), None));
+
+            Search::locate(BOT.into(), "  ".into(), cx).unwrap();
+            assert_eq!(shown(view), (String::new(), None), "cleared");
+            Search::close(lease, cx);
+        });
+    }
+
+    #[test]
+    fn a_superseded_search_never_lands() {
+        testing::run(async {
+            let mut server = server();
+            testing::connect(&server);
+            let cx = &mut ModuleCx::default();
+            let lease = Search::open(BOT.into(), cx).unwrap();
+            let view = Search::finding(lease, cx).unwrap();
+            Search::locate(BOT.into(), "old".into(), cx).unwrap();
+            let (_, old) = server.next().await;
+            Search::locate(BOT.into(), "new".into(), cx).unwrap();
+            let (_, new) = server.next().await;
+            // The stale answer comes first: the field still waits.
+            old.send((200, hits(5, 4))).unwrap();
+            timer(std::time::Duration::from_millis(200)).await;
+            assert_eq!(shown(view), ("…".to_owned(), None));
+            new.send((200, hits(1, 7))).unwrap();
+            testing::until("the newest lands", || shown(view).0 != "…").await;
+            assert_eq!(shown(view), ("1 of 1".to_owned(), Some((7.0, 1))));
+
+            // Rejected: clearing supersedes a search still on its way.
+            Search::locate(BOT.into(), "late".into(), cx).unwrap();
+            let (_, late) = server.next().await;
+            Search::locate(BOT.into(), "".into(), cx).unwrap();
+            late.send((200, hits(2, 3))).unwrap();
+            timer(std::time::Duration::from_millis(200)).await;
+            assert_eq!(shown(view), (String::new(), None));
+            Search::close(lease, cx);
+        });
+    }
 }
