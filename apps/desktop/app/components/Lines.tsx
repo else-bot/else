@@ -4,7 +4,7 @@
 // bot waits on. Hovering a message shows its actions (react, reply, copy);
 // the secondary button outside its text opens the same as a menu.
 import { Clipboard, computed, type JSX, signal, Text, View } from "nsh";
-import { Button as BaseButton, TextView } from "nsh/base";
+import { Button as BaseButton, TextView, type TextViewCodeBlock } from "nsh/base";
 import { isAvailable, Menu, type MenuItem } from "nsh/desktop";
 import { BotAvatar, type ChatLine, Chats, type ExchangeItem, Links, type MailItem, type OutcomeItem } from "else-native";
 import { AskCard } from "../cards/AskCard";
@@ -209,8 +209,10 @@ function Outcome(props: { bot: string; outcome: OutcomeItem }) {
 export const replyClasses = {
   root: "gap-3",
   codeBlock: "rounded-(--radius) bg-muted",
-  codeBlockHeader: "px-3 pt-2",
-  codeBlockCode: "p-3 text-[13px] leading-5",
+  // Copy shows at all times, as the GPUI app's does, over a top row the
+  // code leaves free for it.
+  codeBlockHeader: "opacity-100",
+  codeBlockCode: "px-3 pt-8 pb-3 text-[13px] leading-5",
   // Tables as the GPUI app draws them: no frame or fill, a rule under
   // each row, the header in a quieter tone.
   table: "bg-transparent",
@@ -231,6 +233,60 @@ export function openLink({ url }: { url: string }) {
   Links.open(url).catch(alertProblem("Couldn't open the link"));
 }
 
+/** A reply's Markdown, selectable. Its code blocks name their language
+ * beside Copy, as the GPUI app's do. While the reply streams in, they keep
+ * the text view's own code blocks (with Copy alone), which highlight only
+ * the lines that changed. */
+export function ReplyText(props: { markdown: string; streaming?: boolean; class: string }) {
+  return (
+    <TextView
+      markdown={props.markdown}
+      options={{ streaming: props.streaming ?? false }}
+      selectable
+      classes={replyClasses}
+      codeBlockActions={copyCode}
+      renderCodeBlock={props.streaming ? undefined : (block) => <CodeBlock block={block} />}
+      onLinkPress={openLink}
+      class={props.class}
+    />
+  );
+}
+
+/** A finished code block: the text view's own, highlighted by its language,
+ * with the language and Copy over its top right corner. */
+function CodeBlock(props: { block: TextViewCodeBlock }) {
+  const block = () => props.block;
+  // A fence longer than any run of backticks in the code.
+  const fence = () => "`".repeat(Math.max(3, ...(block().code.match(/`+/g) ?? []).map((run) => run.length + 1)));
+  const copied = signal(false);
+  const copy = () => {
+    Clipboard.writeText(block().code);
+    copied.set(true);
+    setTimeout(() => copied.set(false), 1500);
+  };
+  return (
+    <View>
+      <TextView
+        markdown={`${fence()}${block().language ?? ""}\n${block().code}\n${fence()}`}
+        selectable
+        classes={replyClasses}
+        class="w-full"
+      />
+      <View class="absolute top-1.5 right-1.5 flex-row items-center gap-1.5">
+        <If when={block().language}>
+          {(language) => <Text class="text-xs text-muted-foreground">{language()}</Text>}
+        </If>
+        <IconButton
+          icon={copied() ? "check" : "copy"}
+          size="sm"
+          label={copied() ? "Copied" : "Copy code"}
+          onPress={copy}
+        />
+      </View>
+    </View>
+  );
+}
+
 function BotMessage(props: { bot: string; line: ChatLine }) {
   const line = () => props.line;
   return (
@@ -238,13 +294,9 @@ function BotMessage(props: { bot: string; line: ChatLine }) {
       <If when={line().files.length > 0}>
         <Files bot={props.bot} files={line().files} />
       </If>
-      <TextView
+      <ReplyText
         markdown={line().markdown}
-        options={{ streaming: line().streaming }}
-        selectable
-        classes={replyClasses}
-        codeBlockActions={copyCode}
-        onLinkPress={openLink}
+        streaming={line().streaming}
         class="w-full text-sm leading-[22px] text-foreground"
       />
       <If when={line().reaction}>
@@ -400,12 +452,8 @@ function Exchange(props: { exchange: ExchangeItem }) {
                 <Text class="text-sm text-muted-foreground">{exchange().preview}</Text>
               </If>
               <If when={exchange().answer.trim() !== ""}>
-                <TextView
+                <ReplyText
                   markdown={!unfolded() && exchange().answerFolded ? exchange().answerFolded! : exchange().answer}
-                  selectable
-                  classes={replyClasses}
-                  codeBlockActions={copyCode}
-                  onLinkPress={openLink}
                   class="text-[13px] leading-5 text-foreground"
                 />
               </If>

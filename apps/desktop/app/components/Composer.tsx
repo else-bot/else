@@ -125,13 +125,20 @@ export function Composer(props: { bot: string; state: ChatState }) {
           </View>
         </If>
         <View
-          onFileDrop={(e) =>
+          onFileDrop={(e) => {
+            // Links dragged out of a web page go into the message as text,
+            // at the caret; files join it.
+            if (e.links.length > 0) {
+              field?.insertText(e.links.join(" "));
+              field?.focus();
+            }
+            if (e.uris.length === 0 && e.files.length === 0) return;
             attachFiles(
               e.files.filter((f) => f.status === "read"),
               e.uris,
               e.files.filter((f) => f.status === "tooLarge"),
-            )
-          }
+            );
+          }}
           // As the GPUI composer: no focus ring; in light a white field
           // on the page, in dark a hairline.
           class="gap-2 rounded-(--radius-lg) border border-border bg-popover px-3 py-2.5 shadow-sm dark:border-foreground/8 dark:bg-background"
