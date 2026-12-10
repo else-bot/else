@@ -180,17 +180,15 @@ pub struct Pane {
 }
 
 impl Pane {
-    fn new(bot: Option<Uuid>) -> Self {
+    fn new() -> Self {
         let pane = Self {
             owner: Owner::current(),
             list: Listing::new(),
             presets: signal(None),
             provider: signal(EmailProvider::Gmail),
-            adding: signal(if bot.is_some() {
-                Adding::Open
-            } else {
-                Adding::Closed
-            }),
+            // The add form shows as soon as the pane has loaded, as on the
+            // GPUI desktop; Add email account brings it back after an add.
+            adding: signal(Adding::Open),
             signin: RefCell::default(),
             removal: signal(Request::Idle),
             introduction: signal(None),
@@ -231,10 +229,7 @@ impl Pane {
                 .iter()
                 .map(|account| row(account, removing == Some(account.id)))
                 .collect();
-            let form = match adding {
-                Adding::Closed | Adding::Unconfirmed => None,
-                _ => Some(form(self.provider.get(), &adding, bot)),
-            };
+            let form = form_shown(loaded, &adding).then(|| form(self.provider.get(), &adding, bot));
             EmailState {
                 loaded,
                 rows,
@@ -324,6 +319,12 @@ impl Pane {
             }
         });
     }
+}
+
+/// The add form shows once the inboxes have loaded, until it is closed or
+/// its add's answer was lost.
+fn form_shown(loaded: bool, adding: &Adding) -> bool {
+    loaded && !matches!(adding, Adding::Closed | Adding::Unconfirmed)
 }
 
 fn problem(
@@ -542,11 +543,11 @@ pub struct SettingsEmail;
 
 #[module]
 impl SettingsEmail {
-    /// Opens the pane; with `bot`, its add form opens with that bot chosen.
+    /// Opens the pane; its add form shows once it loads, with `bot` chosen.
     pub fn open(bot: Option<String>, _cx: &mut ModuleCx) -> Lease {
         let bot = parse_bot(bot.as_deref());
         forms::open(move || Opened {
-            pane: Pane::new(bot),
+            pane: Pane::new(),
             bot,
         })
     }
@@ -839,6 +840,24 @@ mod tests {
             state,
             health,
         }
+    }
+
+    #[test]
+    fn the_add_form_shows_once_the_inboxes_load_until_it_closes() {
+        assert!(!form_shown(false, &Adding::Open), "nothing to add to yet");
+        assert!(form_shown(true, &Adding::Open));
+        assert!(
+            form_shown(true, &Adding::Connecting),
+            "the form says it connects"
+        );
+        assert!(
+            !form_shown(true, &Adding::Closed),
+            "Add email account opens it again"
+        );
+        assert!(
+            !form_shown(true, &Adding::Unconfirmed),
+            "the inbox may exist already"
+        );
     }
 
     #[test]
