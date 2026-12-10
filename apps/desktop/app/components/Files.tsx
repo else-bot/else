@@ -6,7 +6,8 @@
 // owner key (`Chats.localFile`).
 import { computed, effect, Image, signal, Text, View } from "nsh";
 import { Button as BaseButton } from "nsh/base";
-import { isAvailable, Menu, type MenuItem } from "nsh/desktop";
+import { isAvailable, type MenuItem } from "nsh/desktop";
+import { showMenu } from "../ui/ContextMenu";
 import { ChatFiles, Chats, type FileItem, type Page, Pages } from "else-native";
 import { message } from "else-native/scope";
 import { alertProblem } from "../ui/Dialog";
@@ -30,7 +31,7 @@ function fileMenu(bot: string, file: FileItem, at?: { x: number; y: number }) {
     { label: file.image ? "Save image to disk" : "Save to disk", onSelect: () => saveFile(bot, file) },
     file.image && { label: "Copy image to clipboard", onSelect: () => copyImage(bot, file) },
   ];
-  Menu.popup(items, at);
+  showMenu(items, at);
 }
 
 export function Files(props: { bot: string; files: FileItem[]; trailing?: boolean }) {

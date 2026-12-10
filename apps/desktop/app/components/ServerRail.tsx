@@ -8,7 +8,8 @@
 // Primary+1…9 open the first nine; the hover card names each one's keys.
 import { Animated, createAnimatedValue, effect, Easing, keymap, lifecycle, type PanEvent, reduceMotion, signal, Text, View } from "nsh";
 import { Button as BaseButton, HoverCard } from "nsh/base";
-import { isAvailable, Menu, type MenuItem } from "nsh/desktop";
+import { isAvailable, type MenuItem } from "nsh/desktop";
+import { showMenu } from "../ui/ContextMenu";
 import type { ServerEntry } from "else-native";
 import {
   detail,
@@ -316,5 +317,5 @@ async function openServerMenu(entry: ServerEntry, at: number, position?: { x: nu
     { type: "separator" },
     { label: "Remove connection…", onSelect: () => removeServer(entry) },
   ];
-  await Menu.popup(items, position);
+  await showMenu(items, position);
 }

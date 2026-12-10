@@ -5,7 +5,8 @@
 // the secondary button outside its text opens the same as a menu.
 import { cleanup, Clipboard, computed, type JSX, signal, Text, View } from "nsh";
 import { Button as BaseButton, TextView, type TextViewCodeBlock } from "nsh/base";
-import { isAvailable, Menu, type MenuItem } from "nsh/desktop";
+import { isAvailable, type MenuItem } from "nsh/desktop";
+import { showMenu } from "../ui/ContextMenu";
 import { BotAvatar, type ChatLine, Chats, type ExchangeItem, Links, type MailItem, type OutcomeItem } from "else-native";
 import { AskCard } from "../cards/AskCard";
 import { focusComposer, select } from "../store";
@@ -138,7 +139,7 @@ function openMessageMenu(bot: string, line: ChatLine, at?: { x: number; y: numbe
     { label: "Reply", onSelect: () => reply(bot, line) },
     { label: "Copy", onSelect: () => Clipboard.writeText(line.text) },
   ];
-  Menu.popup(items, at);
+  showMenu(items, at);
 }
 
 function OwnerMessage(props: { bot: string; line: ChatLine }) {

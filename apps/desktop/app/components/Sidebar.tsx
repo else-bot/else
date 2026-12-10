@@ -5,7 +5,8 @@
 // Ctrl+N) move the selection and Enter goes to the composer.
 import { keymap, List, signal, Text, View, type ViewRef } from "nsh";
 import { Button as BaseButton } from "nsh/base";
-import { isAvailable, Menu, type MenuItem } from "nsh/desktop";
+import { isAvailable, type MenuItem } from "nsh/desktop";
+import { showMenu } from "../ui/ContextMenu";
 import { type BotItem, type BotLine, BotAvatar, Categories, Session } from "else-native";
 import { botList, link } from "else-native/session";
 import { IconButton, label as shortcutLabel } from "../ui/Button";
@@ -226,7 +227,7 @@ function Subtitle(props: { bot: BotItem; tone: string }) {
 async function openCategoryMenu(category: string, at?: { x: number; y: number }) {
   if (!isAvailable) return;
   const connected = link().session !== 0;
-  await Menu.popup(
+  await showMenu(
     [
       {
         label: "Rename category…",
@@ -276,7 +277,7 @@ async function openBotMenu(bot: BotItem, at?: { x: number; y: number }) {
     { type: "separator" },
     { label: "Delete bot…", shortcut: "mod+shift+d", disabled: bot.main, onSelect: () => deleteBot(bot.id) },
   ];
-  await Menu.popup(items, at);
+  await showMenu(items, at);
   move.done();
 }
 
