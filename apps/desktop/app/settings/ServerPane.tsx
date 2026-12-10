@@ -25,7 +25,7 @@ import { PageHeading } from "./Kit";
 import { ServerEditorPage } from "./ServerEditor";
 
 /** The pane. Opening a server closes the sheet (`openServer`). */
-export function ServerPane() {
+export function ServerPane(props: { onDirty: (dirty: boolean) => void }) {
   // Leaving the pane goes back to the list for next time.
   cleanup(() => openServerPage({ kind: "list" }));
   const back = () => openServerPage({ kind: "list" });
@@ -34,7 +34,9 @@ export function ServerPane() {
       {() => {
         const page = serverPage();
         if (page.kind === "list") return <ServerList />;
-        return <ServerEditorPage server={page.kind === "edit" ? page.server : null} onDone={back} />;
+        return (
+          <ServerEditorPage server={page.kind === "edit" ? page.server : null} onDone={back} onDirty={props.onDirty} />
+        );
       }}
     </View>
   );
