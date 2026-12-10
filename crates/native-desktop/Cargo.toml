@@ -31,9 +31,7 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-futures-util = "0.3.34"
 wl-clipboard-rs = "0.9.5"
-zbus = { version = "5.19.0", default-features = false, features = ["async-io"] }
 
 [dev-dependencies]
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json"] }
