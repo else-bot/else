@@ -29,7 +29,7 @@ Bots run on the Codex, Claude Code, Grok Build or Antigravity CLI you already us
 - **Work on a schedule.** Bots set their own routines, reminders and webhook triggers.
 - **Connected.** Gmail, Microsoft 365, Telegram, Discord, any MCP server, and skills from GitHub.
 - **Your data at home.** Conversations and memory live in `~/.else`, with an encrypted backup every day.
-- **Native and remote.** A Rust app for Linux and macOS. Run the server on another machine and connect over Tailscale.
+- **Native and remote.** A native app for Linux and macOS. Run the server on another machine and connect over Tailscale.
 
 <table>
   <tr>
@@ -44,7 +44,7 @@ Bots run on the Codex, Claude Code, Grok Build or Antigravity CLI you already us
 
 ## Install
 
-On Linux (Debian 12+, Ubuntu 24.04+, Arch, Omarchy) or macOS on Apple silicon, run as your normal user:
+On Linux (Debian 12+, Ubuntu 24.04+, Arch, Omarchy; the app needs Debian 13+ or Ubuntu 24.04+) or macOS on Apple silicon, run as your normal user:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/else-bot/else/main/install.sh | bash

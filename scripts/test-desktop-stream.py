@@ -4,7 +4,7 @@
 Run with uv run --with websockets --with pillow scripts/test-desktop-stream.py
 --api-url URL --data-dir DIR --bot UUID --output DIR. The bot is stopped and
 woken during this check. Use a disposable installation, never a working bot.
-Native GPUI input remains a separate journey documented in the handoff.
+Native desktop input remains a separate journey documented in the handoff.
 """
 import argparse
 import base64

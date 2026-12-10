@@ -2,8 +2,6 @@
 //! server's state as accessors, and the calls that change them. The state
 //! stays in Rust ([`crate::session`]); TSX reads its signals.
 
-use std::collections::HashSet;
-
 use chrono::Utc;
 use nsh_core::prelude::*;
 use uuid::Uuid;
@@ -52,6 +50,14 @@ pub struct BotItem {
     pub subtitle: String,
     /// It waits on the owner.
     pub needs_you: bool,
+    /// What it waits for (`"answer"`, `"approval"`, `"takeover"`,
+    /// `"credentials"`), empty while it does not wait on the owner.
+    pub need: String,
+    /// That in words ("Needs approval"), empty while it does not wait.
+    pub need_label: String,
+    /// How long it has waited on the owner ("25d"), empty while it does not
+    /// wait, when the server does not say since when, and for the main bot.
+    pub waited: String,
     /// Its last reply failed or its outcome is unknown.
     pub problem: bool,
     /// It is the server's main bot, which cannot be deleted.
@@ -81,6 +87,19 @@ impl BotItem {
             name: row.name.clone(),
             subtitle: row.subtitle(),
             needs_you: row.needs_you(),
+            need: row
+                .need()
+                .map(|need| need.name().to_owned())
+                .unwrap_or_default(),
+            need_label: row
+                .need()
+                .map(|need| need.label().to_owned())
+                .unwrap_or_default(),
+            waited: row
+                .waiting_since
+                .filter(|_| main != Some(row.id))
+                .map(|since| crate::bots::waited(since, Utc::now()))
+                .unwrap_or_default(),
             problem: matches!(row.status, Status::Problem(_)),
             main: main == Some(row.id),
             working: row.status == Status::Working,
@@ -138,15 +157,20 @@ pub struct BotList {
     pub lines: Vec<BotLine>,
 }
 
-/// The list's search and folded sections, for the server in use.
+/// The list's search, for the server in use; its folded sections are the
+/// server's layout ([`crate::layout`]).
 #[derive(Debug, Clone, Default, PartialEq)]
 struct ListView {
     query: String,
-    collapsed: HashSet<Option<Uuid>>,
 }
 
 fn list_view() -> Signal<ListView> {
     global::<ListView>()
+}
+
+/// Forgets the list's search: another server opened.
+pub(crate) fn reset_list_view() {
+    list_view().set(ListView::default());
 }
 
 /// What `toggleSection` names a section by: its category, or `""` for the
@@ -202,11 +226,33 @@ impl Session {
     }
 
     /// Opens the saved server in use at launch; whether one was saved.
+    /// Rejects when the desktop's registry cannot be read.
     pub fn resume(_cx: &mut ModuleCx) -> Result<bool, String> {
-        match Profile::load() {
+        match Profile::load()? {
             Some(profile) => session::resume(profile).map(|()| true),
             None => Ok(false),
         }
+    }
+
+    /// The desktop's profile path (`…/desktop.json`) for this process: an
+    /// installation's `config/desktop.json`, else the one its environment
+    /// names. The desktop app passes it to `useRegistry`.
+    pub fn desktop_profile(_cx: &mut ModuleCx) -> Result<String, String> {
+        crate::server::desktop_profile().map(|path| path.display().to_string())
+    }
+
+    /// Keeps the servers in the desktop's registry beside `profile` (a
+    /// `desktop.json` path, from `desktopProfile`), shared with the GPUI
+    /// desktop app, instead of the app's storage. Call it before `resume`;
+    /// refused once a server is open from elsewhere.
+    pub fn use_registry(profile: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        let path = std::path::PathBuf::from(&profile);
+        if !path.is_absolute() {
+            return Err(format!(
+                "The desktop profile {profile} must be an absolute path."
+            ));
+        }
+        crate::server::use_registry(&path)
     }
 
     /// Checks an address and owner key against the server without saving
@@ -301,6 +347,7 @@ impl Session {
     pub fn bot_list(_cx: &mut ModuleCx) -> Memo<BotList> {
         computed(|| {
             let view = list_view().get();
+            let collapsed = crate::layout::collapsed();
             let searching = !view.query.trim().is_empty();
             session::bots().with(|bots| {
                 let lines = if searching {
@@ -310,7 +357,7 @@ impl Session {
                         &bots.list,
                         &bots.categories,
                         bots.default_bot_id,
-                        &view.collapsed,
+                        &collapsed,
                     )
                 };
                 BotList {
@@ -332,7 +379,7 @@ impl Session {
                                     title,
                                     count: count as u32,
                                     collapsible,
-                                    collapsed: view.collapsed.contains(&category),
+                                    collapsed: collapsed.contains(&category),
                                     section: section_key(category),
                                 }),
                                 bot: None,
@@ -362,11 +409,7 @@ impl Session {
             "" => None,
             id => Some(Uuid::parse_str(id).map_err(|_| format!("{id} is not a category."))?),
         };
-        list_view().update(|view| {
-            if !view.collapsed.remove(&category) {
-                view.collapsed.insert(category);
-            }
-        });
+        crate::layout::toggle_collapsed(category);
         Ok(())
     }
 

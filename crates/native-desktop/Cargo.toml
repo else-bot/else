@@ -1,0 +1,38 @@
+[package]
+name = "else-native-desktop"
+version = "0.0.30"
+edition = "2024"
+publish = false
+description = "else.bot's desktop-only OS glue for the NSH desktop app: what macOS and Linux offer that the phone has no use for."
+keywords = ["nshm"]
+
+# Built by NSH for the desktop app, as crates/native is, so it stays out of
+# the root workspace.
+[workspace]
+
+[dependencies]
+else-client = { path = "../client" }
+else-wire = { path = "../wire" }
+nsh-core = "0.9.0"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+log = "0.4"
+dotenvy = "0.15.7"
+reqwest = { version = "0.13.5", default-features = false }
+rustix = { version = "1.1.6", features = ["process", "std", "event"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "time", "sync", "macros", "process", "fs", "io-util", "net"] }
+uuid = { version = "1.29.0", features = ["v4", "serde"] }
+vte = "0.14.1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+wl-clipboard-rs = "0.9.5"
+
+[dev-dependencies]
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json"] }
+tempfile = "3.27.0"

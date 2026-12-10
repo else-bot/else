@@ -51,6 +51,7 @@ fn model_state(
     info: Option<&ProfileInfo>,
     error: Option<String>,
     choice: Option<&ProfileChoice>,
+    new: &profile::NewModels,
 ) -> ModelState {
     let mut state = ModelState::default();
     let Some(info) = info else {
@@ -69,7 +70,7 @@ fn model_state(
         .as_ref()
         .is_none_or(|s| !s.own)
         .then(|| model::FOLLOWS_NOTE.to_owned());
-    state.lists = profile::lists(&info.providers, choice);
+    state.lists = profile::lists(&info.providers, choice, new);
     state
 }
 
@@ -119,6 +120,7 @@ fn picker(bot: Uuid) -> Picker {
         },
     );
     let choice = signal(None::<ProfileChoice>);
+    let new = signal(profile::NewModels::new());
     let save = signal(Request::<ProfileChoice>::Idle);
     // The picker opens on what the bot uses now, once it has loaded.
     let opened = stored(false);
@@ -127,6 +129,7 @@ fn picker(bot: Uuid) -> Picker {
             && !opened.replace(true)
         {
             choice.set(model::shown(&info.providers, info.saved.as_ref()));
+            new.set(crate::layout::see_models(&info.providers));
         }
     });
     // Changed from what the bot uses now, own or followed: opening
@@ -140,8 +143,9 @@ fn picker(bot: Uuid) -> Picker {
     });
     let ready = computed(move || dirty.get() && !save.with(Request::busy));
     let state = computed(move || {
-        let mut state = choice
-            .with(|choice| load.with(|info| model_state(info, load.error(), choice.as_ref())));
+        let mut state = choice.with(|choice| {
+            new.with(|new| load.with(|info| model_state(info, load.error(), choice.as_ref(), new)))
+        });
         save.with(|r| {
             state.save_label = if r.busy() { "Saving…" } else { "Save" }.to_owned();
             state.save_problem = session::problem(r, model::SAVE_UNCONFIRMED);
@@ -194,6 +198,16 @@ impl BotModel {
         _cx: &mut ModuleCx,
     ) -> Result<(), String> {
         pick(lease, list, &id)
+    }
+
+    /// Asks the server to check `provider`'s CLI again, then reads the
+    /// providers again: one the owner just installed or logged in to can
+    /// then be picked.
+    pub async fn recheck(lease: Lease, provider: String) -> Result<(), String> {
+        let load = leased(lease)?.load;
+        profile::recheck(provider).await?;
+        load.refetch();
+        Ok(())
     }
 
     /// Saves the choice to the bot. A save whose outcome is unknown checks

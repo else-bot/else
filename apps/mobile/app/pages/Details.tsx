@@ -7,7 +7,7 @@ import { type Accessor, effect, Scroll, Text, View } from "nsh";
 import { AlertDialog, Button, NavPage } from "nsh/base";
 import { BotAvatar, type DetailsItem, type DetailsList, type DetailsState, Details } from "else-native";
 import { ActionRow, Card, Footnote, LinkRow, Section, Separator, SwitchRow } from "../components/Grouped";
-import { message, type Scope, useScope } from "../scope";
+import { message, type Scope, useScope } from "else-native/scope";
 import { nav, type Route } from "../nav";
 
 const EMPTY: DetailsState = {
@@ -16,8 +16,11 @@ const EMPTY: DetailsState = {
   avatarShape: "",
   avatarColor: "",
   model: "Loading…",
+  modelCard: { name: null, detail: "Loading…", warning: null },
   rules: "Loading…",
+  rulesCard: { title: null, detail: "Loading…", fresh: false, historyOnly: false },
   rulesOpen: false,
+  rulesFresh: 0,
   category: "",
   muted: false,
   muteBusy: false,

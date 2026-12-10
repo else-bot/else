@@ -1,0 +1,143 @@
+// The Settings sheet's "Server" pane: the servers saved on this desktop in
+// rail order, each with its health, and what to do with each: rename it,
+// edit its connection, change its icon, move it, remove it, or add
+// another. Adding or editing a connection opens GPUI's editor page in the
+// pane (`serverPage`). The Settings sheet (another component) lays the
+// pane out; this is the pane alone.
+import { cleanup, signal, Text, View } from "nsh";
+import { type ServerEntry, Servers } from "else-native";
+import { ServerIcon } from "../components/ServerIcon";
+import {
+  detail,
+  openServer,
+  openServerDialog,
+  openServerPage,
+  removeServer,
+  serverPage,
+  servers,
+  shiftServer,
+} from "../servers";
+import { Button, IconButton } from "../ui/Button";
+import { alertProblem } from "../ui/Dialog";
+import { Field } from "../ui/Field";
+import { Note, SectionLabel } from "../ui/Text";
+import { PageHeading } from "./Kit";
+import { ServerEditorPage } from "./ServerEditor";
+
+/** The pane. Opening a server closes the sheet (`openServer`). */
+export function ServerPane(props: { onDirty: (dirty: boolean) => void }) {
+  // Leaving the pane goes back to the list for next time.
+  cleanup(() => openServerPage({ kind: "list" }));
+  const back = () => openServerPage({ kind: "list" });
+  return (
+    <View>
+      {() => {
+        const page = serverPage();
+        if (page.kind === "list") return <ServerList />;
+        return (
+          <ServerEditorPage server={page.kind === "edit" ? page.server : null} onDone={back} onDirty={props.onDirty} />
+        );
+      }}
+    </View>
+  );
+}
+
+function ServerList() {
+  return (
+    <View class="gap-6" testID="server-pane">
+      <PageHeading
+        title="Servers"
+        description="Manage where your bots run."
+        actions={
+          <>
+            <Button
+              label="Check all"
+              icon="refresh-cw"
+              size="sm"
+              onPress={() => {
+                for (const entry of servers()) Servers.recheck(entry.id).catch(() => {});
+              }}
+            />
+            <Button label="Add server" icon="plus" size="sm" onPress={() => openServerPage({ kind: "add" })} testID="pane-add" />
+          </>
+        }
+      />
+      <View class="gap-2">
+        <SectionLabel text={`Saved connections · ${servers().length}`} />
+        <View class="overflow-hidden rounded-(--radius-lg) border border-border">
+          <Each of={servers()} key={(entry) => entry.id}>
+            {(entry, at) => (
+              <ServerRow
+                entry={entry()}
+                at={at()}
+                count={servers().length}
+                onOpen={() => openServer(entry().id)}
+              />
+            )}
+          </Each>
+        </View>
+      </View>
+    </View>
+  );
+}
+
+function ServerRow(props: {
+  entry: ServerEntry;
+  at: number;
+  count: number;
+  onOpen: () => void;
+}) {
+  const entry = () => props.entry;
+  const renaming = signal(false);
+  const name = signal(entry().name);
+  const rename = () => {
+    renaming.set(false);
+    if (name().trim() && name() !== entry().name) {
+      Servers.rename(entry().id, name()).catch(alertProblem("Couldn't rename the server"));
+    }
+  };
+  return (
+    <View class={`border-b border-border px-3 py-2.5 ${props.at + 1 === props.count ? "border-b-0" : ""}`}>
+      <View class="flex-row items-center gap-3">
+        <ServerIcon face={entry().icon} size={32} />
+        <View class="flex-1 gap-0.5">
+          <If
+            when={renaming()}
+            else={
+              <View class="flex-row items-center gap-2">
+                <Text class="text-[13px] font-medium text-foreground">{entry().name}</Text>
+                <If when={entry().active}>
+                  <View class="rounded-full bg-secondary px-1.5 py-px">
+                    <Text class="text-[10px] font-medium text-muted-foreground">In use</Text>
+                  </View>
+                </If>
+              </View>
+            }
+          >
+            <Field label="Name" value={name()} onChange={name.set} onSubmit={rename} autoFocus />
+          </If>
+          <Text class="text-xs text-muted-foreground">{`${entry().host} · ${detail(entry())}`}</Text>
+          <If when={entry().problem}>{(why) => <Text class="line-clamp-2 text-xs text-destructive">{why()}</Text>}</If>
+        </View>
+        <If when={!entry().active}>
+          <Button label="Open" size="sm" onPress={props.onOpen} />
+        </If>
+        <IconButton icon="pencil" label={`Rename ${entry().name}`} onPress={() => (renaming() ? rename() : renaming.set(true))} />
+        <IconButton icon="arrow-up" label="Move up" disabled={props.at === 0} onPress={() => shiftServer(entry().id, -1)} />
+        <IconButton icon="chevron-down" label="Move down" disabled={props.at + 1 >= props.count} onPress={() => shiftServer(entry().id, 1)} />
+      </View>
+      <View class="mt-2 flex-row gap-2 pl-11">
+        <Button
+          label="Edit connection…"
+          size="sm"
+          variant="ghost"
+          onPress={() => openServerPage({ kind: "edit", server: entry().id })}
+        />
+        <Button label="Change icon…" size="sm" variant="ghost" onPress={() => openServerDialog({ kind: "icon", server: entry().id })} />
+        <Button label="Check now" size="sm" variant="ghost" onPress={() => Servers.recheck(entry().id).catch(() => {})} />
+        <View class="flex-1" />
+        <Button label="Remove…" size="sm" variant="quiet-destructive" onPress={() => removeServer(entry())} />
+      </View>
+    </View>
+  );
+}

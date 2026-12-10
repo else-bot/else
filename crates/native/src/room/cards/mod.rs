@@ -29,7 +29,7 @@ pub use draft::DraftCard;
 pub use notice::NoticeCard;
 pub use question::QuestionCard;
 pub use secret::SecretCard;
-pub use skill::{SkillCard, SkillFiles};
+pub use skill::{SkillCard, SkillFileItem, SkillFiles};
 pub use social::SocialCard;
 
 /// What a question, draft, secret or notice card asks of the server, with
@@ -200,7 +200,7 @@ impl Room {
             (Ask::Question(question), CardState::Connection(state)) => {
                 connection::show(&mut item, question, state);
             }
-            (Ask::Question(question), _) => question::show(&mut item, question),
+            (Ask::Question(question), _) => question::show(&mut item, question, &self.bot_name()),
             (Ask::Draft(draft), CardState::Draft { saves, .. }) => {
                 item.saves = saves.get();
                 draft::show(&mut item, draft);

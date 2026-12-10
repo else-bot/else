@@ -28,6 +28,15 @@ EOF
 # Releases before Cargo.toml declared rust-version built with this toolchain.
 LEGACY_MIN_RUST="1.94.0"
 MSB_VERSION="0.7.13"
+# The NSH CLI that builds the desktop app from source, pinned by checksum.
+NSH_VERSION="0.9.0"
+NSH_SHA256_MACOS_ARM64="eed54ce5bdcafee33fcc99d63203b5bfcae478cb805c72df35c8b65aa27a9913"
+NSH_SHA256_LINUX_X86_64="d6fd87bed647299bafbe81da9b1f5d65a035e4c8af420a237c285cbd632cd200"
+NSH_SHA256_LINUX_ARM64="5b9b3d87e7d710413bea63b3a50f16906da379d2f5180a9031a9e422ae5445a0"
+# The desktop app as `nsh package` writes it: the macOS bundle or the Linux
+# directory, and the runner inside it.
+DESKTOP_ID="bot.else.desktop"
+DESKTOP_RUNNER="elsebot"
 GUEST_IMAGE=""
 
 ELSE_HOME="${ELSE_HOME:-$HOME/.else}"
@@ -73,6 +82,7 @@ APP="$ELSE_HOME/Applications/else.bot.app"
 export RUSTUP_HOME="$TOOLCHAIN/rustup"
 export CARGO_HOME="$TOOLCHAIN/cargo"
 MSB="$MSB_PREFIX/bin/msb"
+NSH_HOME="$TOOLCHAIN/nsh-$NSH_VERSION"
 USER="${USER:-$(id -un)}"
 
 
@@ -176,11 +186,25 @@ version_ge() {
 	[ "$(printf '%s\n%s\n' "$2" "$1" | sort -t. -k1,1n -k2,2n -k3,3n | head -1)" = "$2" ]
 }
 
-# Installed versions are X.Y.Z releases or dev-COMMIT builds of main; each
+# Installed versions are X.Y.Z releases or dev-COMMIT builds of a commit; each
 # names its directory in $VERSIONS.
 dev_build() { [[ "$1" =~ ^dev-[0-9a-f]{40}$ ]]; }
 source_ref() { if dev_build "$1"; then echo "${1#dev-}"; else echo "v$1"; fi; }
-release_name() { if dev_build "$1"; then echo "main@${1:4:7}"; else echo "v$1"; fi; }
+# The branch a dev build's commit is the tip of, once known (main on the dev
+# channel; after the fetch for an explicit dev-COMMIT): its name says it.
+SOURCE_BRANCH=""
+release_name() {
+	if ! dev_build "$1"; then echo "v$1"
+	elif [ -n "$SOURCE_BRANCH" ]; then echo "$SOURCE_BRANCH@${1:4:7}"
+	else echo "${1:4:7}"; fi
+}
+# The origin branch whose tip is commit $1 in the source checkout, main
+# first; nothing when no branch ends there.
+source_branch() {
+	local branches
+	branches="$(git -C "$SRC" for-each-ref --points-at "$1" --format='%(refname:lstrip=3)' refs/remotes/origin | grep -vx HEAD || true)"
+	if grep -qx main <<<"$branches"; then echo main; else head -n 1 <<<"$branches"; fi
+}
 
 saved_channel() {
 	[ -f "$CHANNEL_FILE" ] || { echo stable; return 0; }
@@ -233,6 +257,8 @@ detect_platform() {
 		# shellcheck disable=SC1091
 		. /etc/os-release
 		DISTRO_NAME="${PRETTY_NAME:-$ID}"
+		DISTRO_VERSION="${VERSION_ID:-}"
+		DISTRO_ID="${ID:-}"
 		case " ${ID:-} ${ID_LIKE:-} " in
 		*" arch "* | *" omarchy "*) DISTRO=arch ;;
 		*" ubuntu "*) DISTRO=ubuntu ;;
@@ -308,10 +334,11 @@ apt_packages() {
 	if [ "$FROM_SOURCE" = 1 ]; then list="$list build-essential pkg-config"; fi
 	if dev_build "$WANT_VERSION" && want_server; then list="$list python3"; fi
 	if want_app; then
+		# The app's GTK 4 runner and its web views (WebKitGTK 6.0).
 		if [ "$FROM_SOURCE" = 1 ]; then
-			list="$list libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libx11-xcb-dev libx11-dev libfontconfig-dev libfreetype-dev libvulkan1 libzstd-dev"
+			list="$list libgtk-4-dev libwebkitgtk-6.0-dev clang"
 		else
-			list="$list libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 libwayland-cursor0 libwayland-egl1 libxcb1 libx11-xcb1 libx11-6 libfontconfig1 libfreetype6 libvulkan1 libzstd1"
+			list="$list libgtk-4-1 libwebkitgtk-6.0-4"
 		fi
 	fi
 	echo "$list"
@@ -322,7 +349,8 @@ pacman_packages() {
 	if [ "$FROM_SOURCE" = 1 ]; then list="$list base-devel pkgconf"; fi
 	if dev_build "$WANT_VERSION" && want_server; then list="$list python"; fi
 	if want_app; then
-		list="$list libxkbcommon libxkbcommon-x11 wayland libxcb libx11 fontconfig freetype2 vulkan-icd-loader zstd"
+		list="$list gtk4 webkitgtk-6.0"
+		if [ "$FROM_SOURCE" = 1 ]; then list="$list clang"; fi
 	fi
 	echo "$list"
 }
@@ -389,6 +417,96 @@ ensure_rust() {
 	ok "$("$CARGO_HOME/bin/rustc" --version)"
 }
 
+# The NSH CLI builds the desktop app from source; release binaries need none.
+ensure_nsh() {
+	step "NSH $NSH_VERSION ($NSH_HOME)"
+	if [ -x "$NSH_HOME/bin/nsh" ] && [ "$("$NSH_HOME/bin/nsh" --version 2>/dev/null | awk '{print $2}')" = "$NSH_VERSION" ]; then
+		ok "nsh $NSH_VERSION"
+		return
+	fi
+	local archive hash tmp sha="sha256sum -c --quiet -"
+	case "$DISTRO/$ARCH" in
+	macos/aarch64) archive=nsh-macos-arm64.tar.gz; hash="$NSH_SHA256_MACOS_ARM64"; sha="shasum -a 256 -c --quiet -" ;;
+	macos/*) die "building the desktop app needs Apple silicon" ;;
+	*/x86_64) archive=nsh-linux-x86_64.tar.gz; hash="$NSH_SHA256_LINUX_X86_64" ;;
+	*/aarch64) archive=nsh-linux-arm64.tar.gz; hash="$NSH_SHA256_LINUX_ARM64" ;;
+	esac
+	tmp="$(mktemp -d)"
+	curl --retry 3 --connect-timeout 15 -fsSL "https://github.com/longbridge/nsh/releases/download/v$NSH_VERSION/$archive" -o "$tmp/nsh.tar.gz" ||
+		die "cannot download NSH $NSH_VERSION"
+	# shellcheck disable=SC2086
+	(cd "$tmp" && printf '%s  nsh.tar.gz\n' "$hash" | $sha) || die "checksum verification of NSH $NSH_VERSION failed"
+	mkdir -p "$tmp/unpacked"
+	tar -xzf "$tmp/nsh.tar.gz" -C "$tmp/unpacked"
+	[ -x "$tmp/unpacked/nsh/bin/nsh" ] || die "the NSH archive has no nsh/bin/nsh"
+	rm -rf "$NSH_HOME"
+	mkdir -p "$(dirname "$NSH_HOME")"
+	mv "$tmp/unpacked/nsh" "$NSH_HOME"
+	rm -rf "$tmp"
+	ok "nsh $("$NSH_HOME/bin/nsh" --version | awk '{print $2}')"
+}
+
+# The app's GTK 4.14 runner needs Debian 13, Ubuntu 24.04 or newer (Arch is
+# current). A derivative (Mint, elementary, LMDE, MX...) numbers its own
+# releases, so it is judged by the GTK 4 its package archive offers.
+desktop_platform_supported() {
+	case "$DISTRO" in
+	debian | ubuntu) ;;
+	*) return 0 ;;
+	esac
+	case "${DISTRO_ID:-}" in
+	debian) [ -z "${DISTRO_VERSION:-}" ] || version_ge "${DISTRO_VERSION%%.*}.0.0" 13.0.0 ;;
+	ubuntu) [ -z "${DISTRO_VERSION:-}" ] || version_ge "$DISTRO_VERSION.0" 24.04.0 ;;
+	*)
+		local gtk
+		gtk="$(apt-cache policy libgtk-4-1 2>/dev/null | awk '/Candidate:/ { print $2 }')"
+		[ -n "$gtk" ] && [ "$gtk" != "(none)" ] && dpkg --compare-versions "$gtk" ge 4.14
+		;;
+	esac
+}
+
+desktop_member() { if [ "$DISTRO" = macos ]; then echo else.bot.app; else echo else.bot; fi; }
+desktop_runner() {
+	if [ "$DISTRO" = macos ]; then echo "else.bot.app/Contents/MacOS/$DESKTOP_RUNNER"; else echo "else.bot/$DESKTOP_RUNNER"; fi
+}
+
+# Prints the version of the app in $1 (the bundle or Linux directory) after
+# checking that it is this app: Info.plist on macOS, nsh/app.json on Linux.
+desktop_app_version() {
+	local found
+	if [ "$DISTRO" = macos ]; then
+		found="$(python3 -I -c 'import plistlib, sys
+info = plistlib.load(open(sys.argv[1], "rb"))
+print(info.get("CFBundleIdentifier"), info.get("CFBundleShortVersionString"))' "$1/Contents/Info.plist")" || return 1
+	else
+		found="$(jq -r '"\(.id) \(.version)"' "$1/nsh/app.json")" || return 1
+	fi
+	[ "${found%% *}" = "$DESKTOP_ID" ] || { echo "the app is ${found%% *}, not $DESKTOP_ID" >&2; return 1; }
+	printf '%s\n' "${found#* }"
+}
+
+# Moves the app built or unpacked in $1 into the payload $2 as app/, with
+# bin/else-desktop: the launcher that marks the app installed, answers
+# --version, and runs it. $3, when set, is the version the app must report.
+stage_desktop() {
+	local source="$1" payload="$2" expected="${3:-}" member found
+	member="$(desktop_member)"
+	[ -d "$source/$member" ] || die "the app has no $member"
+	[ -x "$source/$(desktop_runner)" ] || die "the app has no $(desktop_runner)"
+	found="$(desktop_app_version "$source/$member")" || die "cannot read the version of $member"
+	[ -z "$expected" ] || [ "$found" = "$expected" ] || die "the app reports version '$found', expected '$expected'"
+	rm -rf "$payload/app"
+	mkdir -p "$payload/app" "$payload/bin"
+	mv "$source/$member" "$payload/app/$member"
+	cat >"$payload/bin/else-desktop" <<LAUNCHER
+#!/bin/sh
+# Written by the else.bot installer: runs this release's desktop app.
+case "\${1:-}" in --version | -V | version) echo "else-desktop $found"; exit 0 ;; esac
+release="\$(dirname "\$(dirname "\$(realpath "\$0")")")"
+exec "\$release/app/$(desktop_runner)"
+LAUNCHER
+	chmod 755 "$payload/bin/else-desktop"
+}
 
 ensure_msb() {
 	step "Microsandbox $MSB_VERSION ($MSB_PREFIX)"
@@ -496,6 +614,7 @@ resolve_release() {
 		head="$(git ls-remote "$REPO_URL" refs/heads/main)" || die "cannot reach $REPO_URL"
 		WANT_VERSION="dev-$(printf '%s\n' "$head" | awk '$2 == "refs/heads/main" {print $1}')"
 		dev_build "$WANT_VERSION" || die "$REPO_URL has no main branch"
+		SOURCE_BRANCH=main
 	else
 		local tags
 		tags="$(git ls-remote --tags --refs "$REPO_URL" 'v*')" ||
@@ -532,6 +651,7 @@ fetch_source() {
 	fi
 	git -C "$SRC" -c advice.detachedHead=false checkout -q --force "$ref"
 	git -C "$SRC" clean -q -fdx
+	if dev_build "$WANT_VERSION"; then SOURCE_BRANCH="$(source_branch "$ref")"; fi
 	ok "checked out $(release_name "$WANT_VERSION")"
 }
 
@@ -548,10 +668,11 @@ source_version() {
 	sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' "$SRC/Cargo.toml" | head -1
 }
 
-# Downloads verified binaries into $output. When the release does not
+# Downloads verified binaries into the payload $output: bin/else-api, and the
+# app in app/ with its bin/else-desktop launcher. When the release does not
 # publish SHA256SUMS or a selected archive (yet), it sets RELEASE_MISSING and
-# leaves none of the binaries in $output. Published checksums and archives
-# that fail validation are fatal.
+# leaves none of them in $output. Published checksums and archives that fail
+# validation are fatal.
 RELEASE_MISSING=""
 download_release() {
 	local version="$1" tmp="$2" output="$3" platform base pkg archive hash member actual status=0 i=0
@@ -583,7 +704,7 @@ download_release() {
 		0) ;;
 		3)
 			RELEASE_MISSING="v$version publishes no $archive yet"
-			for archive in "$@"; do rm -f "$output/$archive"; done
+			rm -rf "$output/bin" "$output/app"
 			return 0
 			;;
 		*) die "cannot download $archive" ;;
@@ -593,14 +714,18 @@ download_release() {
 		else
 			(cd "$tmp" && printf '%s  %s\n' "${hashes[i]}" "$archive" | sha256sum -c -) || die "checksum verification failed for $archive"
 		fi
-		member="$pkg"
-		if [ "$DISTRO" = macos ] && [ "$pkg" = else-desktop ]; then
-			member="else.bot.app/Contents/MacOS/else-desktop"
+		if [ "$pkg" = else-desktop ]; then
+			member="$(desktop_member)"
+			mkdir -p "$tmp/desktop"
+			tar -xzf "$tmp/$archive" -C "$tmp/desktop" "$member" || die "the archive has no $member"
+			stage_desktop "$tmp/desktop" "$output" "$version"
+		else
+			mkdir -p "$output/bin"
+			tar -xOzf "$tmp/$archive" "$pkg" >"$output/bin/$pkg" || die "the archive has no $pkg"
+			chmod 755 "$output/bin/$pkg"
+			actual="$("$output/bin/$pkg" --version)" || die "cannot run $pkg on this host"
+			[ "$actual" = "$pkg $version" ] || die "$pkg reports '$actual', expected '$pkg $version'"
 		fi
-		tar -xOzf "$tmp/$archive" "$member" >"$output/$pkg" || die "the archive has no $member"
-		chmod 755 "$output/$pkg"
-		actual="$("$output/$pkg" --version)" || die "cannot run $pkg on this host"
-		[ "$actual" = "$pkg $version" ] || die "$pkg reports '$actual', expected '$pkg $version'"
 		i=$((i + 1))
 	done
 }
@@ -636,22 +761,54 @@ release_unpublished() {
 	rm -rf "$tmp"
 }
 
+# Builds into the payload $2: else-api with Cargo, the app with `nsh package`.
 build_release() {
-	local version="$1" destination="$2" pkg args="" output="$BUILD_PROFILE" log
+	local version="$1" payload="$2" pkg output="$BUILD_PROFILE" log api=0 desktop=0
 	shift 2
 	log="$LOGS/build-$version.log"
-	mkdir -p "$LOGS"
+	mkdir -p "$LOGS" "$payload/bin"
+	: >"$log"
 	[ "$BUILD_PROFILE" != dev ] || output=debug
+	for pkg in "$@"; do
+		case "$pkg" in
+		else-api) api=1 ;;
+		else-desktop) desktop=1 ;;
+		esac
+	done
 	ensure_rust
+	if [ "$desktop" = 1 ]; then ensure_nsh; fi
 	info "Building $* ($BUILD_PROFILE); the first build takes several minutes"
-	for pkg in "$@"; do args="$args -p $pkg"; done
-	# Cargo can inherit wrappers such as sccache from ancestor config files.
-	# shellcheck disable=SC2086
-	if ! (cd "$SRC" && CARGO_INCREMENTAL=0 CARGO_TARGET_DIR="$BUILD" "$CARGO_HOME/bin/cargo" build --profile "$BUILD_PROFILE" --locked $args) >"$log" 2>&1; then
+	if [ "$api" = 1 ]; then
+		# Cargo can inherit wrappers such as sccache from ancestor config files.
+		if ! (cd "$SRC" && CARGO_INCREMENTAL=0 CARGO_TARGET_DIR="$BUILD" "$CARGO_HOME/bin/cargo" build --profile "$BUILD_PROFILE" --locked -p else-api) >>"$log" 2>&1; then
+			tail -20 "$log" >&2
+			die "the build failed; the full log is $log"
+		fi
+		install -m 755 "$BUILD/$output/else-api" "$payload/bin/else-api"
+	fi
+	if [ "$desktop" = 1 ]; then build_desktop "$version" "$payload" "$log"; fi
+}
+
+# `nsh package` always builds a release runner; its Cargo builds stay in
+# $BUILD/desktop between updates. A release names its version; a dev build
+# names the release it follows (the workspace version), as the app reports.
+build_desktop() {
+	local version="$1" payload="$2" log="$3" target=linux out="$BUILD/desktop-package"
+	local app_version="$version"
+	[ "$DISTRO" != macos ] || target=macos
+	if dev_build "$version"; then
+		app_version="$(awk '/^\[workspace.package\]/ { found = 1 } found && /^version = / { gsub(/"/, "", $3); print $3; exit }' "$SRC/Cargo.toml")"
+		[ -n "$app_version" ] || die "cannot read the workspace version from $SRC/Cargo.toml"
+	fi
+	local args=(--app-version "$app_version")
+	rm -rf "$out"
+	if ! (cd "$SRC/apps/desktop" && PATH="$NSH_HOME/bin:$CARGO_HOME/bin:$PATH" CARGO_INCREMENTAL=0 CARGO_TARGET_DIR="$BUILD/desktop" \
+		"$NSH_HOME/bin/nsh" package --target "$target" -o "$out" "${args[@]}") >>"$log" 2>&1; then
 		tail -20 "$log" >&2
 		die "the build failed; the full log is $log"
 	fi
-	for pkg in "$@"; do install -m 755 "$BUILD/$output/$pkg" "$destination/$pkg"; done
+	if dev_build "$version"; then stage_desktop "$out" "$payload"; else stage_desktop "$out" "$payload" "$version"; fi
+	rm -rf "$out"
 }
 
 install_release() (
@@ -678,23 +835,27 @@ install_release() (
 	mkdir -p "$payload/bin"
 	if [ "$FROM_SOURCE" = 1 ]; then
 		# shellcheck disable=SC2086
-		build_release "$version" "$payload/bin" $missing
+		build_release "$version" "$payload" $missing
 	else
 		# shellcheck disable=SC2086
-		download_release "$version" "$stage/downloads" "$payload/bin" $missing
+		download_release "$version" "$stage/downloads" "$payload" $missing
 		if [ -n "$RELEASE_MISSING" ]; then
 			info "$RELEASE_MISSING; building$missing from source"
 			rm -rf "$stage/downloads"
 			FROM_SOURCE=1
 			if [ "$DISTRO" = macos ]; then macos_prerequisites; else linux_packages; fi
 			# shellcheck disable=SC2086
-			build_release "$version" "$payload/bin" $missing
+			build_release "$version" "$payload" $missing
 		fi
 	fi
 	printf '%s\n' "$BUILD_PROFILE" >"$payload/.build-profile"
 	if [ -d "$dest" ]; then
 		mkdir -p "$dest/bin"
-		for pkg in $missing; do mv -f "$payload/bin/$pkg" "$dest/bin/$pkg"; done
+		for pkg in $missing; do
+			# The app before its launcher: the launcher marks it installed.
+			if [ "$pkg" = else-desktop ]; then rm -rf "$dest/app"; mv "$payload/app" "$dest/app"; fi
+			mv -f "$payload/bin/$pkg" "$dest/bin/$pkg"
+		done
 		mv -f "$payload/.build-profile" "$dest/.build-profile"
 	else
 		mv "$payload" "$dest"
@@ -843,7 +1004,11 @@ install_commands() {
 		mkdir -p "$LINK_PREFIX/share/applications"
 		mkdir -p "$LINK_PREFIX/share/icons/hicolor/scalable/apps"
 		install -m 644 "$SRC/media/branding/else-bot.svg" "$LINK_PREFIX/share/icons/hicolor/scalable/apps/else-bot.svg"
-		cat >"$LINK_PREFIX/share/applications/else-bot.desktop" <<EOF
+		# Named after the app's id, which notifications and the launcher badge
+		# name as the desktop entry; earlier releases installed else-bot.desktop.
+		local legacy="$LINK_PREFIX/share/applications/else-bot.desktop"
+		if [ -f "$legacy" ] && grep -Fxq "Exec=$BIN/elsebot desktop" "$legacy"; then rm -f "$legacy"; fi
+		cat >"$LINK_PREFIX/share/applications/$DESKTOP_ID.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=else.bot
@@ -852,14 +1017,21 @@ Comment=Your personal AI assistant
 Exec=$BIN/elsebot desktop
 Terminal=false
 Categories=Network;Chat;
+StartupWMClass=$DESKTOP_ID
 EOF
 	fi
 }
 
 publish_app() {
 	local status=0
-	python3 "$SRC/scripts/macos_app.py" --binary "$APP_CURRENT/bin/else-desktop" --app "$APP" \
-		--home "$ELSE_HOME" --version "$("$APP_CURRENT/bin/else-desktop" --version | awk '{print $2}')" || status=$?
+	if [ ! -d "$APP_CURRENT/app/else.bot.app" ]; then
+		# A rollback to a release before the NSH app (only a bin/else-desktop
+		# executable) keeps the newer app published rather than failing.
+		warn "$APP keeps the newer app; the next update publishes this installation's app again"
+		return
+	fi
+	python3 "$SRC/scripts/macos_app.py" --bundle "$APP_CURRENT/app/else.bot.app" --app "$APP" \
+		--home "$ELSE_HOME" || status=$?
 	case "$status" in
 	0) ;;
 	3)
@@ -1289,14 +1461,7 @@ macos_prerequisites() {
 		xcode-select --install >/dev/null 2>&1 || true
 		die "install the Xcode command line tools (a dialog was opened), then run the installer again"
 	fi
-	if want_app; then
-		# GPUI compiles its Metal shaders at build time, which needs Xcode itself.
-		xcrun -sdk macosx -f metal >/dev/null 2>&1 ||
-			die "the Metal compiler is missing: install Xcode, run 'sudo xcode-select -s /Applications/Xcode.app' and 'xcodebuild -downloadComponent MetalToolchain', then run the installer again"
-		ok "Xcode with the Metal compiler"
-	else
-		ok "command line tools"
-	fi
+	ok "command line tools"
 }
 
 NO_MSB=0
@@ -1344,6 +1509,9 @@ stage2() {
 	if [ "$DISTRO" = macos ]; then
 		macos_prerequisites
 	else
+		if want_app && ! desktop_platform_supported; then
+			die "the desktop app needs GTK 4.14 or later (Debian 13, Ubuntu 24.04 or newer), which $DISTRO_NAME does not have; install or update the server alone with --server-only and use the app on another machine"
+		fi
 		linux_packages
 		if want_server; then linux_access; fi
 	fi

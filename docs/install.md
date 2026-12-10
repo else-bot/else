@@ -4,7 +4,7 @@
 
 | Host | Supported |
 | --- | --- |
-| Linux | Debian 12+, Ubuntu 24.04+, Arch Linux or Omarchy, on AMD64 or ARM64 |
+| Linux | Debian 12+, Ubuntu 24.04+, Arch Linux or Omarchy, on AMD64 or ARM64. The app needs GTK 4.14 and WebKitGTK 6.0: Debian 13+, Ubuntu 24.04+, Arch Linux or Omarchy; on Debian 12 install the server alone (`--server-only`) |
 | macOS | Apple silicon. Git is required, and Python 3 is needed for the app bundle |
 
 Bot computers on Linux need access to `/dev/kvm`. On macOS they use Apple's Hypervisor framework.
@@ -29,7 +29,7 @@ The installer picks the newest stable release, downloads its binaries into `~/.e
 
 | Flag | Effect |
 | --- | --- |
-| `--from-source` | Always build locally. Needs Rust and a C toolchain, plus Xcode's Metal toolchain for the macOS app |
+| `--from-source` | Always build locally. Needs Rust and a C toolchain; the installer also fetches the pinned NSH CLI to package the app (on Linux with clang and the GTK 4 and WebKitGTK 6.0 development packages, which it installs) |
 | `--version X.Y.Z` | Install a specific release |
 
 The installer asks before it installs missing system packages, and asks whether to start the server at login. Server installs also get Microsandbox and the bot computer image. App-only installs need neither, and need no provider CLI.

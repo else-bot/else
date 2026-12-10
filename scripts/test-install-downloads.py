@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 import release_binaries
 
@@ -25,10 +26,17 @@ source "$TEST_INSTALLER"
 detect_platform() {
     DISTRO="$TEST_DISTRO"
     DISTRO_NAME=fixture
+    DISTRO_VERSION="${TEST_DISTRO_VERSION:-}"
+    DISTRO_ID="${TEST_DISTRO_ID:-$TEST_DISTRO}"
     OS=Linux
     ARCH="$TEST_ARCH"
 }
 linux_packages() { apt_packages > "$TEST_PACKAGES"; }
+# The GTK 4 a derivative's archive offers, for the app's platform check.
+if [ -n "${TEST_GTK:-}" ]; then
+    apt-cache() { printf '  Candidate: %s\n' "$TEST_GTK"; }
+    dpkg() { [ "$(printf '%s\n%s\n' "$4" "$2" | sort -V | head -1)" = "$4" ]; }
+fi
 ensure_bootstrap_tools() { command -v git curl >/dev/null; }
 if [ "${TEST_SERVER:-0}" = 1 ]; then
     linux_access() { :; }
@@ -65,6 +73,57 @@ def executable(path, text):
     path.chmod(0o755)
 
 
+def desktop_app(root, platform, version):
+    """What `nsh package` writes for PLATFORM: the bundle or the Linux directory."""
+    if platform.startswith("macos"):
+        app = root / "else.bot.app"
+        executable(app / "Contents/MacOS/elsebot", "#!/bin/sh\n")
+        (app / "Contents/Info.plist").write_bytes(plistlib.dumps({
+            "CFBundleIdentifier": "bot.else.desktop", "CFBundleExecutable": "elsebot",
+            "CFBundleShortVersionString": version}))
+    else:
+        app = root / "else.bot"
+        executable(app / "elsebot", "#!/bin/sh\n")
+        (app / "nsh").mkdir()
+        (app / "nsh/app.json").write_text(json.dumps({"name": "else.bot", "id": "bot.else.desktop", "version": version}))
+    return app
+
+
+# `nsh package` for the source builds: records the build beside Cargo's and
+# writes the app for its target at the version it is given.
+FAKE_NSH = r'''#!/usr/bin/env python3
+import json, os, plistlib, sys
+from pathlib import Path
+if sys.argv[1:] == ["--version"]:
+    print("nsh 0.9.0")
+    sys.exit()
+args = sys.argv[1:]
+value = lambda flag, default=None: args[args.index(flag) + 1] if flag in args else default
+build = Path(os.environ["CARGO_TARGET_DIR"]).parent
+build.mkdir(parents=True, exist_ok=True)
+with open(build / "compiled", "a") as compiled:
+    compiled.write("else-desktop\n")
+with open(build / "nsh-calls", "a") as calls:
+    calls.write(" ".join(args) + "\n")
+version = value("--app-version") or json.loads(Path("nsh.json").read_text())["version"]
+out = Path(value("-o"))
+if value("--target") == "macos":
+    app = out / "else.bot.app/Contents"
+    (app / "MacOS").mkdir(parents=True)
+    (app / "MacOS/elsebot").write_text("#!/bin/sh\n")
+    (app / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "bot.else.desktop",
+        "CFBundleExecutable": "elsebot", "CFBundleShortVersionString": version}))
+    runner = app / "MacOS/elsebot"
+else:
+    app = out / "else.bot"
+    (app / "nsh").mkdir(parents=True)
+    (app / "nsh/app.json").write_text(json.dumps({"id": "bot.else.desktop", "version": version}))
+    runner = app / "elsebot"
+    runner.write_text("#!/bin/sh\n")
+runner.chmod(0o755)
+'''
+
+
 class Downloads(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -82,8 +141,10 @@ class Downloads(unittest.TestCase):
             shutil.copy2(ROOT / "scripts" / name, self.repo / "scripts" / name)
         shutil.copytree(ROOT / "media", self.repo / "media")
         (self.repo / "install.sh").write_text(TAGGED_INSTALLER)
+        (self.repo / "apps/desktop").mkdir(parents=True)
         for version in VERSIONS:
             (self.repo / "Cargo.toml").write_text(f'[workspace.package]\nversion = "{version}"\n')
+            (self.repo / "apps/desktop/nsh.json").write_text(json.dumps({"name": "else.bot", "version": version}))
             self.git("add", "-A")
             self.git("commit", "-qm", version)
             self.git("tag", f"v{version}")
@@ -127,7 +188,8 @@ class Downloads(unittest.TestCase):
                                 ELSE_REPO=str(self.repo), ELSE_RELEASES_URL=f"http://127.0.0.1:{server.server_port}/releases",
                                 ELSE_INSTALL_NO_SYSTEMD="1", ELSE_AUTOSTART="0",
                                 TEST_INSTALLER=str(ROOT / "install.sh"), TEST_DISTRO="debian", TEST_ARCH="x86_64",
-                                TEST_ACTION="main", TEST_COMPONENTS="both", TEST_PACKAGES=str(self.root / "packages"))
+                                TEST_ACTION="main", TEST_COMPONENTS="both", TEST_PACKAGES=str(self.root / "packages"),
+                                TEST_SCRIPTS=str(ROOT / "scripts"))
         for key in ("ELSE_VERSION", "ELSE_INSTALL_STAGE", "ELSE_INSTALL_TEST_CACHE", "ELSE_INSTALL_TEST_PROFILE"):
             self.environment.pop(key, None)
 
@@ -135,13 +197,19 @@ class Downloads(unittest.TestCase):
         return subprocess.run(["git", *args], cwd=self.repo, capture_output=True, check=True, text=True)
 
     def assets(self, version, binary_version=None):
+        built = binary_version or version
         source = self.root / f"bin-{version}"
-        for name in release_binaries.BINARIES:
-            executable(source / name, f"#!/bin/sh\nprintf '%s\\n' '{name} {binary_version or version}'\n")
+        shutil.rmtree(source, ignore_errors=True)
+        api = source / "else-api"
+        executable(api, f"#!/bin/sh\nprintf '%s\\n' 'else-api {built}'\n")
         output = self.root / f"releases/download/v{version}"
-        with contextlib.redirect_stdout(io.StringIO()):
+        # A build of another version is packaged as if it were this one.
+        with contextlib.redirect_stdout(io.StringIO()), \
+                patch.object(release_binaries, "desktop_version", return_value=version):
             for platform in release_binaries.PLATFORMS:
-                release_binaries.package(version, platform, source, output)
+                release_binaries.package_api(version, platform, api, output)
+                app = desktop_app(source / platform, platform, built)
+                release_binaries.package_desktop(version, platform, app, output)
         release_binaries.release_assets(version, output)
 
     def run_installer(self, *args, success=True, before_action="", **environment):
@@ -207,20 +275,87 @@ class Downloads(unittest.TestCase):
     def test_macos_app_bundle_has_installation_owner(self):
         self.run_installer("--yes", "--app-only", "--version", "0.0.2", TEST_DISTRO="macos", TEST_ARCH="aarch64")
         app = self.installation / "Applications/else.bot.app/Contents"
-        self.assertTrue((app / "MacOS/else-desktop").is_file())
+        self.assertTrue((app / "MacOS/elsebot").is_file())
         info = plistlib.loads((app / "Info.plist").read_bytes())
-        self.assertEqual(info["CFBundleIconFile"], "else-bot.icns")
-        self.assertEqual((app / "Resources/else-bot.icns").read_bytes(),
-                         (ROOT / "media/branding/icons/else-bot.icns").read_bytes())
-        self.assertEqual(json.loads((app / "Resources/installation.json").read_text())["home"], str(self.installation))
+        self.assertEqual(info["CFBundleIdentifier"], "bot.else.desktop")
+        self.assertEqual(json.loads((app / "Resources/installation.json").read_text())["home"], str(self.installation.resolve()))
+        self.assertTrue((self.installation / "versions/0.0.2/app/else.bot.app/Contents/MacOS/elsebot").is_file())
+        self.assertFalse((self.installation / "versions/0.0.2/app/else.bot.app/Contents/Resources").exists(),
+                         "the release keeps the bundle as built; only the published copy names its owner")
         self.assertFalse((self.installation / "toolchain").exists())
+
+    def test_macos_app_replaces_the_gpui_app_this_installation_published(self):
+        app = self.installation / "Applications/else.bot.app"
+        (app / "Contents/MacOS").mkdir(parents=True)
+        (app / "Contents/MacOS/else-desktop").write_text("the GPUI app")
+        (app / "Contents/Resources").mkdir()
+        (app / "Contents/Resources/installation.json").write_text(json.dumps({"home": str(self.installation)}))
+        (self.installation / "config").mkdir(parents=True)
+        (self.installation / "config/desktop.servers.json").write_text("saved servers")
+        self.run_installer("--yes", "--app-only", "--version", "0.0.2", TEST_DISTRO="macos", TEST_ARCH="aarch64")
+        self.assertEqual(sorted(path.name for path in (app / "Contents/MacOS").iterdir()), ["elsebot"])
+        self.assertEqual(json.loads((app / "Contents/Resources/installation.json").read_text())["home"],
+                         str(self.installation.resolve()))
+        self.assertEqual((self.installation / "config/desktop.servers.json").read_text(), "saved servers")
+
+    def test_linux_app_is_unpacked_with_its_launcher(self):
+        self.run_installer("--yes", "--app-only", "--version", "0.0.2")
+        release = self.installation / "versions/0.0.2"
+        self.assertEqual(json.loads((release / "app/else.bot/nsh/app.json").read_text())["version"], "0.0.2")
+        launcher = subprocess.run([str(self.installation / "bin/else-desktop"), "--version"],
+                                  capture_output=True, text=True, check=True)
+        self.assertEqual(launcher.stdout, "else-desktop 0.0.2\n")
+        runner = release / "app/else.bot/elsebot"
+        runner.write_text("#!/bin/sh\necho \"runner $ELSE_HOME\"\n")
+        result = subprocess.run([str(self.installation / "bin/else-desktop")], capture_output=True, text=True,
+                                check=True, env=dict(self.environment, ELSE_HOME="/fixture/home"))
+        self.assertEqual(result.stdout, "runner /fixture/home\n")
+
+    def test_desktop_app_is_refused_on_linux_without_gtk_4_14(self):
+        for distro, version in (("debian", "12"), ("ubuntu", "22.04")):
+            with self.subTest(distro=distro):
+                result = self.run_installer("--yes", "--app-only", "--version", "0.0.2", success=False,
+                                            TEST_DISTRO=distro, TEST_DISTRO_VERSION=version)
+                self.assertIn("GTK 4.14", result.stderr)
+                self.assertFalse((self.installation / "versions/0.0.2").exists())
+
+    def test_a_derivative_is_judged_by_the_gtk_its_archive_offers(self):
+        # Mint 22 numbers its own releases but is built on Ubuntu 24.04.
+        self.run_installer("--yes", "--app-only", "--version", "0.0.2", TEST_DISTRO="ubuntu",
+                           TEST_DISTRO_ID="linuxmint", TEST_DISTRO_VERSION="22.1", TEST_GTK="4.14.2+ds-1ubuntu1")
+        self.assertTrue((self.installation / "versions/0.0.2/bin/else-desktop").is_file())
+        # MX 23 is built on Debian 12.
+        result = self.run_installer("--yes", "--app-only", "--version", "0.0.1", success=False, TEST_DISTRO="debian",
+                                    TEST_DISTRO_ID="mx", TEST_DISTRO_VERSION="23", TEST_GTK="4.8.3+ds-2")
+        self.assertIn("GTK 4.14", result.stderr)
+        self.assertFalse((self.installation / "versions/0.0.1").exists())
 
     def test_linux_launcher_has_icon(self):
         self.run_installer("--yes", "--app-only", "--version", "0.0.2")
         share = self.home / ".local/share"
-        self.assertIn("Icon=else-bot\n", (share / "applications/else-bot.desktop").read_text())
+        # Named after the app's id: notifications and the launcher badge name it.
+        launcher = (share / "applications/bot.else.desktop.desktop").read_text()
+        self.assertIn("Icon=else-bot\n", launcher)
+        self.assertIn("StartupWMClass=bot.else.desktop\n", launcher)
         self.assertEqual((share / "icons/hicolor/scalable/apps/else-bot.svg").read_bytes(),
                          (ROOT / "media/branding/else-bot.svg").read_bytes())
+
+    def test_linux_update_replaces_the_earlier_launcher(self):
+        applications = self.home / ".local/share/applications"
+        applications.mkdir(parents=True)
+        earlier = applications / "else-bot.desktop"
+        earlier.write_text(f"[Desktop Entry]\nExec={self.installation}/bin/elsebot desktop\n")
+        self.run_installer("--yes", "--app-only", "--version", "0.0.2")
+        self.assertFalse(earlier.exists())
+        self.assertTrue((applications / "bot.else.desktop.desktop").is_file())
+
+    def test_linux_update_keeps_another_installations_launcher(self):
+        applications = self.home / ".local/share/applications"
+        applications.mkdir(parents=True)
+        other = applications / "else-bot.desktop"
+        other.write_text("[Desktop Entry]\nExec=/another/bin/elsebot desktop\n")
+        self.run_installer("--yes", "--app-only", "--version", "0.0.2")
+        self.assertEqual(other.read_text(), "[Desktop Entry]\nExec=/another/bin/elsebot desktop\n")
 
     def test_update_keeps_previous_version(self):
         self.run_installer("--yes", "--app-only", "--version", "0.0.1")
@@ -252,7 +387,7 @@ class Downloads(unittest.TestCase):
 
     def test_server_update_keeps_app_and_macos_publication(self):
         self.install_both(TEST_DISTRO="macos", TEST_ARCH="aarch64")
-        app = self.installation / "Applications/else.bot.app/Contents/MacOS/else-desktop"
+        app = self.installation / "Applications/else.bot.app/Contents/MacOS/elsebot"
         original = app.read_bytes()
         app_pointer_time = (self.installation / "app-current").lstat().st_mtime_ns
         desktop_link_time = (self.installation / "bin/else-desktop").lstat().st_mtime_ns
@@ -459,6 +594,7 @@ printf '%s\\n' "$ELSE_INSTALL_STAGE" > "$TEST_PHASE"
                         missing, "0.0.2", "linux-amd64")
                     (self.root / "releases/download/v0.0.2" / name).unlink()
                     shutil.rmtree(self.installation / "versions", ignore_errors=True)
+                    (self.installation / "build/compiled").unlink(missing_ok=True)
                     self.run_installer("--yes", f"--{components}-only" if components != "both" else "--both",
                                        "--version", "0.0.2", TEST_SERVER="1")
                     self.assertEqual({path.name for path in (self.installation / "versions/0.0.2/bin").iterdir()},
@@ -466,12 +602,12 @@ printf '%s\\n' "$ELSE_INSTALL_STAGE" > "$TEST_PHASE"
                     self.assertEqual(set((self.installation / "build/compiled").read_text().split()), selected)
                     packages = (self.root / "packages").read_text().split()
                     self.assertIn("build-essential", packages)
-                    self.assertEqual("libxkbcommon-dev" in packages, components != "server")
+                    self.assertEqual("libgtk-4-dev" in packages, components != "server")
 
     def test_failed_fallback_build_preserves_current_installation(self):
         self.run_installer("--yes", "--app-only", "--version", "0.0.1")
         self.source_toolchain()
-        executable(self.installation / "toolchain/cargo/bin/cargo", "#!/bin/sh\necho 'build failed' >&2\nexit 1\n")
+        executable(self.installation / "toolchain/nsh-0.9.0/bin/nsh", '#!/bin/sh\n[ "$1" != --version ] || { echo "nsh 0.9.0"; exit; }\necho "build failed" >&2\nexit 1\n')
         (self.root / "releases/download/v0.0.2/SHA256SUMS").unlink()
         result = self.run_installer("--yes", "--app-only", "--version", "0.0.2", success=False)
         self.assertIn("build failed", result.stderr)
@@ -492,17 +628,19 @@ printf '%s\\n' "$ELSE_INSTALL_STAGE" > "$TEST_PHASE"
                     self.assertFalse((self.installation / "build/compiled").exists())
                     self.assertFalse((self.installation / "versions/0.0.2").exists())
 
-    def test_macos_fallback_checks_metal_before_building_the_app(self):
+    def test_macos_fallback_packages_the_app_with_nsh(self):
         self.source_toolchain()
         (self.root / "releases/download/v0.0.2/SHA256SUMS").unlink()
         tools = self.root / "tools"
         executable(tools / "xcode-select", "#!/bin/sh\necho /fixture/Xcode\n")
-        executable(tools / "xcrun", '#!/bin/sh\nprintf "%s\\n" "$*" >> "$TEST_XCRUN"\n')
-        calls = self.root / "xcrun-calls"
         self.run_installer("--yes", "--app-only", "--version", "0.0.2", TEST_DISTRO="macos",
-                           TEST_ARCH="aarch64", TEST_XCRUN=str(calls), PATH=f"{tools}:{os.environ['PATH']}")
-        self.assertEqual(calls.read_text().strip(), "-sdk macosx -f metal")
+                           TEST_ARCH="aarch64", PATH=f"{tools}:{os.environ['PATH']}")
         self.assertEqual(self.pointer("app-current"), Path("versions/0.0.2"))
+        calls = (self.installation / "build/nsh-calls").read_text().split()
+        self.assertEqual(calls[:3], ["package", "--target", "macos"])
+        self.assertEqual(calls[-2:], ["--app-version", "0.0.2"])
+        app = self.installation / "Applications/else.bot.app/Contents"
+        self.assertEqual(plistlib.loads((app / "Info.plist").read_bytes())["CFBundleShortVersionString"], "0.0.2")
 
     def legacy_download_installer(self):
         (self.repo / "install.sh").write_text('''
@@ -561,6 +699,7 @@ esac
     def source_toolchain(self):
         toolchain = self.installation / "toolchain/cargo/bin"
         executable(toolchain / "rustc", "#!/bin/sh\necho 'rustc 1.99.1'\n")
+        executable(self.installation / "toolchain/nsh-0.9.0/bin/nsh", FAKE_NSH)
         executable(toolchain / "cargo", r'''#!/bin/bash
 set -eu
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
@@ -601,8 +740,9 @@ echo used >> "$ELSE_HOME/wrapper-calls"
         for variable in variables:
             with self.subTest(wrapper=variable):
                 commit = self.commit_main(variable)
-                self.run_installer("--yes", "--app-only", "--channel", "dev", **{variable: str(wrapper)})
-                self.assertEqual(self.pointer("app-current"), Path(f"versions/dev-{commit}"))
+                self.run_installer("--yes", "--server-only", "--channel", "dev", TEST_SERVER="1",
+                                   **{variable: str(wrapper)})
+                self.assertEqual(self.pointer("server-current"), Path(f"versions/dev-{commit}"))
         self.assertEqual((self.installation / "wrapper-calls").read_text().split(), ["used"] * len(variables))
 
     @unittest.skipUnless(shutil.which("cargo") and shutil.which("rustc"), "Rust toolchain required")
@@ -639,7 +779,7 @@ source "$TEST_INSTALLER"
 SRC="$TEST_SOURCE"
 RUSTUP_HOME="$TEST_RUSTUP_HOME"
 ensure_rust() { :; }
-build_release dev-0000000000000000000000000000000000000000 "$BIN" else-api
+build_release dev-0000000000000000000000000000000000000000 "$ELSE_HOME" else-api
 '''], env=environment, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertTrue((destination / "else-api").is_file())
@@ -652,6 +792,18 @@ build_release dev-0000000000000000000000000000000000000000 "$BIN" else-api
         self.git("add", "-A")
         self.git("commit", "-qm", message)
         return self.git("rev-parse", "HEAD").stdout.strip()
+
+    def test_a_dev_build_is_named_after_the_branch_it_tops(self):
+        self.source_toolchain()
+        main = self.commit_main("on main")
+        result = self.run_installer("--yes", "--app-only", "--channel", "dev")
+        self.assertIn(f"checked out main@{main[:7]}", result.stdout)
+
+        self.git("checkout", "-qb", "t3/feature")
+        feature = self.commit_main("on a feature branch")
+        result = self.run_installer("--yes", "--app-only", "--version", f"dev-{feature}")
+        self.assertIn(f"checked out t3/feature@{feature[:7]}", result.stdout)
+        self.assertNotIn("main@", result.stdout)
 
     def test_dev_channel_builds_each_main_commit_and_is_remembered(self):
         self.run_installer("--yes", "--app-only", "--version", "0.0.2")

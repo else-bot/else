@@ -10,19 +10,22 @@ import { Composer } from "../components/Composer";
 import { Line } from "../components/Lines";
 import { WaitsTray } from "../components/Waits";
 import { nav } from "../nav";
-import { useScope } from "../scope";
+import { useScope } from "else-native/scope";
 
 const EMPTY: ChatState = {
   status: "loading",
   problem: null,
   lines: [],
   busy: false,
+  stop: "hidden",
+  notice: null,
   composer: {
     sending: false,
     problem: null,
     attachNotice: null,
     files: [],
     uploaded: true,
+    removed: null,
     quoteTitle: null,
     quotePreview: null,
   },

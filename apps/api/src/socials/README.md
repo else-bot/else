@@ -30,7 +30,7 @@ Incoming social turns have restricted grants, read only their triggering destina
 ## Add the owner experience
 
 1. Add a new database migration for any provider constraints or stored fields. Do not edit a released migration.
-2. Extend the desktop provider representation and token help in `apps/desktop/src/api/socials.rs`. Reuse the inline `SocialsView` for the private credential step and connection management. Triggers appear in each bot's sidebar.
+2. Extend the desktop provider representation and token help in `crates/native/src/settings/socials.rs`, shown by `apps/desktop/app/settings/SocialsPane.tsx` and `apps/desktop/app/cards/SocialCard.tsx`. Reuse them for the private credential step and connection management. Triggers appear in each bot's sidebar.
 3. Explain whose bot identity the token authenticates, what the API uses it for, and the platform's access limits. Keep credentials out of chat, task-secret storage, discovery, errors, and event metadata.
 4. If a new operation is needed, extend the typed command, its schema and capability catalog, and approval classification together. Keep provider tool inventories consistent with MCP discovery.
 

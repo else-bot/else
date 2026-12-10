@@ -7,7 +7,7 @@ import { Input, NavPage } from "nsh/base";
 import { type ContextMessage, type MatchView, Search, type SearchView } from "else-native";
 import { Footnote, Group, Section, separated } from "../components/Grouped";
 import { nav } from "../nav";
-import { message, useScope } from "../scope";
+import { message, useScope } from "else-native/scope";
 
 const IDLE: SearchView = { note: "Search this chat's messages.", header: null, matches: [], footer: null };
 

@@ -5,7 +5,7 @@
 import { Scroll, Text, View } from "nsh";
 import { NavPage } from "nsh/base";
 import { BotModel, type ModelState, type OptionItem, type PickList } from "else-native";
-import { useScope } from "../scope";
+import { useScope } from "else-native/scope";
 import { Footnote, OptionRow, Section, separated } from "../components/Grouped";
 import { nav } from "../nav";
 

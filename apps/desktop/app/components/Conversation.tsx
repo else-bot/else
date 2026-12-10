@@ -1,0 +1,209 @@
+// The selected bot's conversation: its header (Find, the details toggle),
+// the transcript at reading width, streaming in, the waits tray and the
+// composer. The chat's state is Rust's (`Chats`); this pane shows it.
+import { type Accessor, cleanup, computed, effect, keymap, List, type ListRef, Text, untracked, View } from "nsh";
+import { BotAvatar, type BotItem, type ChatLine, type ChatState, Chats } from "else-native";
+import { bots } from "else-native/session";
+import { useScope } from "else-native/scope";
+import { details, finding, focusComposer, loadOlder, toggleDetails, toggleFind } from "../store";
+import { alertProblem } from "../ui/Dialog";
+import { IconButton } from "../ui/Button";
+import { controlling } from "../computer";
+import { Composer } from "./Composer";
+import { HandoffBar } from "./HandoffBar";
+import { FindBar } from "./FindBar";
+import { PauseStrip } from "./PauseStrip";
+import { Line } from "./Lines";
+import { flash, revealRequest } from "./reveal";
+import { WaitsTray } from "./Waits";
+import { keepWarm } from "./warm";
+
+const EMPTY: ChatState = {
+  status: "loading",
+  problem: null,
+  lines: [],
+  busy: false,
+  stop: "hidden",
+  notice: null,
+  composer: {
+    sending: false,
+    problem: null,
+    attachNotice: null,
+    files: [],
+    uploaded: true,
+    removed: null,
+    quoteTitle: null,
+    quotePreview: null,
+  },
+};
+
+/** Opens `bot`'s chat while the calling component lives; its state, live.
+ * A reply is read once its end shows in the transcript (`Chats.seeing`). */
+export function useChat(bot: string): Accessor<ChatState> {
+  const chat = useScope(
+    () => Chats.openReadWhenSeen(bot),
+    (lease) => Chats.state(lease),
+    (lease) => Chats.close(lease),
+    EMPTY,
+  );
+  return computed(() => {
+    const problem = chat.failed();
+    return problem ? { ...EMPTY, status: "failed", problem } : chat.state();
+  });
+}
+
+/** Where the bot stands, under its name in the header, as the GPUI app
+ * writes it: waiting on the owner, working, or at rest. */
+function state(bot: BotItem | undefined): string {
+  if (!bot) return "";
+  if (bot.needsYou) return "Waiting for you";
+  if (bot.working) return "Working";
+  return bot.main ? "Main assistant" : "Idle";
+}
+
+export function Conversation(props: { bot: string }) {
+  const chat = useChat(props.bot);
+  // The chat stays open after switching away, to show at once again; its
+  // transcript is no longer in view.
+  keepWarm(props.bot);
+  cleanup(() => Chats.seeing(props.bot, false).catch(() => {}));
+  const record = computed(() => bots().find((b) => b.id === props.bot));
+  const name = () => record()?.name ?? "";
+  return (
+    <View class="flex-1 bg-background">
+      <View class="h-14 flex-row items-center gap-2.5 border-b border-border pr-3 pl-5">
+        <If when={record()}>
+          {(bot) => <BotAvatar shape={bot().avatarShape} color={bot().avatarColor} size={28} live working={bot().working} />}
+        </If>
+        <View class="flex-1">
+          <Text role="header" class="line-clamp-1 text-base font-semibold text-foreground">
+            {name()}
+          </Text>
+          <Text class="line-clamp-1 text-xs text-muted-foreground">{state(record())}</Text>
+        </View>
+        {/* While the details show, these sit in their header, as in the GPUI app. */}
+        <If when={!details()}>
+          <IconButton icon="search" label="Find in conversation" shortcut="mod+f" selected={finding()} onPress={toggleFind} />
+          <IconButton
+            icon="panel-right"
+            label="Bot details"
+            shortcut="mod+shift+b"
+            onPress={toggleDetails}
+            testID="toggle-details"
+          />
+        </If>
+      </View>
+      <View class="relative flex-1">
+        <If
+          when={chat().status === "ready"}
+          else={
+            <View class="flex-1 items-center justify-center px-6">
+              <Text class="text-center text-[13px] text-muted-foreground">
+                {chat().status === "failed" ? (chat().problem ?? "") : "Loading…"}
+              </Text>
+            </View>
+          }
+        >
+          <Transcript bot={props.bot} lines={chat().lines} />
+        </If>
+        {/* Floats over the transcript's top right, as in the GPUI app. */}
+        <If when={finding()}>
+          <FindBar bot={props.bot} />
+        </If>
+      </View>
+      <If when={chat().notice}>
+        {(notice) => (
+          <View class="items-center px-6 pb-1">
+            <Text class="text-center text-xs text-destructive">{notice()}</Text>
+          </View>
+        )}
+      </If>
+      <PauseStrip />
+      <WaitsTray bot={props.bot} name={name()} />
+      <HandoffBar bot={props.bot} name={name()} />
+      <Composer bot={props.bot} state={chat()} />
+    </View>
+  );
+}
+
+function Transcript(props: { bot: string; lines: ChatLine[] }) {
+  let list: ListRef | undefined;
+  // What is selected in the transcript and the message it starts in:
+  // Primary+Shift+C replies to that passage, as in the GPUI app.
+  let selected: { text: string; key: string | number | undefined } = { text: "", key: undefined };
+  const replyToSelection = () => {
+    const line = props.lines.find((l) => l.key === selected.key);
+    if (!line || selected.text.trim() === "" || (line.kind !== "bot" && line.kind !== "owner")) return;
+    Chats.replyToPassage(props.bot, line.id, selected.text).then(focusComposer, alertProblem("Couldn't reply to this passage"));
+  };
+  // Find asked for a message Rust has made part of the transcript: bring it
+  // near the middle and flash it.
+  effect(() => {
+    const asked = revealRequest();
+    if (!asked || asked.bot !== props.bot) return;
+    const index = untracked(() => props.lines.findIndex((line) => line.id === asked.item));
+    if (index < 0 || !list) return;
+    list.scrollToIndex({ index, viewPosition: 0.4, animated: true });
+    flash(asked.item);
+  });
+  return (
+    <View
+      selectable
+      onSelectionChange={({ text, anchor }) => {
+        selected = { text, key: anchor?.key };
+      }}
+      class="flex-1"
+    >
+      <If when={!controlling()}>
+        <PassageKeys onReply={replyToSelection} />
+      </If>
+      <List
+        ref={(node: ListRef) => {
+          list = node;
+        }}
+        each={props.lines}
+        keyExtractor={(line) => line.key}
+        estimatedItemSize={80}
+        initialScrollAtEnd
+        alignment="bottom"
+        maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 80 }}
+        onLoadMoreAtStart={() => loadOlder(props.bot)}
+        onViewableItemsChange={({ changed }) => {
+          // The hairline after the latest reply: its reply's end is in view.
+          const end = changed.find((token) => token.key === "end");
+          if (end) Chats.seeing(props.bot, end.isViewable).catch(() => {});
+        }}
+        class="flex-1"
+        contentClass="py-4"
+        empty={
+          <View class="items-center py-16">
+            <Text class="text-[13px] text-muted-foreground">No messages yet. Say hello.</Text>
+          </View>
+        }
+      >
+        {(line) => (
+          <View class="w-full items-center px-6">
+            <View class="w-full max-w-[760px]">
+              <Line bot={props.bot} line={line()} />
+            </View>
+          </View>
+        )}
+      </List>
+    </View>
+  );
+}
+
+/** The pane while no bot is selected. */
+export function NoConversation() {
+  return (
+    <View class="flex-1 items-center justify-center bg-background">
+      <Text class="text-[13px] text-muted-foreground">Select a bot to start a conversation.</Text>
+    </View>
+  );
+}
+
+/** Primary+Shift+C, while the keys are the app's. */
+function PassageKeys(props: { onReply: () => void }) {
+  keymap.bind("mod+shift+c", () => props.onReply(), { when: "always" });
+  return null;
+}

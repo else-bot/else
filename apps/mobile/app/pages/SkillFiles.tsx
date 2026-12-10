@@ -5,7 +5,7 @@ import { Button, NavPage } from "nsh/base";
 import { Cards, type SkillFileItem, type SkillFiles as Files } from "else-native";
 import { Card, Chevron, Section, separated } from "../components/Grouped";
 import { nav } from "../nav";
-import { message } from "../scope";
+import { message } from "else-native/scope";
 
 type Load = { kind: "loading" } | { kind: "failed"; message: string } | { kind: "loaded"; files: Files };
 

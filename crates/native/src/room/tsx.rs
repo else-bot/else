@@ -49,6 +49,27 @@ impl Chats {
         super::open(parse_id(&bot, "bot")?)
     }
 
+    /// Opens `bot`'s chat as `open` does, read by sight: a reply is read
+    /// only once its end shows (`seeing`) while the window has the focus,
+    /// and a "New messages" divider sits above what was unread.
+    pub fn open_read_when_seen(bot: String, _cx: &mut ModuleCx) -> Result<Lease, String> {
+        super::open_read_when_seen(parse_id(&bot, "bot")?)
+    }
+
+    /// Keeps `bot`'s chat open after its page goes, as the most recently
+    /// used of the few kept warm, so showing it again draws it at once;
+    /// also for the bot the pointer rests on.
+    pub fn keep_warm(bot: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        super::warm::keep_warm(parse_id(&bot, "bot")?)
+    }
+
+    /// Whether the transcript's `"end"` line, after the latest reply, is
+    /// in view.
+    pub fn seeing(bot: String, shown: bool, _cx: &mut ModuleCx) -> Result<(), String> {
+        room(parse_id(&bot, "bot")?)?.seeing(shown);
+        Ok(())
+    }
+
     /// Closes the page's `lease`; the last closes the chat. A lease closed
     /// already, or from before a switch of servers, closes nothing.
     pub fn close(lease: Lease, _cx: &mut ModuleCx) {
@@ -68,6 +89,13 @@ impl Chats {
         room(parse_id(&bot, "bot")?)?.send(text).await
     }
 
+    /// Sends `text` alone, without the composer's files or quote: what the
+    /// owner typed on a question card instead of picking an answer. It
+    /// skips the card as a new message does; whether the server took it.
+    pub async fn send_answer(bot: String, text: String) -> Result<bool, String> {
+        room(parse_id(&bot, "bot")?)?.send_answer(text).await
+    }
+
     /// The owner changed the message: forgets why the last send failed.
     pub fn edited(bot: String, _cx: &mut ModuleCx) -> Result<(), String> {
         room(parse_id(&bot, "bot")?)?.edited();
@@ -84,6 +112,19 @@ impl Chats {
     pub fn reply_to(bot: String, item: Option<String>, _cx: &mut ModuleCx) -> Result<(), String> {
         let item = item.map(|id| parse_id(&id, "message")).transpose()?;
         room(parse_id(&bot, "bot")?)?.reply_to(item);
+        Ok(())
+    }
+
+    /// Replies to `passage`, the part of message `item` the owner selected,
+    /// with the next message.
+    pub fn reply_to_passage(
+        bot: String,
+        item: String,
+        passage: String,
+        _cx: &mut ModuleCx,
+    ) -> Result<(), String> {
+        let item = parse_id(&item, "message")?;
+        room(parse_id(&bot, "bot")?)?.reply_to_passage(item, &passage);
         Ok(())
     }
 
@@ -110,6 +151,29 @@ impl Chats {
         Ok(())
     }
 
+    /// Loads the stretch of messages a `"gap"` line stands for: the
+    /// line's `id`.
+    pub fn load_gap(bot: String, above: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        let above = above
+            .parse()
+            .map_err(|_| format!("{above} is not a gap."))?;
+        room(parse_id(&bot, "bot")?)?.load_gap(above)
+    }
+
+    /// Opens or folds the `"quiet"` line with key `key`.
+    pub fn toggle_quiet(bot: String, key: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        room(parse_id(&bot, "bot")?)?.toggle_quiet(&key)
+    }
+
+    /// Makes message `item` (at `seq`) part of the transcript, loading the
+    /// messages around it when needed and opening the run it is in;
+    /// resolves once its line is in the transcript, keyed by `item`.
+    pub async fn reveal(bot: String, item: String, seq: f64) -> Result<(), String> {
+        let item = parse_id(&item, "message")?;
+        let room = room(parse_id(&bot, "bot")?)?;
+        room.reveal(item, seq as i64).await
+    }
+
     /// Picks photos (`"photos"`) or files (`"files"`) for the next message
     /// and uploads them at once.
     pub async fn attach(bot: String, from: String) -> Result<(), String> {
@@ -123,11 +187,48 @@ impl Chats {
         Ok(())
     }
 
-    /// Takes a picked file out of the next message.
+    /// Adds a pasted or dropped file, with its bytes, to the next message;
+    /// a picture without a name is named `image_N`.
+    pub fn attach_data(
+        bot: String,
+        name: String,
+        media_type: String,
+        data: Vec<u8>,
+        _cx: &mut ModuleCx,
+    ) -> Result<(), String> {
+        room(parse_id(&bot, "bot")?)?.attach_data(name, media_type, data);
+        Ok(())
+    }
+
+    /// Adds the local files of `uris` (`file:` URLs) to the next message.
+    pub fn attach_paths(bot: String, uris: Vec<String>, _cx: &mut ModuleCx) -> Result<(), String> {
+        room(parse_id(&bot, "bot")?)?.attach_paths(uris)
+    }
+
+    /// Takes a picked file out of the next message; `undoRemove` puts it
+    /// back.
     pub fn remove_file(bot: String, file: String, _cx: &mut ModuleCx) -> Result<(), String> {
         let file = parse_id(&file, "file")?;
         room(parse_id(&bot, "bot")?)?.remove_file(file);
         Ok(())
+    }
+
+    /// Puts back the file last taken out of the next message, where it was.
+    pub fn undo_remove(bot: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        room(parse_id(&bot, "bot")?)?.undo_remove();
+        Ok(())
+    }
+
+    /// The message the owner's reply `item` quotes, found among the loaded
+    /// messages or by the server's search; rejects when it is gone. Reveal
+    /// it with `reveal`.
+    pub async fn find_quoted(bot: String, item: String) -> Result<QuotedSpot, String> {
+        let item = parse_id(&item, "message")?;
+        let (id, seq) = room(parse_id(&bot, "bot")?)?.find_quoted(item).await?;
+        Ok(QuotedSpot {
+            item: id.to_string(),
+            seq: seq as f64,
+        })
     }
 
     /// Where a file of the chat is kept on the device, fetched first: for a
@@ -341,4 +442,11 @@ impl Cards {
     pub fn decline_connection(bot: String, key: String, _cx: &mut ModuleCx) -> Result<(), String> {
         room(parse_id(&bot, "bot")?)?.decline_connection(card_key(&key)?)
     }
+}
+
+/// Where a quoted message is, for `reveal`.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct QuotedSpot {
+    pub item: String,
+    pub seq: f64,
 }

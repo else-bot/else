@@ -33,7 +33,9 @@ pub(super) fn forget_reactions() {
 pub(super) type RetryRequest = Signal<Request<i64>>;
 
 impl Room {
-    /// Stops the turn at work.
+    /// Stops the turn at work. Stop says Stopping from now until that turn
+    /// is no longer at work, or the server refused the stop; a second
+    /// press meanwhile sends nothing.
     pub async fn stop(&self) -> Result<(), String> {
         let Some(request) = self
             .chat
@@ -41,14 +43,26 @@ impl Room {
         else {
             return Ok(());
         };
+        if self.stopping.get_untracked() == Some(request) {
+            return Ok(());
+        }
         let server = session::current()?;
-        server
+        self.stopping.set(Some(request));
+        let result = server
             .client
             .clone()
             .cancel(self.bot, request)
             .await
             .map(drop)
-            .map_err(|err| session::redact_keys(err.to_string()))
+            .map_err(|err| session::redact_keys(err.to_string()));
+        if result.is_err() {
+            session::try_update(self.stopping, |stopping| {
+                if *stopping == Some(request) {
+                    *stopping = None;
+                }
+            });
+        }
+        result
     }
 
     /// Reacts to a bot's message: a message carrying the reaction, which the
@@ -138,7 +152,9 @@ impl Room {
     pub async fn local_file(&self, file: Uuid) -> Result<String, String> {
         let attachment = self
             .find_row(|row| match row {
-                Row::Owner { files, .. } => files.into_iter().find(|f| f.id == file),
+                Row::Owner { files, .. } | Row::Bot { files, .. } => {
+                    files.into_iter().find(|f| f.id == file)
+                }
                 _ => None,
             })
             .ok_or("This file is no longer in the chat.")?;

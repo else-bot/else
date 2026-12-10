@@ -1,7 +1,7 @@
 # else-native
 
 The client layer of else.bot's [NSH](https://nsh.dev) apps (`apps/mobile`
-now, the desktop next). It is an nshm the TSX screens import as
+and `apps/desktop`). It is an nshm the TSX screens import as
 `else-native`: the state and the requests stay in Rust, with the logic and
 wording of every screen, and TSX lays them out.
 
@@ -36,17 +36,26 @@ wording of every screen, and TSX lays them out.
   Rust ones once `ready` resolves, since dev builds have no top-level
   await), `follow` for any Rust accessor that arrives as a Promise, and
   the connect form's logic (`connectForm()`).
+- `ts/scope.ts`: shared TSX, imported as `else-native/scope`: `useScope`,
+  which opens what a page keeps open in Rust (a chat, a form, a details
+  lease) with the page and closes it when the page goes.
 
-Off iOS, and on iOS builds without a Keychain group (the simulator), the
-owner key falls back to NSH storage, which TSX can read too. The desktop
-app needs its own secure store before it ships on this layer.
+Servers are saved in one of two stores. The phone keeps them in NSH
+storage with each owner key in the Keychain; off iOS, and on iOS builds
+without a Keychain group (the simulator), the key falls back to NSH
+storage, which TSX can read too. The desktop app instead calls
+`Session.useRegistry(await Session.desktopProfile())` before `resume`:
+its servers then live in the desktop's registry (`desktop.servers.json`
+beside the profile path, owner-only, written atomically), the file the
+GPUI desktop app kept them in (`else_client::registry`), so an upgrade
+from it keeps every server, its key, id and name.
 
 It stays out of the root workspace because NSH builds it for the apps
 that use it.
 
 ## Check
 
-Use rustup's cargo (`export PATH=$HOME/.cargo/bin:$PATH`) and NSH 0.8.1 or
+Use rustup's cargo (`export PATH=$HOME/.cargo/bin:$PATH`) and NSH 0.9.0 or
 newer.
 
 ```sh

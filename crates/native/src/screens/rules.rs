@@ -21,7 +21,7 @@ use crate::scopes::Lease;
 pub const RESTORE_NOTE: &str =
     "This saves a new version of the rules. The bot follows it from its next turn.";
 
-fn when(at: DateTime<Utc>) -> String {
+pub(super) fn when(at: DateTime<Utc>) -> String {
     let local = at.with_timezone(&Local);
     if local.date_naive() == Local::now().date_naive() {
         local.format("today %H:%M").to_string()
@@ -39,13 +39,25 @@ fn bot_name(bot: Uuid) -> String {
     })
 }
 
-/// "v4 · You · today 09:12", and "Undone" when the owner undid it.
-pub fn byline(bot: Uuid, version: &RulesVersion) -> String {
-    let by = if version.author == RuleAuthor::Owner {
+/// Who saved `version`: "You", or the bot's name.
+fn author(bot: Uuid, version: &RulesVersion) -> String {
+    if version.author == RuleAuthor::Owner {
         "You".to_owned()
     } else {
         bot_name(bot)
-    };
+    }
+}
+
+/// "Undone by you · today 09:12", when the owner undid `version`.
+fn undone(version: &RulesVersion) -> Option<String> {
+    version
+        .undone_at
+        .map(|at| format!("Undone by you · {}", when(at)))
+}
+
+/// "v4 · You · today 09:12", and "Undone" when the owner undid it.
+pub fn byline(bot: Uuid, version: &RulesVersion) -> String {
+    let by = author(bot, version);
     let mut line = format!("v{} · {by} · {}", version.version, when(version.created_at));
     if let Some(at) = version.undone_at {
         line.push_str(&format!(" · Undone {}", when(at)));
@@ -80,6 +92,8 @@ pub fn target(file: &RulesFile, version: i64) -> Option<(i64, String)> {
 pub struct RuleItem {
     pub title: String,
     pub body: String,
+    /// It changed since the owner last looked (the newest change always).
+    pub fresh: bool,
 }
 
 /// One saved version of the rules, in the history.
@@ -91,6 +105,12 @@ pub struct VersionItem {
     pub title: String,
     /// "v4 · You · today 09:12".
     pub byline: String,
+    /// Who saved it: "You", or the bot's name.
+    pub author: String,
+    /// When it was saved: "today 09:12", "Dec 1".
+    pub date: String,
+    /// "Undone by you · today 09:12", when the owner undid it.
+    pub undone: Option<String>,
 }
 
 /// The Rules screen.
@@ -98,6 +118,10 @@ pub struct VersionItem {
 pub struct RulesState {
     /// The rules have loaded: until then the screen shows nothing.
     pub loaded: bool,
+    /// The rules' version, what `seen` takes.
+    pub version: f64,
+    /// The rules as the bot keeps them, for Copy Markdown.
+    pub markdown: String,
     pub rules: Vec<RuleItem>,
     pub history: Vec<VersionItem>,
 }
@@ -141,6 +165,8 @@ pub struct VersionState {
     pub found: bool,
     pub title: String,
     pub byline: String,
+    /// "Undone by you · today 09:12", when the owner undid it.
+    pub undone: Option<String>,
     /// What the owner said, quoted.
     pub words: Option<String>,
     pub diff: Vec<DiffItem>,
@@ -156,12 +182,15 @@ fn rules_state(bot: Uuid, file: Option<&RulesFile>) -> RulesState {
     };
     RulesState {
         loaded: true,
+        version: file.version as f64,
+        markdown: file.markdown.clone(),
         rules: file
             .sections
             .iter()
             .map(|s| RuleItem {
                 title: s.title.clone(),
                 body: s.body.clone(),
+                fresh: crate::layout::rule_fresh(bot, file, &s.title),
             })
             .collect(),
         history: file
@@ -171,6 +200,9 @@ fn rules_state(bot: Uuid, file: Option<&RulesFile>) -> RulesState {
                 version: v.version as f64,
                 title: v.title(),
                 byline: byline(bot, v),
+                author: author(bot, v),
+                date: when(v.created_at),
+                undone: undone(v),
             })
             .collect(),
     }
@@ -187,6 +219,7 @@ fn version_state(bot: Uuid, number: i64, file: Option<&RulesFile>) -> VersionSta
         found: true,
         title: version.title(),
         byline: byline(bot, version),
+        undone: undone(version),
         words: (!words.is_empty()).then(|| format!("“{words}”")),
         diff: version
             .diff
@@ -230,6 +263,13 @@ impl BotRules {
         Ok(page
             .page()
             .run(move || computed(move || rules.with(|file| rules_state(bot, file)))))
+    }
+
+    /// The owner looked at `bot`'s rules at `version`: rules changed up
+    /// to it are no longer marked.
+    pub fn seen(bot: String, version: f64, _cx: &mut ModuleCx) -> Result<(), String> {
+        crate::layout::mark_rules_seen(crate::ids::parse_id(&bot, "bot")?, version as i64);
+        Ok(())
     }
 
     /// Version `version` of the rules, with Undo or Restore.
@@ -334,6 +374,43 @@ mod tests {
         assert_eq!(restore(1), Some(action("Restore v1", false, 1.0)));
         let gone = version_state(Uuid::nil(), 7, Some(&file));
         assert!(!gone.found && gone.restore.is_none(), "not in the history");
+    }
+
+    #[test]
+    fn the_history_names_who_saved_each_version_when_and_what_was_undone() {
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let entry = |version: i64, author: &str, undone: Option<&str>| {
+            json!({
+                "version": version, "section": "Mail", "change": "added",
+                "owner_words": "", "author": author, "restored_from": null,
+                "diff": [], "created_at": "2026-12-01T12:00:00Z", "undone_at": undone,
+            })
+        };
+        let file: RulesFile = serde_json::from_value(json!({
+            "version": 2, "markdown": "", "sections": [],
+            "history": [entry(2, "bot", None), entry(1, "owner", Some("2026-12-02T12:00:00Z"))],
+        }))
+        .unwrap();
+        let listed: Vec<_> = rules_state(Uuid::nil(), Some(&file))
+            .history
+            .into_iter()
+            .map(|v| (v.author, v.date, v.undone))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("The bot".to_owned(), "Dec 1".to_owned(), None),
+                (
+                    "You".to_owned(),
+                    "Dec 1".to_owned(),
+                    Some("Undone by you · Dec 2".to_owned())
+                ),
+            ]
+        );
+        let shown = version_state(Uuid::nil(), 1, Some(&file));
+        assert_eq!(shown.undone.as_deref(), Some("Undone by you · Dec 2"));
+        assert_eq!(version_state(Uuid::nil(), 2, Some(&file)).undone, None);
     }
 
     #[test]

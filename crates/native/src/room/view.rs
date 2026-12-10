@@ -8,10 +8,13 @@ use else_wire::items::ReactionKind;
 use nsh_core::prelude::*;
 
 use super::composer::Upload;
+use super::reading::Reading;
+use super::window::GapLoad;
 use super::{AskItem, Room};
 use crate::conversation::{self, Outcome, Row};
 use crate::files;
 use crate::session::{self, Chat};
+use else_client::model::{Conversation, GapSize};
 
 /// A piece of an owner's message: a bot's name it mentions shows bold.
 #[derive(Debug, Clone, Default, PartialEq, JsObject)]
@@ -37,6 +40,9 @@ pub struct FileItem {
     pub detail: String,
     /// A picked file that failed to upload; a tap tries again.
     pub failed: bool,
+    /// It opens in its default app (`ChatFiles.open`): a document,
+    /// picture or media file, no program.
+    pub opens: bool,
 }
 
 /// What became of the reply to an owner's message, when it did not complete.
@@ -54,6 +60,8 @@ pub struct OutcomeItem {
     pub retrying: bool,
     /// Why the last retry failed.
     pub retry_error: Option<String>,
+    /// It failed because the bot's model cannot run now: offer another.
+    pub switch_model: bool,
 }
 
 /// Work handed between bots.
@@ -77,6 +85,30 @@ pub struct ExchangeItem {
     pub answer: String,
     /// The answer cut at a word when it is long, shown until "Show more".
     pub answer_folded: Option<String>,
+    /// Who speaks in the block, as the desktop says it: "Replying to Scout"
+    /// (this bot answering a task it received) or "Reply from Scout".
+    pub voice: String,
+    /// The bot whose face leads the block: this one replying, or the peer.
+    pub speaker: String,
+    /// Where it stands: "Needs you", "Replied", "Working", "Failed"…
+    pub status_label: String,
+    /// `"needs"` (it waits on the owner), `"failed"` or `"plain"`.
+    pub tone: String,
+    /// It shows open until the owner folds it; else as one line.
+    pub open: bool,
+    /// The folded line's text: the line for the owner in quotes, else the
+    /// reply's start, else "No reply yet." / "No reply text.".
+    pub preview: String,
+    /// Above the task behind "Show task": "Task from Scout" or "Task Ada
+    /// sent to Scout".
+    pub task_heading: String,
+    /// "For you: “…”", the task's line for the owner, unless the reply
+    /// starts with it.
+    pub for_you: Option<String>,
+    /// Why it failed or stopped.
+    pub reason: Option<String>,
+    /// What screen readers say of the block.
+    pub label: String,
 }
 
 /// One email that woke the bot.
@@ -101,8 +133,12 @@ pub struct MailItem {
 pub struct ChatLine {
     /// Unique in the chat.
     pub key: String,
-    /// `"owner"`, `"bot"`, `"note"`, `"exchange"`, `"mail"`, `"ask"` or
-    /// `"typing"`.
+    /// `"owner"`, `"bot"`, `"note"`, `"exchange"`, `"mail"`, `"ask"`,
+    /// `"typing"`, `"gap"` (messages not loaded: `Chats.loadGap` with its
+    /// `id`), `"quiet"` (no-news routine runs: `Chats.toggleQuiet` with its
+    /// `key`), `"divider"` ("New messages", above the replies unread
+    /// when the chat opened) or `"end"` (a hairline after the latest
+    /// reply: the page reports whether it is in view, `Chats.seeing`).
     pub kind: String,
     /// The message's id (owner and bot lines).
     pub id: String,
@@ -130,6 +166,16 @@ pub struct ChatLine {
     pub mails: Vec<MailItem>,
     /// An ask line's card.
     pub ask: Option<AskItem>,
+    /// A quiet line's routine ("Inbox check").
+    pub detail: String,
+    /// A quiet line's end ("No news · 1 Dec, 09:00").
+    pub meta: String,
+    /// A quiet line's messages show below it.
+    pub open: bool,
+    /// A rule line's version of the rules, which View opens.
+    pub version: Option<f64>,
+    /// A rule line's change was undone: it shows struck through.
+    pub undone: bool,
 }
 
 /// The composer's state.
@@ -145,6 +191,8 @@ pub struct ComposerItem {
     pub files: Vec<FileItem>,
     /// Every picked file has uploaded.
     pub uploaded: bool,
+    /// The name of the file last taken out, which Undo puts back.
+    pub removed: Option<String>,
     /// The message the next one replies to: "Replying to yourself" or
     /// "Replying to the bot", then its text on one line.
     pub quote_title: Option<String>,
@@ -161,8 +209,13 @@ pub struct ChatState {
     pub problem: Option<String>,
     /// The transcript, oldest first, then the asks and the typing line.
     pub lines: Vec<ChatLine>,
-    /// A turn is at work: Stop stops it.
+    /// A turn is at work or waits: Stop Work stops it.
     pub busy: bool,
+    /// The composer's Stop button: `"hidden"`, `"ready"` or `"stopping"`
+    /// (only while a turn is at work, not while it waits).
+    pub stop: String,
+    /// Why loading earlier messages failed.
+    pub notice: Option<String>,
     /// The composer.
     pub composer: ComposerItem,
 }
@@ -182,14 +235,14 @@ fn folded(text: &str) -> Option<String> {
     Some(format!("{}…", cut.trim_end()))
 }
 
-fn exchange_item(exchange: &conversation::Exchange) -> ExchangeItem {
-    use conversation::ExchangeKind;
+fn exchange_item(exchange: &conversation::Exchange, me: (&str, &str)) -> ExchangeItem {
+    use conversation::{Activity, ExchangeKind};
     use else_wire::items::BotReplyStatus;
     let heading = match exchange.kind {
-        ExchangeKind::Received => format!("Task from {}", exchange.peer_name),
+        ExchangeKind::Received { .. } => format!("Task from {}", exchange.peer_name),
         ExchangeKind::Answered { .. } => format!("Answer from {}", exchange.peer_name),
     };
-    let (status, failed, answer) = match &exchange.kind {
+    let (status, failed, answer, reason) = match &exchange.kind {
         ExchangeKind::Answered {
             status,
             answer,
@@ -206,20 +259,106 @@ fn exchange_item(exchange: &conversation::Exchange) -> ExchangeItem {
                 ),
                 BotReplyStatus::Other(other) => (other.clone(), false),
             };
-            (Some(line), failed, answer.clone())
+            (Some(line), failed, answer.clone(), reason.clone())
         }
-        ExchangeKind::Received => (None, false, String::new()),
+        ExchangeKind::Received { answer, reason } => (
+            None,
+            false,
+            answer.clone(),
+            reason.clone().map(session::redact_keys),
+        ),
     };
+    let received = matches!(exchange.kind, ExchangeKind::Received { .. });
+    let activity = exchange.activity;
+    let peer = exchange.peer_name.as_str();
+    let (speaker, voice) = if received {
+        (me.0.to_owned(), format!("Replying to {peer}"))
+    } else {
+        (exchange.peer.to_string(), format!("Reply from {peer}"))
+    };
+    let flat = answer.split_whitespace().collect::<Vec<_>>().join(" ");
+    let preview = match (&exchange.owner_line, flat.is_empty(), activity.settled()) {
+        (Some(line), _, _) => format!("\u{201c}{line}\u{201d}"),
+        (None, false, _) => flat,
+        (None, true, true) => "No reply text.".to_owned(),
+        (None, true, false) => "No reply yet.".to_owned(),
+    };
+    let for_you = exchange
+        .owner_line
+        .as_ref()
+        .filter(|line| !answer.trim_start().starts_with(line.trim()))
+        .map(|line| format!("For you: \u{201c}{line}\u{201d}"));
+    let task_heading = if received {
+        format!("Task from {peer}")
+    } else {
+        format!("Task {} sent to {peer}", me.1)
+    };
+    let tone = match activity {
+        Activity::NeedsYou => "needs",
+        Activity::Failed => "failed",
+        _ => "plain",
+    };
+    let (speaker_name, to) = if received { (me.1, peer) } else { (peer, me.1) };
+    let title = exchange
+        .title
+        .as_deref()
+        .filter(|t| !t.trim().is_empty())
+        .map_or_else(String::new, |t| format!(", {t}"));
     ExchangeItem {
         heading,
         peer: exchange.peer.to_string(),
         peer_name: exchange.peer_name.clone(),
-        title: exchange.title.clone(),
-        prompt: exchange.prompt.clone(),
+        title: exchange.title.clone().filter(|t| !t.trim().is_empty()),
+        prompt: if exchange.prompt.trim().is_empty() {
+            "The task text is not available.".to_owned()
+        } else {
+            exchange.prompt.clone()
+        },
         status,
         failed,
         answer_folded: folded(&answer),
+        voice,
+        speaker,
+        status_label: activity.label().to_owned(),
+        tone: tone.to_owned(),
+        open: activity.opens(received),
+        preview,
+        task_heading,
+        for_you,
+        reason: reason.filter(|_| matches!(activity, Activity::Failed | Activity::Stopped)),
+        label: format!(
+            "{speaker_name} replying to {to}{title}, {}",
+            activity.label()
+        ),
         answer,
+    }
+}
+
+/// What a rule line says the bot did.
+fn rule_change(change: else_wire::rules::RuleChange) -> &'static str {
+    use else_wire::rules::RuleChange;
+    match change {
+        RuleChange::Added => "Added rule",
+        RuleChange::Changed => "Changed rule",
+        RuleChange::Removed => "Removed rule",
+        RuleChange::Restored => "Restored rule",
+        RuleChange::Unknown => "Updated rule",
+    }
+}
+
+/// When a rule change was undone: "today 10:30", else "Dec 3".
+fn rule_when<Tz: chrono::TimeZone>(
+    at: chrono::DateTime<chrono::Utc>,
+    now: chrono::DateTime<Tz>,
+) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let local = at.with_timezone(&now.timezone());
+    if local.date_naive() == now.date_naive() {
+        local.format("today %H:%M").to_string()
+    } else {
+        local.format("%b %-d").to_string()
     }
 }
 
@@ -245,7 +384,51 @@ fn mail_items(mails: &[else_wire::email::TurnMail]) -> Vec<MailItem> {
         .collect()
 }
 
-fn line(row: &Row, registry: &else_client::mention::Registry, room: &Room) -> ChatLine {
+/// A time in the transcript: the day and time, the year too when it is
+/// not this year's.
+fn stamp(at: chrono::DateTime<chrono::Utc>) -> String {
+    stamp_in(at, chrono::Local::now())
+}
+
+fn stamp_in<Tz: chrono::TimeZone>(
+    at: chrono::DateTime<chrono::Utc>,
+    now: chrono::DateTime<Tz>,
+) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    use chrono::Datelike as _;
+    let at = at.with_timezone(&now.timezone());
+    if at.year() == now.year() {
+        at.format("%-d %b, %H:%M").to_string()
+    } else {
+        at.format("%-d %b %Y, %H:%M").to_string()
+    }
+}
+
+/// The line of no-news routine `runs`, oldest first.
+fn quiet_line(out: &mut ChatLine, runs: &[uuid::Uuid], conversation: &Conversation) {
+    let Some(run) = runs
+        .last()
+        .and_then(|turn| conversation.turn(*turn)?.routine.as_ref())
+    else {
+        return;
+    };
+    out.text = run.label().to_owned();
+    out.detail = run.name.clone();
+    out.meta = match runs.len() {
+        1 => format!("No news · {}", stamp(run.due_at)),
+        count => format!("No news × {count} · last {}", stamp(run.due_at)),
+    };
+}
+
+fn line(
+    row: &Row,
+    me: (&str, &str),
+    registry: &else_client::mention::Registry,
+    room: &Room,
+    conversation: &Conversation,
+) -> ChatLine {
     let mut out = ChatLine {
         key: row.key(),
         ..ChatLine::default()
@@ -273,12 +456,14 @@ fn line(row: &Row, registry: &else_client::mention::Registry, room: &Room) -> Ch
         Row::Bot {
             id,
             text,
+            files,
             streaming,
             reaction,
         } => {
             out.kind = "bot".into();
             out.id = id.to_string();
             out.text = text.clone();
+            out.files = files.iter().map(files::item).collect();
             out.markdown = crate::mentions::markdown(text, registry);
             out.streaming = *streaming;
             out.reaction = reaction.map(|kind| else_client::reply::mark(kind).to_owned());
@@ -290,6 +475,19 @@ fn line(row: &Row, registry: &else_client::mention::Registry, room: &Room) -> Ch
                 .to_owned()
             });
         }
+        Row::Rule { id, update } => {
+            // "Changed rule · Pricing", and when it was undone.
+            out.kind = "rule".into();
+            out.id = id.to_string();
+            out.detail = update.section.clone();
+            out.text = format!("{} · {}", rule_change(update.change), update.section);
+            out.version = Some(update.version as f64);
+            out.undone = update.undone_at.is_some();
+            out.meta = update
+                .undone_at
+                .map(|at| format!("Undone · {}", rule_when(at, chrono::Local::now())))
+                .unwrap_or_default();
+        }
         Row::Note { id, text } => {
             out.kind = "note".into();
             out.id = id.to_string();
@@ -297,11 +495,27 @@ fn line(row: &Row, registry: &else_client::mention::Registry, room: &Room) -> Ch
         }
         Row::Exchange(exchange) => {
             out.kind = "exchange".into();
-            out.exchange = Some(exchange_item(exchange));
+            out.exchange = Some(exchange_item(exchange, me));
         }
         Row::Mail { mails, .. } => {
             out.kind = "mail".into();
             out.mails = mail_items(mails);
+        }
+        Row::Gap { above, size } => {
+            out.kind = "gap".into();
+            out.id = above.to_string();
+            let loading = room.gap.with(|gap| *gap == GapLoad::Loading(*above));
+            out.text = match (loading, size) {
+                (true, _) => "Loading…".to_owned(),
+                (false, GapSize::Counted(1)) => "… 1 earlier message …".to_owned(),
+                (false, GapSize::Counted(count)) => format!("… {count} earlier messages …"),
+                (false, GapSize::Uncounted) => "… earlier messages …".to_owned(),
+            };
+        }
+        Row::Quiet { runs, open } => {
+            out.kind = "quiet".into();
+            out.open = *open;
+            quiet_line(&mut out, runs, conversation);
         }
     }
     out
@@ -317,6 +531,7 @@ fn outcome_item(outcome: &Outcome, room: &Room) -> OutcomeItem {
         retry_attempt: retry.map(|r| r.attempt as f64),
         retrying: request.as_ref().is_some_and(Request::busy),
         retry_error: request.and_then(|r| r.error().map(|e| session::redact_keys(e.to_owned()))),
+        switch_model: outcome.switch_model,
     }
 }
 
@@ -333,6 +548,9 @@ impl Room {
         page.run(move || {
             computed(move || {
                 let registry = registry();
+                let me_id = room.bot.to_string();
+                let me_name = registry.name(room.bot).unwrap_or("This bot").to_owned();
+                let me = (me_id.as_str(), me_name.as_str());
                 room.chat.with(|chat| {
                     let (status, problem) = match chat {
                         Chat::Loading => ("loading", None),
@@ -341,12 +559,18 @@ impl Room {
                     };
                     let mut lines = Vec::new();
                     let mut busy = false;
+                    let mut stop = conversation::StopButton::Hidden;
                     if let Some(conversation) = chat.conversation() {
-                        lines.extend(
-                            conversation::rows(conversation)
-                                .iter()
-                                .map(|row| line(row, &registry, &room)),
+                        let rows = conversation::fold::quiet(
+                            conversation::rows(conversation),
+                            conversation,
+                            &room.unfolded.get(),
                         );
+                        lines.extend(
+                            rows.iter()
+                                .map(|row| line(row, me, &registry, &room, conversation)),
+                        );
+                        mark_reading(&mut lines, &rows, conversation, room.reading.get());
                         let asks = conversation::asks(conversation);
                         let waiting = !asks.is_empty();
                         lines.extend(asks.iter().map(|ask| ChatLine {
@@ -363,17 +587,75 @@ impl Room {
                             });
                         }
                         busy = conversation::active_request(conversation).is_some();
+                        stop = conversation::stop_with_sent(
+                            conversation::stop_button(conversation),
+                            room.stopping.get(),
+                            conversation::active_request(conversation),
+                        );
                     }
+                    let notice = room.gap.with(|gap| match gap {
+                        GapLoad::Failed(why) => Some(why.clone()),
+                        GapLoad::Idle | GapLoad::Loading(_) => None,
+                    });
                     ChatState {
                         status: status.to_owned(),
                         problem,
                         lines,
                         busy,
+                        stop: stop.as_str().to_owned(),
+                        notice,
                         composer: composer_item(&room),
                     }
                 })
             })
         })
+    }
+}
+
+/// Adds the "New messages" divider and the latest reply's end marker of a
+/// chat read by sight to its transcript lines (one per row of `rows`).
+fn mark_reading(
+    lines: &mut Vec<ChatLine>,
+    rows: &[Row],
+    conversation: &Conversation,
+    reading: Reading,
+) {
+    if reading == Reading::WhileOpen {
+        return;
+    }
+    let latest = super::reading::latest_position(conversation).map(|(id, _)| id);
+    if let Some(at) = latest.and_then(|id| {
+        rows.iter()
+            .position(|row| matches!(row, Row::Bot { id: row, .. } if *row == id))
+    }) {
+        lines.insert(
+            at + 1,
+            ChatLine {
+                key: "end".into(),
+                kind: "end".into(),
+                ..ChatLine::default()
+            },
+        );
+    }
+    let Some(since) = reading.divider() else {
+        return;
+    };
+    let first_unread = rows.iter().position(|row| match row {
+        Row::Bot { id, .. } => conversation
+            .item(*id)
+            .is_some_and(|item| item.seq > since.item_seq),
+        _ => false,
+    });
+    if let Some(at) = first_unread {
+        lines.insert(
+            at,
+            ChatLine {
+                key: "divider".into(),
+                kind: "divider".into(),
+                text: "New messages".into(),
+                ..ChatLine::default()
+            },
+        );
     }
 }
 
@@ -402,6 +684,9 @@ fn composer_item(room: &Room) -> ComposerItem {
             })
             .collect(),
         uploaded: pending.iter().all(|item| item.upload == Upload::Done),
+        removed: room
+            .removed
+            .with(|removed| removed.as_ref().map(|r| r.name().to_owned())),
         quote_title: quote.as_ref().map(|q| q.author.replying().to_owned()),
         quote_preview: quote.map(|q| q.text.split_whitespace().collect::<Vec<_>>().join(" ")),
     })
@@ -410,6 +695,106 @@ fn composer_item(room: &Room) -> ComposerItem {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use else_wire::bots::ReplyPosition;
+    use else_wire::conversation::Snapshot;
+    use serde_json::json;
+
+    const TURN: &str = "00000000-0000-0000-0000-000000000001";
+
+    #[test]
+    fn an_undone_rule_change_says_when() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-09T15:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let today = "2026-12-09T10:30:00Z".parse().unwrap();
+        let earlier = "2026-12-03T10:30:00Z".parse().unwrap();
+        assert_eq!(rule_when(today, now), "today 10:30");
+        assert_eq!(rule_when(earlier, now), "Dec 3");
+        assert_eq!(
+            rule_change(else_wire::rules::RuleChange::Changed),
+            "Changed rule"
+        );
+    }
+
+    /// The owner's "hi" (1), the bot's "Old" (2), the owner's "more" (3)
+    /// and the bot's "New" (4).
+    fn conversation() -> else_client::model::Conversation {
+        let item = |n: u8, kind: &str, text: &str| {
+            json!({
+                "id": format!("00000000-0000-0000-0000-0000000000a{n}"), "seq": n,
+                "turn_id": TURN, "request_id": null, "kind": kind, "text": text,
+                "provider_id": "codex",
+            })
+        };
+        let snapshot: Snapshot = serde_json::from_value(json!({
+            "selected_provider_id": null,
+            "event_cursor": "srv:bot:4",
+            "items": [
+                item(1, "user", "hi"), item(2, "assistant", "Old"),
+                item(3, "user", "more"), item(4, "assistant", "New"),
+            ],
+            "turns": [{
+                "id": TURN, "request_id": "00000000-0000-0000-0000-000000000003",
+                "turn_no": 1, "provider_id": "codex", "status": "completed",
+                "error": null, "effect_uncertain": false,
+            }],
+            "activity": { "phase": "idle", "active_turn_id": null, "queued_count": 0 },
+            "older_before_seq": null,
+        }))
+        .unwrap();
+        else_client::model::Conversation::from_snapshot(snapshot).unwrap()
+    }
+
+    fn marked(reading: Reading) -> Vec<String> {
+        let conversation = conversation();
+        let rows = conversation::rows(&conversation);
+        let mut lines: Vec<ChatLine> = rows
+            .iter()
+            .map(|row| ChatLine {
+                key: row.key(),
+                ..ChatLine::default()
+            })
+            .collect();
+        mark_reading(&mut lines, &rows, &conversation, reading);
+        lines.into_iter().map(|line| line.key).collect()
+    }
+
+    #[test]
+    fn a_chat_read_by_sight_marks_the_unread_replies_and_the_latest_ones_end() {
+        let since = ReplyPosition {
+            item_seq: 2,
+            text_bytes: 3,
+        };
+        assert_eq!(
+            marked(Reading::WhenSeen {
+                end_shown: false,
+                divider: Some(since),
+            }),
+            [
+                "00000000-0000-0000-0000-0000000000a1",
+                "00000000-0000-0000-0000-0000000000a2",
+                "00000000-0000-0000-0000-0000000000a3",
+                "divider",
+                "00000000-0000-0000-0000-0000000000a4",
+                "end",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_stamp_names_the_year_only_when_it_is_another() {
+        use chrono::TimeZone as _;
+        let at = chrono::Utc.with_ymd_and_hms(2026, 12, 1, 9, 5, 0).unwrap();
+        let now = chrono::Utc.with_ymd_and_hms(2026, 12, 9, 12, 0, 0).unwrap();
+        assert_eq!(stamp_in(at, now), "1 Dec, 09:05");
+        let next_year = chrono::Utc.with_ymd_and_hms(2027, 1, 2, 12, 0, 0).unwrap();
+        assert_eq!(stamp_in(at, next_year), "1 Dec 2026, 09:05");
+    }
+
+    #[test]
+    fn a_chat_read_while_open_has_no_marks() {
+        assert_eq!(marked(Reading::WhileOpen).len(), 4);
+    }
 
     #[test]
     fn a_long_answer_folds_at_a_word() {

@@ -1,6 +1,7 @@
 {
-  "nsh": ">=0.8.1",
+  "nsh": ">=0.9.0",
   "exports": {
-    "else-native/session": "ts/session.ts"
+    "else-native/session": "ts/session.ts",
+    "else-native/scope": "ts/scope.ts"
   }
 }

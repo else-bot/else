@@ -48,10 +48,15 @@ needs the pinned Cua client. Native input uses direct MCP calls to the guest.
 python3 -m venv .else-dev/lume-client
 .else-dev/lume-client/bin/python -m pip install 'cua==0.10.1'
 cargo build --workspace --locked --bins --target-dir .else-dev/.build
+scripts/package-desktop.sh
 ```
 
-Finish the build before starting a run. The helper copies both binaries and
-the verification sources into a payload and records their hashes. Never use a
+`package-desktop.sh` builds the NSH app with the pinned NSH 0.9.0 into
+`.else-dev/desktop-package/else.bot.app` ([details](native-desktop.md)).
+Finish both builds before starting a run. The helper copies the API, the whole
+app bundle (its runner reads `nsh/` inside it and is signed with it) and the
+verification sources into a payload, and records the API's hash and a digest
+of every file in the bundle; the guest's copies must match. Never use a
 shared `CARGO_TARGET_DIR` to identify a worktree's executable.
 
 Development builds also need age's translation files at their compile-time
@@ -68,7 +73,7 @@ home or provider configuration is mounted.
 	--base else-verify-base \
 	--base-storage "$HOME/.local/share/else-verify/lume-base" \
 	--api-binary .else-dev/.build/debug/else-api \
-	--desktop-binary .else-dev/.build/debug/else-desktop \
+	--desktop-app .else-dev/desktop-package/else.bot.app \
 	--session work
 ```
 
@@ -79,7 +84,8 @@ directory. `--output /absolute/new/path` selects another run directory.
 
 Each run has its own VM name, randomized machine identifier and MAC address,
 read-only setup share, control token, payload, guest paths, API data, and app
-bundle. The default guest has four CPUs and 8 GiB of memory. Budget CPU and
+bundle. The guest runs `else.bot.app/Contents/MacOS/elsebot` in place from its
+payload copy, so repackaging on the host does not change a running guest. The default guest has four CPUs and 8 GiB of memory. Budget CPU and
 memory across simultaneous runs.
 
 The desktop starts on its welcome screen. Click **Connect locally**.
@@ -101,20 +107,23 @@ every action. The helper refuses to overwrite an earlier capture.
 
 Inspect the PNG and accessibility tree before input. A pixel click must use
 the helper's fresh window capture. Prefer accessibility labels and roles when
-they identify exactly one element. Composer typing needs its accessibility
-element token. Pixel-focused and foreground typing missed the composer in
-the trial, despite reporting delivery.
+they identify exactly one element. The NSH app draws AppKit controls, so its
+buttons and fields appear in the AX tree under their visible labels; take the
+exact label and role from the fresh tree. Composer typing needs its
+accessibility element token: in the GPUI-era trial, pixel-focused and
+foreground typing missed the composer despite reporting delivery, and that
+has not been re-measured on the NSH app.
 
 ```sh
 .else-dev/lume-client/bin/python .agents/skills/verify-else/lume.py click \
 	--run "$RUN" --name connect-local --label 'Connect locally'
 .else-dev/lume-client/bin/python .agents/skills/verify-else/lume.py type \
-	--run "$RUN" --name compose --role AXTextArea \
-	--label 'Message… (Enter to send, Shift+Enter for a new line)' \
+	--run "$RUN" --name compose --role ROLE_FROM_TREE \
+	--label 'COMPOSER_LABEL_FROM_TREE' \
 	--text 'Hello from this worktree'
 .else-dev/lume-client/bin/python .agents/skills/verify-else/lume.py key \
-	--run "$RUN" --name send --role AXTextArea \
-	--label 'Message… (Enter to send, Shift+Enter for a new line)' --key return
+	--run "$RUN" --name send --role ROLE_FROM_TREE \
+	--label 'COMPOSER_LABEL_FROM_TREE' --key return
 ```
 
 Select text with `drag`, scroll with `scroll`, and send a shortcut to the
@@ -130,9 +139,11 @@ fresh window capture.
 	--run "$RUN" --name older --x 600 --y 300 --direction up --amount 10
 ```
 
-Links in message text and hover-only icons have no AX element or ignore the
-background AX press, while the driver still reports success. Click them with
-`--x`, `--y`, and `--foreground`, which moves only the guest's pointer.
+Controls with no AX element, or that ignore the background AX press while
+the driver still reports success (in the GPUI app: links in message text and
+hover-only icons), take `--x`, `--y`, and `--foreground`, which moves only
+the guest's pointer. `nsh test --attach` cannot reach the guest's packaged
+app; it drives only a local `nsh run` session.
 
 Use the exact label from the fresh tree if it differs. Never retry a mutation
 because a driver reports an uncertain effect. Inspect the after screenshot
@@ -186,5 +197,7 @@ Do not publish control or API tokens. No host pointer or focus measurements
 were taken during the trial. Guest-only routing establishes where the driver
 sent input, not a measured guarantee about the host pointer.
 
-After changing the helper, repeat the guest journeys on macOS arm64. Check
+After changing the helper, repeat the guest journeys on macOS arm64. The
+bundle staging for the NSH app has not yet run in a guest: treat the first
+run's hash check, launch and AX labels as unverified until it has. Check
 that input reaches the app and that cleanup removes only that run's VM.

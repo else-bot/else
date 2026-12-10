@@ -153,3 +153,122 @@ impl OwnerToken {
         &self.0
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tailscale_ips_use_http_without_becoming_local_servers() {
+        for (raw, expected) in [
+            ("100.102.228.67:7878", "http://100.102.228.67:7878"),
+            ("http://100.102.228.67:7878", "http://100.102.228.67:7878"),
+            (
+                "[fd7a:115c:a1e0::2]:7878",
+                "http://[fd7a:115c:a1e0::2]:7878",
+            ),
+        ] {
+            let origin = Origin::parse(raw).unwrap();
+            assert_eq!(origin.as_str(), expected);
+            assert!(!origin.is_loopback());
+            assert!(origin.tailscale_ip().is_some());
+            assert!(origin.ws_url().starts_with("ws://"));
+        }
+        assert!(
+            Origin::parse("https://100.102.228.67:7878")
+                .unwrap()
+                .tailscale_ip()
+                .is_none()
+        );
+        for raw in [
+            "http://100.63.255.255",
+            "http://100.128.0.0",
+            "http://fake.ts.net",
+            "http://[fd7a:115c:a1e1::1]",
+        ] {
+            assert!(Origin::parse(raw).is_err(), "{raw}");
+        }
+    }
+
+    #[test]
+    fn origins_normalize_schemes_and_websocket_urls() {
+        for (raw, origin, ws) in [
+            (
+                "http://127.0.0.1:7878",
+                "http://127.0.0.1:7878",
+                "ws://127.0.0.1:7878/v1/ws",
+            ),
+            (
+                "http://localhost:17001/",
+                "http://localhost:17001",
+                "ws://localhost:17001/v1/ws",
+            ),
+            (
+                "http://[::1]:7878",
+                "http://[::1]:7878",
+                "ws://[::1]:7878/v1/ws",
+            ),
+            (
+                "127.0.0.1:7878",
+                "http://127.0.0.1:7878",
+                "ws://127.0.0.1:7878/v1/ws",
+            ),
+            (
+                "localhost:7878",
+                "http://localhost:7878",
+                "ws://localhost:7878/v1/ws",
+            ),
+            ("[::1]:7878", "http://[::1]:7878", "ws://[::1]:7878/v1/ws"),
+            (
+                "else.example.com",
+                "https://else.example.com",
+                "wss://else.example.com/v1/ws",
+            ),
+            (
+                "10.0.0.2:8443",
+                "https://10.0.0.2:8443",
+                "wss://10.0.0.2:8443/v1/ws",
+            ),
+            (
+                "https://Else.Example.com:443/",
+                "https://else.example.com",
+                "wss://else.example.com/v1/ws",
+            ),
+            (
+                "https://203.0.113.9:7443",
+                "https://203.0.113.9:7443",
+                "wss://203.0.113.9:7443/v1/ws",
+            ),
+            (
+                "  https://else.example.com  ",
+                "https://else.example.com",
+                "wss://else.example.com/v1/ws",
+            ),
+        ] {
+            let parsed = Origin::parse(raw).unwrap_or_else(|err| panic!("{raw}: {err}"));
+            assert_eq!(parsed.as_str(), origin, "{raw}");
+            assert_eq!(parsed.ws_url(), ws, "{raw}");
+        }
+    }
+
+    #[test]
+    fn origins_refuse_plaintext_remote_credentials_and_paths() {
+        for (bad, why) in [
+            ("http://example.com:7878", "unencrypted"),
+            ("http://10.0.0.2:7878", "unencrypted"),
+            ("http://user:pass@127.0.0.1:7878", "credentials"),
+            ("https://user@else.example.com", "credentials"),
+            ("http://127.0.0.1:7878/v1", "path"),
+            ("https://else.example.com/else", "path"),
+            ("http://127.0.0.1:7878?token=x", "path"),
+            ("https://else.example.com/#x", "path"),
+            ("http://127.0.0.1:99999", "invalid"),
+            ("https://exa mple.com", "invalid"),
+            ("ftp://else.example.com", "https://"),
+            ("", "Enter"),
+        ] {
+            let err = Origin::parse(bad).expect_err(bad);
+            assert!(err.contains(why), "{bad}: {err}");
+        }
+    }
+}

@@ -60,9 +60,12 @@ class Removal(unittest.TestCase):
         self.link = self.home / '.local/bin/elsebot'
         self.link.parent.mkdir(parents=True)
         self.link.symlink_to(self.cli)
-        self.desktop = self.home / '.local/share/applications/else-bot.desktop'
+        self.desktop = self.home / '.local/share/applications/bot.else.desktop.desktop'
         self.desktop.parent.mkdir(parents=True)
         self.desktop.write_text(f'[Desktop Entry]\nExec={self.cli} desktop\n')
+        # The launcher an earlier release installed.
+        self.earlier_desktop = self.home / '.local/share/applications/else-bot.desktop'
+        self.earlier_desktop.write_text(f'[Desktop Entry]\nExec={self.cli} desktop\n')
         self.icon = self.home / '.local/share/icons/hicolor/scalable/apps/else-bot.svg'
         self.icon.parent.mkdir(parents=True)
         self.icon.touch()
@@ -77,6 +80,7 @@ class Removal(unittest.TestCase):
         self.assertFalse(self.installation.exists())
         self.assertFalse(self.link.is_symlink())
         self.assertFalse(self.desktop.exists())
+        self.assertFalse(self.earlier_desktop.exists())
         self.assertFalse(self.icon.exists())
 
     def systemd(self):
@@ -113,6 +117,7 @@ esac
 
     def test_server_only_needs_no_desktop(self):
         self.desktop.unlink()
+        self.earlier_desktop.unlink()
         self.icon.unlink()
         self.assert_removed(self.run_cli('remove', '--yes'))
 
@@ -213,11 +218,13 @@ esac
 
     def test_foreign_launchers_and_links_are_preserved(self):
         self.desktop.write_text('Exec=/another/elsebot desktop\n')
+        self.earlier_desktop.write_text('Exec=/another/elsebot desktop\n')
         self.link.unlink()
         self.link.symlink_to('/another/bin/elsebot')
         result = self.run_cli('remove', '--yes')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(self.desktop.exists())
+        self.assertTrue(self.earlier_desktop.exists())
         self.assertTrue(self.icon.exists())
         self.assertEqual(self.link.readlink(), Path('/another/bin/elsebot'))
 
@@ -275,6 +282,21 @@ esac
         self.assert_removed(result)
         reaper.join(timeout=5)
         self.assertIsNotNone(process.returncode)
+
+    def test_running_nsh_app_is_stopped(self):
+        for runner in ('versions/app/app/else.bot/elsebot', 'versions/app/app/else.bot.app/Contents/MacOS/elsebot'):
+            with self.subTest(runner=runner):
+                self.setUp()
+                binary = self.installation / runner
+                binary.parent.mkdir(parents=True)
+                shutil.copy('/bin/sleep', binary)
+                process = subprocess.Popen([str(binary), '60'])
+                self.addCleanup(lambda: process.poll() is None and process.kill())
+                reaper = threading.Thread(target=process.wait)
+                reaper.start()
+                self.assert_removed(self.run_cli('remove', '--yes'))
+                reaper.join(timeout=5)
+                self.assertIsNotNone(process.returncode)
 
     def test_desktop_launched_through_a_symlinked_home_is_stopped(self):
         shutil.copy('/bin/sleep', self.installation / 'versions/app/bin/else-desktop')

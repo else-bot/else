@@ -50,6 +50,9 @@ pub struct Server {
     chats: RefCell<HashMap<Uuid, Signal<Chat>>>,
     /// The live connection's subscriptions, once it has started.
     live: RefCell<Option<LiveCommands>>,
+    /// The latest page of each bot saved on disk (the desktop), shown
+    /// while a chat loads.
+    saved: Option<else_client::saved_conversations::SavedConversations>,
 }
 
 impl Server {
@@ -110,7 +113,7 @@ pub fn connect(profile: Profile) -> Result<(), String> {
 /// it: the old live connection and the old bot list end.
 pub fn switch(origin: &str) -> Result<(), String> {
     let profile = Profile::saved(origin)
-        .ok_or_else(|| "This server's owner key is no longer on this iPhone.".to_owned())?;
+        .ok_or_else(|| "This server's owner key is no longer saved on this device.".to_owned())?;
     let client = crate::api::connect(&profile)?;
     profile.activate()?;
     use_server(profile, client);
@@ -138,12 +141,15 @@ fn use_server(profile: Profile, client: Arc<Client>) {
         n.set(n.get() + 1);
         n.get()
     });
+    let saved = crate::server::saved_pages(&profile.origin);
+    crate::layout::load(&profile.origin);
     let server = Rc::new(Server {
         id,
         profile,
         client,
         chats: RefCell::default(),
         live: RefCell::default(),
+        saved,
     });
     // Its owner is in place before anything sees the server, so what
     // observers of the link start is held by it. No parent: a switch made
@@ -154,6 +160,7 @@ fn use_server(profile: Profile, client: Arc<Client>) {
     batch(|| {
         bots().set(Bots::default());
         live_state().set(LiveState::Connecting);
+        crate::pause::pause().set(crate::pause::Pause::Hidden);
         link().set(Link::Connected(server));
     });
 }
@@ -171,17 +178,25 @@ pub(crate) fn end_server() {
 /// the removed server's origin.
 pub fn disconnect() -> String {
     let origin = server().profile.origin.as_str().to_owned();
-    // The files first: once the server is forgotten nothing would find them.
-    let _ = std::fs::remove_dir_all(files_dir(&origin));
-    match Profile::forget(&origin).map(resume) {
-        Some(Ok(())) => {}
-        Some(Err(err)) => {
+    match forget_server(&origin).and_then(|next| next.map(resume).transpose()) {
+        Ok(Some(())) => {}
+        Ok(None) => clear(),
+        Err(err) => {
             log::warn!("{err}");
             clear();
         }
-        None => clear(),
     }
     origin
+}
+
+/// Removes the saved server at `origin` from this device: its downloaded
+/// files, its saved pages, its entry and its key. Returns the server in
+/// use afterwards, as saved. Removing the server in use and removing
+/// another one both go through here.
+pub(crate) fn forget_server(origin: &str) -> Result<Option<Profile>, String> {
+    // The files first: once the server is forgotten nothing would find them.
+    let _ = std::fs::remove_dir_all(files_dir(origin));
+    Profile::forget(origin)
 }
 
 fn clear() {
@@ -189,6 +204,7 @@ fn clear() {
     batch(|| {
         bots().set(Bots::default());
         live_state().set(LiveState::Connecting);
+        crate::pause::pause().set(crate::pause::Pause::Hidden);
         link().set(Link::None);
     });
 }
@@ -234,6 +250,26 @@ pub fn submit<Op, T, F>(
     T: 'static,
     F: std::future::Future<Output = Result<T, ClientError>> + 'static,
 {
+    submit_settled(request, op, send, move |settle, _, result| {
+        if let (Settle::Settled, Ok(value)) = (settle, result) {
+            done(value);
+        }
+    });
+}
+
+/// [`submit`], with `settled` getting every answer: how it settled
+/// `request`, the request as it settled (as it was, for a stale answer),
+/// and the server's answer.
+pub(crate) fn submit_settled<Op, T, F>(
+    request: Signal<Request<Op>>,
+    op: Op,
+    send: impl FnOnce(Op) -> F + 'static,
+    settled: impl FnOnce(Settle, &Request<Op>, Result<T, ClientError>) + 'static,
+) where
+    Op: Clone + PartialEq + 'static,
+    T: 'static,
+    F: std::future::Future<Output = Result<T, ClientError>> + 'static,
+{
     // The view that holds `request` may be gone, such as a card a live
     // update replaced while its confirmation was open: then nothing is sent.
     let mut started = None;
@@ -250,6 +286,7 @@ pub fn submit<Op, T, F>(
     spawn_held(async move {
         let result = send(op).await;
         let mut settle = Settle::Stale;
+        let mut now = None;
         try_update(request, |r| {
             settle = r.settle(attempt, &result);
             // A rejected key leaves the request idle; say why, unless an
@@ -259,10 +296,9 @@ pub fn submit<Op, T, F>(
                     "The server rejected the owner key. Add the server again with its current key.",
                 );
             }
+            now = Some(r.clone());
         });
-        if let (Settle::Settled, Ok(value)) = (settle, result) {
-            done(value);
-        }
+        settled(settle, &now.unwrap_or_default(), result);
     });
 }
 
@@ -302,7 +338,7 @@ pub fn try_update<T: Clone + 'static>(signal: Signal<T>, f: impl FnOnce(&mut T))
 }
 
 /// The bot list, as the server last sent it.
-#[derive(Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Bots {
     pub loaded: bool,
     pub list: Vec<Bot>,
@@ -312,7 +348,7 @@ pub struct Bots {
 }
 
 impl Bots {
-    fn of(list: BotList) -> Self {
+    pub(crate) fn of(list: BotList) -> Self {
         Self {
             loaded: true,
             list: list.bots,
@@ -428,8 +464,7 @@ fn handle(server: &Rc<Server>, event: LiveEvent) {
         }
         LiveEvent::Unauthorized => live_state().set(LiveState::Unauthorized),
         LiveEvent::Bots(list) => bots().set(Bots::of(list)),
-        // The phone shows no maintenance banner yet.
-        LiveEvent::ServerPause(_) => {}
+        LiveEvent::ServerPause(pause) => crate::pause::reported(pause.as_ref()),
         LiveEvent::Bot { bot, message } => {
             let Some(chat) = server.chat(bot) else {
                 return;
@@ -492,6 +527,16 @@ pub fn question_pending(bot: Uuid, id: Uuid) -> Option<bool> {
     chat.try_get()?
         .conversation()
         .map(|c| c.question(id).is_some_and(|q| q.is_pending()))
+}
+
+/// Shows `list`, a background check's copy of the server in use's bots,
+/// until the server sends its own: a switch shows the bots at once.
+pub(crate) fn seed_bots(list: Bots) {
+    bots().update(|bots| {
+        if !bots.loaded {
+            *bots = list;
+        }
+    });
 }
 
 /// Loads the bot list again.
@@ -577,23 +622,24 @@ fn recover(server: &Rc<Server>, bot: Uuid, chat: Signal<Chat>) {
 /// While the chat is open a failed load retries with backoff; a first load
 /// shows its error meanwhile, a recovery keeps the stale page shown.
 fn load(server: Rc<Server>, bot: Uuid, chat: Signal<Chat>) {
+    show_saved(&server, bot, chat);
     spawn(async move {
         let mut delay = Duration::from_secs(1);
         let open = || server.chat(bot) == Some(chat);
         while open() {
-            let result = server
-                .client
-                .clone()
-                .latest(bot)
-                .await
-                .map(|latest| latest.snapshot);
+            let result = server.client.clone().latest(bot).await;
             // The chat may have closed during the request; its signal is
             // then gone.
             if !open() {
                 return;
             }
             match result {
-                Ok(snapshot) => {
+                Ok(else_client::api::Latest { snapshot, raw }) => {
+                    if let Some(saved) = &server.saved {
+                        // A page that cannot be saved is only not shown
+                        // before the next load.
+                        let _ = saved.save(bot, &raw, saved.ticket());
+                    }
                     match Conversation::from_snapshot(snapshot) {
                         Ok(conversation) => {
                             server.follow(bot, Some(conversation.cursor()));
@@ -615,6 +661,23 @@ fn load(server: Rc<Server>, bot: Uuid, chat: Signal<Chat>) {
             delay = (delay * 2).min(Duration::from_secs(15));
         }
     });
+}
+
+/// Shows the page saved on disk for a chat loading for the first time, as
+/// a stale page being recovered: live events wait for the server's page.
+fn show_saved(server: &Server, bot: Uuid, chat: Signal<Chat>) {
+    if !chat.with_untracked(|c| matches!(c, Chat::Loading)) {
+        return;
+    }
+    let Some(conversation) = server
+        .saved
+        .as_ref()
+        .and_then(|saved| saved.load(bot))
+        .and_then(|snapshot| Conversation::from_saved(snapshot).ok())
+    else {
+        return;
+    };
+    chat.set(Chat::Recovering(Box::new(conversation)));
 }
 
 /// Loads the page before the oldest loaded message.
@@ -817,6 +880,63 @@ mod tests {
             problem(&failed, RETRY_SAFE).as_deref(),
             Some("400: bad token <owner key>")
         );
+    }
+
+    /// `Servers.remove` forgets the server in use (through `disconnect`)
+    /// and any other one through `forget_server`.
+    #[test]
+    fn removing_a_saved_server_takes_its_files_and_pages_whether_in_use_or_not() {
+        use std::os::unix::fs::PermissionsExt;
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = dir.path().join("desktop.json");
+        crate::server::use_registry(&path).unwrap();
+        let store = crate::server::registry().unwrap();
+        let run = Uuid::new_v4().simple().to_string();
+        let origins = ["home", "vps", "lab"].map(|name| format!("https://{name}-{run}.example"));
+        let page = r#"{"event_cursor":"srv:bot:1","items":[],"turns":[],
+            "activity":{"phase":"idle","active_turn_id":null,"queued_count":0}}"#;
+        let mut leftovers = Vec::new();
+        for (key, origin) in ['A', 'B', 'C'].into_iter().zip(&origins) {
+            let profile = Profile::parse(origin, &key.to_string().repeat(43)).unwrap();
+            crate::server::desktop::save(&store, &profile).unwrap();
+            let pages = crate::server::saved_pages(&profile.origin).unwrap();
+            pages
+                .save(Uuid::from_u128(7), page, pages.ticket())
+                .unwrap();
+            let files = files_dir(origin);
+            std::fs::create_dir_all(&files).unwrap();
+            std::fs::write(files.join("a.png"), b"png").unwrap();
+            let id = store.load().unwrap().servers.last().unwrap().id;
+            leftovers.push((store.saved_conversations_dir(id), files));
+        }
+        let saved = || -> Vec<String> {
+            store
+                .load()
+                .unwrap()
+                .servers
+                .iter()
+                .map(|s| s.profile.origin.as_str().to_owned())
+                .collect()
+        };
+        let gone = |at: usize| !leftovers[at].0.exists() && !leftovers[at].1.exists();
+        let lab = Profile::parse(&origins[2], &"C".repeat(43)).unwrap();
+        // Another server than the one in use (lab, added last).
+        assert_eq!(forget_server(&origins[0]), Ok(Some(lab)));
+        assert!(gone(0));
+        assert_eq!(saved(), [origins[1].clone(), origins[2].clone()]);
+        // The server in use: the first one left is in use next.
+        let vps = Profile::parse(&origins[1], &"B".repeat(43)).unwrap();
+        assert_eq!(forget_server(&origins[2]), Ok(Some(vps.clone())));
+        assert!(gone(2));
+        assert!(leftovers[1].0.exists() && leftovers[1].1.exists());
+        // Rejected: nothing is saved there; nothing else changes.
+        assert_eq!(forget_server(&origins[0]), Ok(Some(vps)));
+        assert_eq!(saved(), [origins[1].clone()]);
+        assert_eq!(forget_server(&origins[1]), Ok(None));
+        assert!(gone(1));
     }
 
     #[test]

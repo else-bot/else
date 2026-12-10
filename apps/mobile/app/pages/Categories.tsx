@@ -7,7 +7,7 @@ import { effect, Scroll, signal, untracked, View } from "nsh";
 import { AlertDialog, NavPage } from "nsh/base";
 import { type CategoryEditor, type CategoryPicker, type CategoryRow, Categories } from "else-native";
 import { follow } from "else-native/session";
-import { message, useScope } from "../scope";
+import { message, useScope } from "else-native/scope";
 import { ActionRow, Card, Footnote, LinkRow, NameField, OptionRow, Section, separated } from "../components/Grouped";
 import { nav, type Route } from "../nav";
 
@@ -48,6 +48,8 @@ const NO_EDITOR: CategoryEditor = {
   canMoveDown: false,
   idle: true,
   problem: null,
+  locked: false,
+  stage: "draft",
   done: false,
 };
 

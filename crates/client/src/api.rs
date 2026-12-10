@@ -1,6 +1,6 @@
 //! HTTP client for the else.bot API.
 //!
-//! Requests run on a private Tokio runtime, away from GPUI's render path.
+//! Requests run on a private Tokio runtime, away from the UI thread.
 //! Redirects are never followed, so the bearer token can only reach the one
 //! configured origin; it is attached as a sensitive header, never a URL.
 //! HTTPS and WSS share one TLS configuration that verifies certificates
