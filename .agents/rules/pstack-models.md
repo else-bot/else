@@ -5,17 +5,19 @@ This repository's role choices override pstack's defaults and any user-level
 presets and role assignments. The effort is set per preset below. Keep the
 configured effort when delegating.
 
-Every role runs on Opus medium. Do not use GPT, Codex, or other OpenAI
-models for any role, including coordination, review, judging, and arena or
-architect seats.
+Only Claude models run here. Do not use GPT, Codex, or other OpenAI models
+for any role, including coordination, review, judging, and arena or
+architect seats. Opus medium is the default for coordination, coding,
+explanations, and synthesis. Fable high provides independent design and
+review. Use Opus high only when the user requests it.
 
 Role values are preset names, not API model IDs. Resolve each name through
 this table before spawning an agent. Panel lists run one agent per entry,
 so a repeated preset means several independent agents on that preset.
 
-The JSON records the T3 `delegate_task` target for the preset. Claude uses
+The JSON records the T3 `delegate_task` target for each preset. Claude uses
 `effort` for its reasoning level. Recheck provider capabilities before using
-the model in a new environment.
+a model in a new environment.
 
 ```json
 {
@@ -23,6 +25,21 @@ the model in a new environment.
     "providerInstanceId": "claudeAgent",
     "model": "claude-opus-5-5",
     "options": { "effort": "medium" }
+  },
+  "opus-high": {
+    "providerInstanceId": "claudeAgent",
+    "model": "claude-opus-5-5",
+    "options": { "effort": "high" }
+  },
+  "fable-medium": {
+    "providerInstanceId": "claudeAgent",
+    "model": "claude-fable-5-2",
+    "options": { "effort": "medium" }
+  },
+  "fable-high": {
+    "providerInstanceId": "claudeAgent",
+    "model": "claude-fable-5-2",
+    "options": { "effort": "high" }
   }
 }
 ```
@@ -36,21 +53,21 @@ judgment and prose: opus-medium
 hardest tasks: opus-medium
 risk decision and implementation: opus-medium
 escalation: opus-medium
-routine reviewer: opus-medium
-Claude-authored code reviewer: opus-medium
+routine reviewer: fable-high
+Fable-authored code reviewer: opus-medium
 how explorer: opus-medium
 how explainer: opus-medium
 why investigators: opus-medium
 why synthesizer: opus-medium
 reflect tooling: opus-medium
 reflect judgment: opus-medium
-reflect divergent: opus-medium
+reflect divergent: fable-high
 reflect synthesizer: opus-medium
-arena runners: opus-medium, opus-medium
-arena cross-judge pool: opus-medium
+arena runners: opus-medium, fable-high
+arena cross-judge pool: fable-high, opus-medium
 swarm workers: opus-medium
-architect runners: opus-medium, opus-medium
-interrogate reviewers: opus-medium, opus-medium
+architect runners: opus-medium, fable-high
+interrogate reviewers: opus-medium, fable-high
 
 ## Routing policy
 
@@ -82,15 +99,16 @@ attempts with root-cause evidence. An unavailable test platform is a
 verification gap, not a reason to repeat the task.
 
 Do not replay the whole transcript or add routine tracing, prose, cosmetic
-review, or a final pass to every task. Raise effort above medium only on an
-explicit user request.
+review, or a final pass to every task. Use Opus high only on an explicit
+user request.
 
 ## Delegation policy
 
 For routine work, the active owner traces, implements, and verifies the
-change. Use one independent reviewer for correctness and comments. Because
-every role shares one model family, independence comes from context: the
-reviewer is a fresh Opus medium agent that did not write the code, gets the
+change. Use one independent reviewer for correctness and comments. Fable high
+reviews Opus-authored work, and Opus medium reviews Fable-authored work.
+Fable and Opus are the same model family, so independence also comes from
+context: the reviewer is a fresh agent that did not write the code, gets the
 diff and the brief rather than the author's reasoning, and is not told the
 author's conclusions. The reviewer also checks the risk classification. Use
 these reviewer roles for pre-merge verification. Preserve required native
@@ -113,7 +131,7 @@ native tool cannot express. Follow the session's orchestration instructions
 for native agents and background work. Preset names must never be passed as
 `model`, and provider options belong in `target.options`.
 
-Outside T3, native Claude agents use `model: opus` with `effort: medium`
-when their tool schema supports those values. If the runtime cannot express
-Opus medium, report the unavailable preset. Do not silently substitute a
+Outside T3, native Claude agents use `model: opus` or `model: fable` with
+the preset's `effort` when their tool schema supports those values. If the
+runtime cannot express a preset, report the unavailable preset. Do not silently substitute a
 different model or effort.

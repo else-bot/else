@@ -28,7 +28,7 @@ If a candidate produces no output, proceed with N-1 and note the dropout.
 
 ## Phase C: Cross-judge
 
-After all Phase B candidates complete, read `arena cross-judge pool` in `.agents/rules/pstack-models.md`. Spawn one judge on the first available preset in pool order as a fresh agent that ran no candidate and never saw the candidates' prompts or transcripts. Show candidates by sanitized label, never by runner. The judge must not edit files. It sees the rubric and candidates, scores each criterion, and recommends a base. If no pool preset is available, report that gap and select the base directly. Never substitute an unconfigured model.
+After all Phase B candidates complete, read `arena cross-judge pool` in `.agents/rules/pstack-models.md`. Spawn one judge on the first available pool preset whose model differs from the parent session's actual model, falling back to the next pool entry, as a fresh agent that ran no candidate and never saw the candidates' prompts or transcripts. Show candidates by sanitized label, never by runner. The judge must not edit files. It sees the rubric and candidates, scores each criterion, and recommends a base. If no pool preset is available, report that gap and select the base directly. Never substitute an unconfigured model.
 
 ## Phase D: Pick a base
 

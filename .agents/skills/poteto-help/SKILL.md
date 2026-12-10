@@ -23,8 +23,8 @@ Edit [the model settings](../../rules/pstack-models.md) directly. That file owns
 the default roles, selective risk escalation, and delegation policy. Resolve
 its presets before choosing a model. Keep model defaults out of skill prose.
 
-Every role uses Opus medium. Report an unsupported model or effort without
-substituting another model.
+Roles use only Claude presets (Opus and Fable). Report an unsupported model
+or effort without substituting another model.
 
 ## Pick a workflow
 
