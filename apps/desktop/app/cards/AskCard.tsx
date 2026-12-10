@@ -3,9 +3,10 @@
 // turn's update replaces it with a receipt. Their requests are Rust's
 // (`Cards`), so a resend after a lost answer repeats the same request.
 import { computed, type JSX, signal, Text, untracked, View } from "nsh";
-import { AlertDialog, Input } from "nsh/base";
+import { AlertDialog, Button as BaseButton, Input } from "nsh/base";
 import { Button, type ButtonVariant } from "../ui/Button";
-import { type AskItem, Cards } from "else-native";
+import { Icon } from "../ui/Icon";
+import { type AskItem, Cards, Chats, type WriteIn } from "else-native";
 import { alertProblem } from "../ui/Dialog";
 import { ConnectionCard } from "./ConnectionCard";
 import { SkillCard } from "./SkillCard";
@@ -83,15 +84,23 @@ export function CardButton(props: { label: string; fill: Fill; enabled?: boolean
   );
 }
 
-/** A question's choices: one tap answers, or several picks and Submit. */
+/** A question's card. An approval keeps its buttons; a choice is a list of
+ * lettered rows, as the GPUI card draws it: a press answers, or several
+ * checked rows and Done; the row after the choices takes an answer of the
+ * owner's own, sent as a message. */
 function QuestionCard(props: { bot: string; ask: AskItem }) {
+  return (
+    <If when={props.ask.question!.approval} else={<ChoiceCard bot={props.bot} ask={props.ask} />}>
+      <ApprovalCard bot={props.bot} ask={props.ask} />
+    </If>
+  );
+}
+
+/** An approval's choices: one press answers. */
+function ApprovalCard(props: { bot: string; ask: AskItem }) {
   const ask = () => props.ask;
   const question = () => ask().question!;
-  const picked = signal<string[]>([]);
   const idle = () => !ask().busy;
-  const answer = (choices: string[]) => Cards.answerQuestion(props.bot, ask().key, choices);
-  const toggle = (id: string) =>
-    picked.set(picked().includes(id) ? picked().filter((p) => p !== id) : [...picked(), id]);
   return (
     <Frame>
       <Eyebrow label={ask().eyebrow} />
@@ -100,34 +109,160 @@ function QuestionCard(props: { bot: string; ask: AskItem }) {
         {(context) => <Text class="text-[13px] leading-5 text-muted-foreground">{context()}</Text>}
       </If>
       <View class="flex-row flex-wrap gap-2">
-        {question().choices.map((choice) =>
-          question().multiple ? (
-            <CardButton
-              label={`${picked().includes(choice.id) ? "✓ " : ""}${choice.label}`}
-              fill="plain"
-              enabled={idle()}
-              onPress={() => toggle(choice.id)}
-            />
-          ) : (
-            <CardButton
-              label={choice.label}
-              fill={choice.fill as Fill}
-              enabled={idle()}
-              onPress={() => answer([choice.id])}
-            />
-          ),
-        )}
+        {question().choices.map((choice) => (
+          <CardButton
+            label={choice.label}
+            fill={choice.fill as Fill}
+            enabled={idle()}
+            onPress={() => Cards.answerQuestion(props.bot, ask().key, [choice.id])}
+          />
+        ))}
       </View>
-      <If when={question().multiple}>
-        <CardButton
-          label="Submit"
-          fill="prominent"
-          enabled={idle() && picked().length > 0}
-          onPress={() => answer(picked())}
-        />
-      </If>
       <Failure ask={ask()} />
     </Frame>
+  );
+}
+
+function ChoiceCard(props: { bot: string; ask: AskItem }) {
+  const ask = () => props.ask;
+  const question = () => ask().question!;
+  const picked = signal<string[]>([]);
+  const idle = () => !ask().busy;
+  const answer = (choices: string[]) => Cards.answerQuestion(props.bot, ask().key, choices);
+  const toggle = (id: string) =>
+    picked.set(picked().includes(id) ? picked().filter((p) => p !== id) : [...picked(), id]);
+  const rows = (): JSX.Element[] => {
+    const choices = question().choices.map((choice) =>
+      question().multiple ? (
+        <CheckRow
+          label={choice.label}
+          checked={picked().includes(choice.id)}
+          enabled={idle()}
+          onPress={() => toggle(choice.id)}
+        />
+      ) : (
+        <LetterRow letter={choice.letter} label={choice.label} enabled={idle()} onPress={() => answer([choice.id])} />
+      ),
+    );
+    const own = question().writeIn;
+    return own ? [...choices, <WriteInRow bot={props.bot} writeIn={own} enabled={idle()} />] : choices;
+  };
+  return (
+    <View class="my-2 gap-3 rounded-(--radius-lg) border border-border bg-card p-4" testID="question-card">
+      <View class="flex-row items-start gap-3">
+        <View class="h-[22px] justify-center">
+          <Icon name="circle-question-mark" tone="muted" size="md" />
+        </View>
+        <Text class="flex-1 text-[15px] leading-[22px] font-semibold text-foreground">{ask().title}</Text>
+      </View>
+      <If when={question().context}>
+        {(context) => <Text class="select-text text-sm leading-5 text-muted-foreground">{context()}</Text>}
+      </If>
+      <View>
+        {rows().map((row, index) => (
+          <View class={`py-0.5 ${index > 0 ? "border-t border-border" : ""}`}>{row}</View>
+        ))}
+      </View>
+      <Failure ask={ask()} />
+      <View class="flex-row items-center gap-3">
+        <Text class="flex-1 text-xs leading-[18px] text-muted-foreground">{question().hint}</Text>
+        <If when={question().multiple}>
+          <Button
+            label={`Done · ${picked().length} selected`}
+            size="sm"
+            variant="primary"
+            disabled={!idle() || picked().length === 0}
+            onPress={() => answer(picked())}
+          />
+        </If>
+      </View>
+    </View>
+  );
+}
+
+/** The letter a row leads with. */
+function KeyChip(props: { letter: string }) {
+  return (
+    <View class="size-5 items-center justify-center rounded-(--radius) bg-muted">
+      <Text class="text-xs text-foreground/70">{props.letter}</Text>
+    </View>
+  );
+}
+
+/** A choice of a question taking one answer: a press answers it. */
+function LetterRow(props: { letter: string; label: string; enabled: boolean; onPress: () => void }) {
+  return (
+    <BaseButton
+      onPress={props.onPress}
+      disabled={!props.enabled}
+      accessibilityLabel={`${props.letter}. ${props.label}`}
+      class={`min-h-10 flex-row items-center gap-2.5 rounded-(--radius) px-2 py-1.5 disabled:opacity-45 ${
+        props.enabled ? "cursor-pointer hover:bg-muted/50" : ""
+      }`}
+    >
+      <KeyChip letter={props.letter} />
+      <Text class="flex-1 text-sm text-foreground">{props.label}</Text>
+    </BaseButton>
+  );
+}
+
+/** A choice of a question taking several: a press checks it. */
+function CheckRow(props: { label: string; checked: boolean; enabled: boolean; onPress: () => void }) {
+  return (
+    <BaseButton
+      onPress={props.onPress}
+      disabled={!props.enabled}
+      accessibilityLabel={props.label}
+      accessibilityState={{ checked: props.checked }}
+      class={`min-h-10 flex-row items-center gap-2.5 rounded-(--radius) px-3 py-2 disabled:opacity-45 ${
+        props.checked ? "bg-primary/8" : props.enabled ? "hover:bg-muted/50" : ""
+      } ${props.enabled ? "cursor-pointer" : ""}`}
+    >
+      <View
+        class={`size-4 items-center justify-center rounded-[4px] border ${
+          props.checked ? "border-primary bg-primary" : "border-input"
+        }`}
+      >
+        <If when={props.checked}>
+          <Icon name="check" tone="on-primary" size="xs" />
+        </If>
+      </View>
+      <Text class="flex-1 text-sm text-foreground">{props.label}</Text>
+    </BaseButton>
+  );
+}
+
+/** The row for an answer of the owner's own: Enter or Send sends it as a
+ * message, which skips the card as a new message does. */
+function WriteInRow(props: { bot: string; writeIn: WriteIn; enabled: boolean }) {
+  const words = signal("");
+  const sending = signal(false);
+  const send = () => {
+    const sent = words().trim();
+    if (!props.enabled || sending() || sent === "") return;
+    sending.set(true);
+    Chats.sendAnswer(props.bot, sent)
+      // Only once the server took it, and only the words it carried.
+      .then((taken) => taken && words().trim() === sent && words.set(""))
+      .catch(alertProblem("Couldn't send your answer"))
+      .finally(() => sending.set(false));
+  };
+  return (
+    <View class="min-h-10 flex-row items-center gap-2.5 px-2 py-1">
+      <If when={props.writeIn.letter}>{(letter) => <KeyChip letter={letter()} />}</If>
+      <Input
+        value={words()}
+        onChange={({ value }) => words.set(value)}
+        onSubmit={send}
+        submitBehavior="submit"
+        placeholder={props.writeIn.placeholder}
+        accessibilityLabel="Your own answer"
+        class="-ml-2.5 h-8 flex-1 rounded-(--radius) px-2.5 text-sm text-foreground hover:bg-muted/50 focus:bg-muted/50"
+      />
+      <If when={words().trim() !== ""}>
+        <Button label="Send" size="sm" variant="primary" shortcut="enter" disabled={!props.enabled || sending()} onPress={send} />
+      </If>
+    </View>
   );
 }
 
