@@ -21,6 +21,8 @@ pub(super) struct Tray {
     expanded: bool,
     /// Waits whose details are open.
     open: HashSet<Uuid>,
+    /// Waits whose last raw status result is shown.
+    raw: HashSet<Uuid>,
     /// Waits the owner asked to stop that the server has not settled yet.
     stopping: HashSet<Uuid>,
 }
@@ -30,6 +32,7 @@ impl Default for Tray {
         Self {
             expanded: true,
             open: HashSet::new(),
+            raw: HashSet::new(),
             stopping: HashSet::new(),
         }
     }
@@ -39,6 +42,8 @@ impl Default for Tray {
 const MAX_ROWS_HEIGHT: f32 = 240.;
 /// Characters of a job's last result shown in its details.
 const SHOWN_RESULT: usize = 600;
+/// Characters of an unreadable check's first line shown in its details.
+const SHOWN_LINE: usize = 160;
 
 /// The first non-empty line of a task's latest message, as plain text.
 fn first_line(text: &str) -> Option<String> {
@@ -78,6 +83,14 @@ impl ElseApp {
         let open = &mut self.trays.entry(bot).or_default().open;
         if !open.remove(&wait) {
             open.insert(wait);
+        }
+        cx.notify();
+    }
+
+    fn toggle_raw(&mut self, bot: Uuid, wait: Uuid, cx: &mut Context<Self>) {
+        let raw = &mut self.trays.entry(bot).or_default().raw;
+        if !raw.remove(&wait) {
+            raw.insert(wait);
         }
         cx.notify();
     }
@@ -259,8 +272,7 @@ impl ElseApp {
         let expanded = self.tray(bot).is_some_and(|tray| tray.open.contains(&id));
         let title = wait.title();
         let source = match wait {
-            Wait::Mcp(wait) if wait.tool.is_empty() => wait.mcp_id.clone(),
-            Wait::Mcp(wait) => format!("{} · {}", wait.mcp_id, wait.tool),
+            Wait::Mcp(wait) => else_client::waits::source(wait),
             _ => "Computer job".to_owned(),
         };
         let elapsed = elapsed_since(wait.created_at(), Utc::now());
@@ -270,6 +282,19 @@ impl ElseApp {
             Wait::Job(job) => job_details(job),
             Wait::Task(_) => Vec::new(),
         });
+        let raw = match wait {
+            Wait::Mcp(wait) if expanded => wait.last_result.as_deref().map(|result| {
+                let open = self.tray(bot).is_some_and(|tray| tray.raw.contains(&id));
+                let shown: String = result.chars().take(SHOWN_RESULT).collect();
+                let cut = if shown.len() < result.len() {
+                    "…"
+                } else {
+                    ""
+                };
+                (open, format!("{shown}{cut}"))
+            }),
+            _ => None,
+        };
         let link = match wait {
             Wait::Mcp(wait) => wait
                 .last_result
@@ -411,17 +436,44 @@ impl ElseApp {
                                         .child(value),
                                 )
                         }))
-                        .children(link.map(|url| {
-                            Button::new(SharedString::from(format!("tray-link-{id}")))
-                                .control(Tier::Ghost, Scale::Compact, false, cx)
-                                .self_start()
-                                .icon(IconName::ExternalLink)
-                                .label("Open link")
-                                .accessibility_label(format!("Open {url}"))
-                                .on_click(move |_, _, cx| {
-                                    cx.stop_propagation();
-                                    cx.open_url(&url);
-                                })
+                        .when(link.is_some() || raw.is_some(), |details| {
+                            details.child(
+                                h_flex()
+                                    .gap_1()
+                                    .children(link.map(|url| {
+                                        Button::new(SharedString::from(format!("tray-link-{id}")))
+                                            .control(Tier::Ghost, Scale::Compact, false, cx)
+                                            .icon(IconName::ExternalLink)
+                                            .label("Open link")
+                                            .accessibility_label(format!("Open {url}"))
+                                            .on_click(move |_, _, cx| {
+                                                cx.stop_propagation();
+                                                cx.open_url(&url);
+                                            })
+                                    }))
+                                    .children(raw.as_ref().map(|(open, _)| {
+                                        Button::new(SharedString::from(format!("tray-raw-{id}")))
+                                            .control(Tier::Ghost, Scale::Compact, false, cx)
+                                            .label(if *open {
+                                                "Hide last result"
+                                            } else {
+                                                "Show last result"
+                                            })
+                                            .on_click(on_app(this, move |app, _, _, cx| {
+                                                cx.stop_propagation();
+                                                app.toggle_raw(bot, id, cx)
+                                            }))
+                                    })),
+                            )
+                        })
+                        .children(raw.filter(|(open, _)| *open).map(|(_, result)| {
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .text_color(theme.foreground)
+                                .font_family(theme.mono_font_family.clone())
+                                .child(result)
                         })),
                 )
             })
@@ -579,14 +631,22 @@ type Detail = (&'static str, String, bool);
 
 fn mcp_details(wait: &McpWait) -> Vec<Detail> {
     let mut details = vec![("Purpose", wait.purpose.clone(), false)];
+    if let Some((label, event)) = else_client::waits::event_detail(wait) {
+        details.push((label, event, false));
+    }
     if !wait.tool.is_empty() {
         let every = if wait.interval_seconds > 0 {
             format!(" every {}", format_elapsed(wait.interval_seconds))
         } else {
             String::new()
         };
+        let label = if else_client::waits::waking_event(wait).is_some() {
+            "Fallback"
+        } else {
+            "Checks"
+        };
         details.push((
-            "Checks",
+            label,
             format!("{} on {}{every}", wait.tool, wait.mcp_id),
             false,
         ));
@@ -594,14 +654,11 @@ fn mcp_details(wait: &McpWait) -> Vec<Detail> {
     if let Some(deadline) = wait.deadline_at.as_deref().and_then(|at| at.parse().ok()) {
         details.push(("Gives up", super::message_row::short_stamp(deadline), false));
     }
-    if let Some(result) = wait.last_result.as_deref() {
-        let shown: String = result.chars().take(SHOWN_RESULT).collect();
-        let cut = if shown.len() < result.len() {
-            "…"
-        } else {
-            ""
-        };
-        details.push(("Last result", format!("{shown}{cut}"), true));
+    if let Some(status) = else_client::waits::status_detail(wait) {
+        details.push(("Status", status, true));
+    } else if let Some(line) = wait.last_result.as_deref().and_then(first_line) {
+        let shown: String = line.chars().take(SHOWN_LINE).collect();
+        details.push(("Last check", shown, true));
     }
     details
 }
@@ -619,7 +676,74 @@ fn job_details(job: &ComputerJobWait) -> Vec<Detail> {
 
 #[cfg(test)]
 mod tests {
-    use super::{first_line, first_link};
+    use super::{first_line, first_link, mcp_details};
+    use else_wire::waits::{EventWatch, McpWait, McpWaitEvent};
+    use uuid::Uuid;
+
+    fn parked(event: Option<EventWatch>, status: Option<&str>) -> McpWait {
+        McpWait {
+            id: Uuid::from_u128(1),
+            mcp_id: "t3code".into(),
+            tool: "t3_thread_read".into(),
+            purpose: "Codex run on #858".into(),
+            status_pointer: "/thread/latestRunId".into(),
+            interval_seconds: 3600,
+            deadline_at: None,
+            checks: 1,
+            last_status: status.map(str::to_owned),
+            last_result: Some("{\"error\":\"thread not found\"}\nmore".into()),
+            event: event.map(|status| McpWaitEvent {
+                name: "thread.run_settled".into(),
+                status,
+            }),
+            created_at: None,
+        }
+    }
+
+    #[test]
+    fn an_event_wait_shows_its_poll_as_the_fallback() {
+        let labels = |wait: &McpWait| -> Vec<(&str, String)> {
+            mcp_details(wait)
+                .into_iter()
+                .map(|(label, value, _)| (label, value))
+                .collect()
+        };
+        assert_eq!(
+            labels(&parked(Some(EventWatch::Watching), Some("run:1085"))),
+            [
+                ("Purpose", "Codex run on #858".to_owned()),
+                (
+                    "Wakes on",
+                    "thread.run_settled from t3code · watching".to_owned()
+                ),
+                (
+                    "Fallback",
+                    "t3_thread_read on t3code every 1h 00m".to_owned()
+                ),
+                ("Status", "/thread/latestRunId: run:1085".to_owned()),
+            ]
+        );
+        assert_eq!(
+            labels(&parked(Some(EventWatch::Dropped), None))[1..],
+            [
+                (
+                    "Event",
+                    "thread.run_settled from t3code · subscription failed, only checks wake the bot"
+                        .to_owned()
+                ),
+                (
+                    "Checks",
+                    "t3_thread_read on t3code every 1h 00m".to_owned()
+                ),
+                ("Last check", "{\"error\":\"thread not found\"}".to_owned()),
+            ]
+        );
+        assert_eq!(
+            labels(&parked(None, None))[1].0,
+            "Checks",
+            "a wait without an event keeps its checks line"
+        );
+    }
 
     #[test]
     fn progress_shows_the_first_line_as_plain_text() {

@@ -557,9 +557,12 @@ pub struct Pending {
     pub mcp_id: String,
     pub tool: String,
     pub purpose: String,
+    pub status_pointer: String,
     pub interval_seconds: i64,
     pub deadline_at: String,
     pub checks: i64,
+    /// The watched event's name and whether it is still watched.
+    pub event: Option<(String, EventStatus)>,
     /// The job's status value in the last result, when it is readable.
     pub last_status: Option<String>,
     /// The start of the last status result.
@@ -574,11 +577,23 @@ impl From<&Pending> for else_wire::waits::McpWait {
             mcp_id: row.mcp_id.clone(),
             tool: row.tool.clone(),
             purpose: row.purpose.clone(),
+            status_pointer: row.status_pointer.clone(),
             interval_seconds: row.interval_seconds,
             deadline_at: Some(row.deadline_at.clone()),
             checks: row.checks,
             last_status: row.last_status.clone(),
             last_result: row.last_result.clone(),
+            event: row.event.as_ref().map(|(name, status)| {
+                use else_wire::waits::EventWatch;
+                else_wire::waits::McpWaitEvent {
+                    name: name.clone(),
+                    status: match status {
+                        EventStatus::Watching => EventWatch::Watching,
+                        EventStatus::Gap => EventWatch::Gap,
+                        EventStatus::Dropped => EventWatch::Dropped,
+                    },
+                }
+            }),
             created_at: Some(row.created_at.clone()),
         }
     }
@@ -630,11 +645,14 @@ pub async fn pending_for_turns(
         checks: i64,
         status_pointer: String,
         last_result: Option<String>,
+        event_name: Option<String>,
+        event_status: Option<EventStatus>,
         created_at: String,
     }
     let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT id, turn_id, mcp_id, tool, purpose, interval_seconds, deadline_at, checks,
-             status_pointer, last_result, created_at
+             status_pointer, last_result, json_extract(event, '$.name') AS event_name, event_status,
+             created_at
          FROM mcp_waits
          WHERE status = 'pending'
            AND {}
@@ -658,11 +676,13 @@ pub async fn pending_for_turns(
             interval_seconds: row.interval_seconds,
             deadline_at: row.deadline_at,
             checks: row.checks,
+            event: row.event_name.zip(row.event_status),
             last_status,
             last_result: row
                 .last_result
                 .map(|result| result[..result.floor_char_boundary(SHOWN_RESULT)].to_owned()),
             created_at: row.created_at,
+            status_pointer: row.status_pointer,
         }
     });
     Ok(super::holds::by_turn(pending, |wait| wait.turn_id))
