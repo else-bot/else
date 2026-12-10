@@ -32,7 +32,7 @@ export function SettingsSheet() {
       onOpenChange={(e) => e.open || closeSettings()}
       accessibilityLabel="Settings"
       animation="fade"
-      backdropClass="bg-transparent"
+      backdropClass="bg-scrim"
       closeOnEscape={false}
       class="m-auto overflow-hidden rounded-(--radius-lg) border border-border bg-popover shadow-xl"
       style={{ width: size().width, height: size().height }}
