@@ -35,6 +35,10 @@ export function Dialog(props: {
   large?: boolean;
   /** The rules dialog, wide enough to clear the sidebar and details. */
   xl?: boolean;
+  /** A short picker (Move to Category), 380 wide as GPUI's. */
+  narrow?: boolean;
+  /** Near the top of the window, as GPUI places a dialog it does not centre. */
+  top?: boolean;
   testID?: string;
 }) {
   useModal(() => props.open);
@@ -47,8 +51,18 @@ export function Dialog(props: {
       accessibilityDescription={props.description ?? undefined}
       animation="fade"
       backdropClass="bg-transparent"
-      class={`m-auto max-w-full gap-4 rounded-(--radius-lg) border border-border bg-popover p-5 shadow-xl ${
-        props.xl ? "w-[880px]" : props.large ? "w-[704px]" : props.wide ? "w-[520px]" : "w-[400px]"
+      class={`max-w-full gap-4 rounded-(--radius-lg) border border-border bg-popover p-5 shadow-xl ${
+        props.top ? "mx-auto mt-[68px] mb-auto" : "m-auto"
+      } ${
+        props.xl
+          ? "w-[880px]"
+          : props.large
+            ? "w-[704px]"
+            : props.wide
+              ? "w-[520px]"
+              : props.narrow
+                ? "w-[380px]"
+                : "w-[400px]"
       }`}
     >
       <View class="flex-row items-start gap-3">
