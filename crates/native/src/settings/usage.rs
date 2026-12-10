@@ -45,6 +45,16 @@ pub struct Focus {
 }
 
 impl Focus {
+    /// On `bot`, as a bot's details open the pane: its row expanded among
+    /// every bot, under the provider it uses.
+    pub fn on_bot(bot: Uuid) -> Self {
+        Self {
+            expanded: Some(bot),
+            show_more: true,
+            ..Self::default()
+        }
+    }
+
     /// Keeps the chosen provider while the report has it; otherwise the
     /// one an expanded bot uses, or the report's default.
     fn follow(&mut self, report: &UsageReport) {
@@ -539,6 +549,12 @@ impl UsagePane {
         change_focus(|focus, _| focus.expanded = (focus.expanded != Some(bot)).then_some(bot))
     }
 
+    /// Shows the pane on `bot`, as its details' Usage › Open does.
+    pub fn focus_bot(bot: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        let bot = crate::ids::parse_id(&bot, "bot")?;
+        change_focus(|focus, _| *focus = Focus::on_bot(bot))
+    }
+
     /// Shows or folds the bots under 1%.
     pub fn toggle_more(_cx: &mut ModuleCx) -> Result<(), String> {
         change_focus(|focus, _| focus.show_more = !focus.show_more)
@@ -655,6 +671,26 @@ mod tests {
             Some("Couldn't refresh usage. Offline.")
         );
         assert!(state.gauges.is_empty());
+    }
+
+    #[test]
+    fn a_bot_opened_from_its_details_shows_under_its_provider_expanded() {
+        let loaded = Loaded::Ready(report());
+        let travel = report().usage.providers[1].windows[0].bots[0].bot_id;
+        let state = state(
+            &loaded,
+            &Focus::on_bot(travel),
+            &Bots::default(),
+            Utc::now(),
+        );
+        assert_eq!(state.provider.as_deref(), Some("grok"));
+        let rows = state.table.unwrap().rows;
+        let row = rows
+            .iter()
+            .find(|row| row.name == "Travel Planner")
+            .unwrap();
+        assert!(row.expanded);
+        assert!(row.sources.is_some());
     }
 
     #[test]

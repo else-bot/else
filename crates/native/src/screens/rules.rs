@@ -21,7 +21,7 @@ use crate::scopes::Lease;
 pub const RESTORE_NOTE: &str =
     "This saves a new version of the rules. The bot follows it from its next turn.";
 
-fn when(at: DateTime<Utc>) -> String {
+pub(super) fn when(at: DateTime<Utc>) -> String {
     let local = at.with_timezone(&Local);
     if local.date_naive() == Local::now().date_naive() {
         local.format("today %H:%M").to_string()
