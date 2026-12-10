@@ -69,7 +69,7 @@ pub(super) fn error(e: Error) -> ApiError {
     match e {
         Error::NotFound => ApiError::not_found(),
         Error::Forbidden => ApiError::new(StatusCode::FORBIDDEN, "social_forbidden", e.to_string()),
-        Error::Inactive | Error::Conflict | Error::Duplicate => {
+        Error::Inactive | Error::Conflict | Error::Duplicate | Error::Paused | Error::Restored => {
             ApiError::new(StatusCode::CONFLICT, "social_conflict", e.to_string())
         }
         Error::Invalid(text) => ApiError::bad_request("invalid_social_request", text),
@@ -290,9 +290,13 @@ async fn complete(
     ApiJson(input): ApiJson<Complete>,
 ) -> Result<Json<wire::SetupEnvelope>, ApiError> {
     let m = &s.socials;
-    let setup = store::settle_setup(&s.db, id, Some(input.connection_id), input.note.as_deref())
+    let settled = store::settle_setup(&s.db, id, Some(input.connection_id), input.note.as_deref())
         .await
         .map_err(error)?;
+    if settled.resumed {
+        signal(m, input.connection_id);
+    }
+    let setup = settled.setup;
     m.stop_pairing(Purpose::Setup(id)).await;
     s.scheduler.wake();
     Ok(Json(wire::SetupEnvelope {
@@ -305,7 +309,8 @@ async fn cancel(
 ) -> Result<Json<wire::SetupEnvelope>, ApiError> {
     let setup = store::settle_setup(&s.db, id, None, None)
         .await
-        .map_err(error)?;
+        .map_err(error)?
+        .setup;
     s.socials.stop_pairing(Purpose::Setup(id)).await;
     s.scheduler.wake();
     Ok(Json(wire::SetupEnvelope {

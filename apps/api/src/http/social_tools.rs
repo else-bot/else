@@ -144,7 +144,19 @@ async fn connections(s: &AppState, g: &Grant, args: &Value) -> ToolResult {
             let mut conn = s.db.acquire().await.map_err(Error::from)?;
             match store::authorize(&mut conn, &c, g.bot_id, g.turn_id, None, false, false).await {
                 Ok(access) => access,
-                Err(Error::Forbidden) => continue,
+                // No access for this turn, or removed or changed since the list was read.
+                Err(Error::Forbidden | Error::NotFound | Error::Inactive) => continue,
+                Err(paused @ (Error::Paused | Error::Restored)) => {
+                    list.push(json!({
+                        "connection": {
+                            "id": c.id,
+                            "provider": c.provider,
+                            "display_name": c.display_name,
+                        },
+                        "paused": paused.to_string(),
+                    }));
+                    continue;
+                }
                 Err(error) => return Err(error.into()),
             }
         };
