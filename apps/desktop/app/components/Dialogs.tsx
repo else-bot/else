@@ -4,7 +4,7 @@
 // shows at a time (`dialog()` in the store); each opens its form in Rust
 // with the dialog and closes it with the dialog.
 import { type Accessor, Clipboard, effect, type JSX, Scroll, type Signal, signal, Text, untracked, View } from "nsh";
-import { Button as BaseButton } from "nsh/base";
+import { Button as BaseButton, Radio, RadioGroup } from "nsh/base";
 import {
   type AvatarChoice,
   BotAvatar,
@@ -20,7 +20,7 @@ import {
 } from "else-native";
 import { bots } from "else-native/session";
 import { type Form, useScope } from "else-native/scope";
-import { divided, Group, OptionRow } from "../panels/Rows";
+import { divided } from "../panels/Rows";
 import { setupCommand } from "../panels/ruleText";
 import { RulesDialog } from "../panels/RulesDialog";
 import { closeDialog, dialog, type DialogRoute, select } from "../store";
@@ -887,7 +887,9 @@ function NewCategoryDialog(props: {
 
 const NO_MOVE: MoveDialog = { title: "", options: [], canMove: false, moving: false, problem: null, done: false };
 
-/** GPUI's "Move {bot}": choose a category, or Unassigned, then Move. */
+/** GPUI's "Move {bot}": a radio for each category, then Unassigned; Move
+ * applies the choice. Enter moves too. As in GPUI it sits near the top of
+ * the window, 380 wide. */
 function MoveBotDialog(props: { bot: string }) {
   const route = untracked(dialog)!;
   const form = useScope(
@@ -900,10 +902,15 @@ function MoveBotDialog(props: { bot: string }) {
   effect(() => {
     if (state().done) untracked(() => closeIf(route));
   });
-  const move = () => form.act((id) => Categories.moveBot(id).catch(alertProblem("Couldn't move the bot")));
+  const move = () => {
+    if (!untracked(state).canMove) return;
+    form.act((id) => Categories.moveBot(id).catch(alertProblem("Couldn't move the bot")));
+  };
   return (
     <Dialog
       open
+      narrow
+      top
       title={state().title}
       description="Only its place in the sidebar changes. Tab to a category, Space to choose, Enter moves, Esc closes."
       onOpenChange={(open) => !open && closeIf(route)}
@@ -914,20 +921,34 @@ function MoveBotDialog(props: { bot: string }) {
         </>
       }
     >
-      <Group>
-        <View>
-          {divided(
-            state().options.map((option) => (
-              <OptionRow
-                label={option.label}
-                picked={option.chosen}
-                enabled={!state().moving}
-                onPress={() => form.act((id) => Categories.chooseMove(id, option.id ?? null))}
-              />
-            )),
-          )}
-        </View>
-      </Group>
+      <View
+        class="-mt-2"
+        onKeyDown={(e) => {
+          if (e.key === "Enter") move();
+        }}
+      >
+        <RadioGroup axis="vertical" accessibilityLabel="Category">
+          {state().options.map((option) => (
+            <Radio
+              checked={option.chosen}
+              disabled={state().moving}
+              onChange={() => form.act((id) => Categories.chooseMove(id, option.id ?? null))}
+              class={`group h-[30px] flex-row items-center gap-2 ${state().moving ? "" : "cursor-pointer"}`}
+            >
+              <View
+                class={`size-4 items-center justify-center rounded-full border ${
+                  option.chosen ? "border-primary bg-primary" : "border-input bg-secondary"
+                }`}
+              >
+                <If when={option.chosen}>
+                  <Icon name="check" tone="on-primary" size="2xs" />
+                </If>
+              </View>
+              <Text class="text-sm text-foreground">{option.label}</Text>
+            </Radio>
+          ))}
+        </RadioGroup>
+      </View>
       <If when={state().problem}>{(problem) => <Problem text={problem()} />}</If>
     </Dialog>
   );
