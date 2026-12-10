@@ -3,13 +3,14 @@
 // seconds while the pane shows. The Settings sheet (another component)
 // lays the pane out; this is the pane alone. The state is Rust's
 // (`UsagePane`).
-import { Text, View } from "nsh";
+import { effect, Text, untracked, View } from "nsh";
 import { BotAvatar, type BotRow, UsagePane as Pane, type UsageState } from "else-native";
 import { useScope } from "else-native/scope";
 import { Button } from "../ui/Button";
 import { Segments } from "../ui/Segments";
 import { SectionLabel } from "../ui/Text";
 import { Bar, Empty, PaneHeading, Refresh } from "./paneKit";
+import { settingsUsageBot } from "./sheet";
 
 const EMPTY: UsageState = {
   view: "loading",
@@ -27,6 +28,14 @@ export function UsagePane(props: { onClose?: () => void }) {
   const scope = useScope(() => Pane.open(), (lease) => Pane.state(lease), (lease) => Pane.close(lease), EMPTY);
   const state = (): UsageState => scope.state();
   const act = (call: () => Promise<void>) => call().catch(() => {});
+  // Opened from a bot's details: once the pane is open, it shows that bot.
+  const bot = untracked(settingsUsageBot);
+  let focused = false;
+  effect(() => {
+    if (focused || !bot || state().view === "loading") return;
+    focused = true;
+    act(() => Pane.focusBot(bot));
+  });
   return (
     <View class="gap-5" testID="usage-pane">
       <PaneHeading title="Usage" detail="How much of each AI subscription is used, and which bots use it." />
