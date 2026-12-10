@@ -614,17 +614,14 @@ fn drafts_block(input: &TurnInput) -> String {
                 "send it now with send_draft and draft_id \"{id}\"; else.bot sends exactly this \
                  email once from its connected account and records the result."
             )
+        } else if let Some(steps) = note.content.send_steps(id) {
+            steps
         } else {
-            let mut send = format!(
+            format!(
                 "send exactly this {noun} now, once (a computer tool with effect external and \
                  approved_draft \"{id}\", or start_draft_send and then your host tools), then \
                  call report_draft_send."
-            );
-            if let Some(steps) = note.content.send_steps() {
-                send.push(' ');
-                send.push_str(&steps);
-            }
-            send
+            )
         };
         let next = match (note.status, note.decided, note.in_context) {
             (Status::Approved, true, _) => format!("The owner approved it on its card: {send}"),

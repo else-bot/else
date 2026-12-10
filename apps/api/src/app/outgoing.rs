@@ -637,9 +637,9 @@ impl Content {
         }
     }
 
-    /// What sending this draft with the bot's own tools takes beyond
-    /// sending its text, if anything.
-    pub fn send_steps(&self) -> Option<String> {
+    /// How to send draft `id` when its channel needs more than sending its
+    /// text with the bot's own tools.
+    pub fn send_steps(&self, id: Uuid) -> Option<String> {
         let Self::Message(message) = self else {
             return None;
         };
@@ -647,7 +647,7 @@ impl Content {
             return None;
         }
         let target = github::Target::parse(message.destination.as_deref()?)?;
-        Some(target.steps(&message.attachments))
+        Some(target.steps(id, &message.attachments))
     }
 
     /// The connected account an email goes from, if any.
@@ -937,14 +937,15 @@ impl Message {
             .and_then(|p| p.parse::<Platform>().ok())
             .ok_or("platform is x, telegram, discord, whatsapp or github")?;
         let destination = handle(args, "destination")?;
-        if platform == Platform::GitHub
-            && destination
-                .as_deref()
-                .and_then(github::Target::parse)
-                .is_none()
-        {
-            return Err(github::DESTINATION);
-        }
+        let github = match platform {
+            Platform::GitHub => Some(
+                destination
+                    .as_deref()
+                    .and_then(github::Target::parse)
+                    .ok_or(github::DESTINATION)?,
+            ),
+            _ => None,
+        };
         if platform.needs_destination() && destination.is_none() {
             return Err("a social message needs its destination chat or channel");
         }
@@ -975,6 +976,10 @@ impl Message {
         if task.is_some() && account.is_none() && account_id.is_none() {
             return Err("a task needs the account it sends from: account or account_id");
         }
+        let body = body(args["body"].as_str().ok_or("body is text")?)?;
+        if let Some(target) = github {
+            target.check(&body)?;
+        }
         Ok(Self {
             platform,
             account_id,
@@ -982,7 +987,7 @@ impl Message {
             account,
             destination,
             task,
-            body: body(args["body"].as_str().ok_or("body is text")?)?,
+            body,
             attachments: Vec::new(),
         })
     }

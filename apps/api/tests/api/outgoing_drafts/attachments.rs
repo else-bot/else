@@ -233,28 +233,23 @@ async fn an_approved_github_post_tells_the_bot_where_its_image_goes() {
     .await;
     assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
 
-    let token = h.continued(turn, &token).await;
+    h.continued(turn, &token).await;
     let packet = h.packets().await.last().unwrap().clone();
-    let staged = format!("~/work/.attachments/{file_id}/card.png");
-    let link = format!(
-        "https://github.com/else-bot/else/blob/else-attachments/{}.png?raw=true",
-        &sha256[..16]
+    assert_eq!(
+        sha256, "3a7ad067801c8a83e637a7a1fdbb799beb731443e2f45272234780f16b3122e9",
+        "png(10) is fixed bytes"
     );
     for step in [
-        "also pass github with the GitHub MCP's id".to_owned(),
-        format!("commit {staged} as {}.png, linked as {link}", &sha256[..16]),
+        format!("approved_draft \"{id}\", and github set to the GitHub MCP's id"),
+        format!(
+            "\"file\":\"~/work/.attachments/{file_id}/card.png\",\"name\":\"card.png\",\
+             \"commit_as\":\"3a7ad067801c8a83.png\",\"link\":\
+             \"https://github.com/else-bot/else/blob/else-attachments/3a7ad067801c8a83.png?raw=true\""
+        ),
         "POST https://api.github.com/repos/else-bot/else/issues/860/comments".to_owned(),
     ] {
         assert!(packet.contains(&step), "{step} in {packet}");
     }
-    let started = tool(app, &token, "start_draft_send", json!({ "draft_id": id })).await;
-    assert_eq!(started.result["draft"]["attachment_paths"], json!([staged]));
-    let dir = else_api::providers::host::project_dir(root.path(), main.parse().unwrap()).unwrap();
-    assert_eq!(
-        std::fs::read(dir.join(".attachments").join(&file_id).join("card.png")).unwrap(),
-        image,
-        "the claim stages the approved bytes where the steps name them"
-    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

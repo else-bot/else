@@ -134,8 +134,9 @@ pub(super) fn message_schema() -> Value {
             "type": "object",
             "properties": {
                 "platform": { "type": "string", "enum": platforms(),
-                              "description": "github posts an issue, pull request description, \
-                                  or comment, and is the only way to put images on one." },
+                              "description": "github, the only way to put images on GitHub: destination \
+                                  OWNER/REPO opens an issue titled by the body's first line, \
+                                  OWNER/REPO#N comments, OWNER/REPO#N description replaces it." },
                 "account_id": {"type":"string","format":"uuid","description":"Native social connection ID from social_connections. Sends through send_draft."},
                 "reply_to": handle("Optional remote message ID being replied to."),
                 "account": handle("The account you will send from, as the platform shows \
@@ -474,18 +475,15 @@ fn send_next(row: &OutgoingDraft) -> String {
              account and records the result; do not send with other tools or report_draft_send.",
             row.content.noun()
         )
+    } else if let Some(steps) = row.content.send_steps(row.id) {
+        steps
     } else {
-        let mut next = format!(
+        format!(
             "Send exactly this {} now, once: with a computer tool declared \
                  effect external and approved_draft set to this draft_id, or with your host \
                  tools after start_draft_send. Then call report_draft_send.",
             row.content.noun()
-        );
-        if let Some(steps) = row.content.send_steps() {
-            next.push(' ');
-            next.push_str(&steps);
-        }
-        next
+        )
     }
 }
 
