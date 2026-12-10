@@ -3,7 +3,7 @@
 // bot's rules (`RulesDialog`). One
 // shows at a time (`dialog()` in the store); each opens its form in Rust
 // with the dialog and closes it with the dialog.
-import { type Accessor, effect, type JSX, Scroll, type Signal, signal, Text, untracked, View } from "nsh";
+import { type Accessor, Clipboard, effect, type JSX, Scroll, type Signal, signal, Text, untracked, View } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import {
   type AvatarChoice,
@@ -21,6 +21,7 @@ import {
 import { bots } from "else-native/session";
 import { type Form, useScope } from "else-native/scope";
 import { divided, Group, OptionRow } from "../panels/Rows";
+import { setupCommand } from "../panels/ruleText";
 import { RulesDialog } from "../panels/RulesDialog";
 import { closeDialog, dialog, type DialogRoute, select } from "../store";
 import { Button } from "../ui/Button";
@@ -160,7 +161,7 @@ function BotFormDialog(props: { route: Extract<DialogRoute, { kind: "new-bot" | 
       >
         <View class="flex-row gap-8">
           <AvatarStudio form={form} />
-          <View class="flex-1 gap-5">
+          <View class="flex-1 gap-4">
             <Field
               label="Bot name"
               placeholder="e.g. Research"
@@ -351,51 +352,264 @@ function Choices(props: {
 
 const NO_PICKER: ProfileLists = { providers: [], models: [], efforts: [], speeds: [] };
 
-/** The provider, model, reasoning and speed the new bot starts with. */
+/** The provider, model, reasoning and speed the new bot starts with, as
+ * GPUI's picker in its tabs form: the providers as a segmented row, then
+ * the browsed one's models (featured ones as cards, the rest under More
+ * models) or why it cannot run, then the reasoning and speed picked. A
+ * provider that runs is picked as it is browsed. */
 function ProfilePicker(props: { form: Form<BotFormState>; locked: boolean }) {
   const reader = signal<Accessor<ProfileLists> | null>(null);
   props.form.act((id) => BotForms.profilePicker(id).then(reader.set));
   const picker = () => reader()?.() ?? NO_PICKER;
-  const rows = (list: PickList, options: OptionItem[]) =>
-    divided(
-      options.map((option) => (
-        <OptionRow
-          label={option.label}
-          detail={option.detail}
-          picked={option.picked}
-          enabled={option.enabled && !props.locked}
-          fresh={option.fresh}
-          onRecheck={
-            list === "provider"
-              ? async () => {
-                  const id = props.form.handle();
-                  if (id !== null) await BotForms.recheck(id, option.id).catch(alertProblem("Couldn't check it"));
-                }
-              : undefined
-          }
-          onPress={() => props.form.act((id) => BotForms.pickProfile(id, list, option.id))}
-        />
-      )),
+  const browsing = signal<string | null>(null);
+  const browsed = () => {
+    const providers = picker().providers;
+    return (
+      providers.find((p) => p.id === browsing()) ?? providers.find((p) => p.picked) ?? providers[0] ?? null
     );
+  };
+  const pick = (list: PickList, id: string) =>
+    props.form.act((form) => BotForms.pickProfile(form, list, id).catch(alertProblem("Couldn't pick it")));
+  const browse = (id: string) => {
+    browsing.set(id);
+    const provider = untracked(picker).providers.find((p) => p.id === id);
+    if (provider?.enabled && !provider.picked) pick("provider", id);
+  };
   return (
-    <Scroll class="max-h-[260px]" contentClass="gap-4">
-      <Group title="Provider">
-        <View>{rows("provider", picker().providers)}</View>
-      </Group>
-      <If when={picker().models.length > 0}>
-        <Group title="Model">
-          <View>{rows("model", picker().models)}</View>
-        </Group>
-        <Group title="Reasoning">
-          <View>{rows("effort", picker().efforts)}</View>
-        </Group>
+    <View class="gap-4">
+      <View class="gap-2">
+        <FieldLabel text="Provider" />
+        <Segments
+          label="Provider"
+          grow
+          disabled={props.locked}
+          value={browsed()?.id ?? ""}
+          onChange={browse}
+          items={picker().providers.map((p) => ({ value: p.id, label: p.label }))}
+        />
+      </View>
+      <If when={browsed()}>
+        {(provider) => (
+          <If
+            when={provider().enabled}
+            else={<SetupNotice form={props.form} provider={provider()} locked={props.locked} />}
+          >
+            <If when={provider().picked}>
+              <Models models={picker().models} locked={props.locked} onPick={(id) => pick("model", id)} />
+            </If>
+          </If>
+        )}
+      </If>
+      <If when={picker().efforts.length > 0}>
+        <View class="gap-2">
+          <FieldLabel text="Reasoning" />
+          <Segments
+            label="Reasoning"
+            grow
+            disabled={props.locked || !picker().efforts.every((e) => e.enabled)}
+            value={picker().efforts.find((e) => e.picked)?.id ?? ""}
+            onChange={(id) => pick("effort", id)}
+            items={picker().efforts.map((e) => ({ value: e.id, label: shortEffort(e) }))}
+          />
+        </View>
       </If>
       <If when={picker().speeds.length > 0}>
-        <Group title="Speed">
-          <View>{rows("speed", picker().speeds)}</View>
-        </Group>
+        <View class="gap-2">
+          <FieldLabel text="Speed" />
+          <Segments
+            label="Speed"
+            grow
+            disabled={props.locked || !picker().speeds.every((e) => e.enabled)}
+            value={picker().speeds.find((e) => e.picked)?.id ?? ""}
+            onChange={(id) => pick("speed", id)}
+            items={picker().speeds.map((e) => ({
+              value: e.id,
+              label: e.label,
+              icon: e.id === "default" ? ("clock" as const) : ("zap" as const),
+            }))}
+          />
+        </View>
+      </If>
+    </View>
+  );
+}
+
+/** A form field's label, as Bot name's. */
+function FieldLabel(props: { text: string }) {
+  return <Text class="text-xs font-medium text-muted-foreground">{props.text}</Text>;
+}
+
+/** GPUI's short reasoning labels, so five fit the row. */
+function shortEffort(effort: OptionItem): string {
+  if (effort.id === "medium") return "Med";
+  if (effort.id === "xhigh") return "X-High";
+  return effort.label;
+}
+
+/** The browsed provider's models: featured ones as cards two to a row, the
+ * rest in a list under More models. */
+function Models(props: { models: OptionItem[]; locked: boolean; onPick: (id: string) => void }) {
+  const featured = () => props.models.filter((m) => m.featured);
+  const older = () => props.models.filter((m) => !m.featured);
+  const more = signal(false);
+  const open = () => more() || older().some((m) => m.picked);
+  return (
+    <Scroll class="max-h-[320px]" contentClass="gap-3">
+      <View class="-m-1 flex-row flex-wrap">
+        {featured().map((model) => (
+          <View class="w-1/2 p-1">
+            <BaseButton
+              onPress={() => props.onPick(model.id)}
+              disabled={props.locked}
+              accessibilityLabel={model.label}
+              accessibilityState={{ selected: model.picked }}
+              class={`flex-row items-center gap-2 rounded-(--radius) border p-3 ${
+                model.picked ? "border-primary bg-selected" : "border-border"
+              } ${props.locked ? "" : "cursor-pointer hover:bg-hover"}`}
+            >
+              <ModelName model={model} />
+              <View
+                class={`size-4 items-center justify-center rounded-full border-2 ${
+                  model.picked ? "border-primary" : "border-border"
+                }`}
+              >
+                <If when={model.picked}>
+                  <View class="size-2 rounded-full bg-primary" />
+                </If>
+              </View>
+            </BaseButton>
+          </View>
+        ))}
+      </View>
+      <If when={older().length > 0}>
+        <View class="gap-1.5 px-1">
+          <View class="flex-row">
+            <Button
+              label={`More models (${older().length})`}
+              icon={open() ? "chevron-up" : "chevron-down"}
+              variant="ghost"
+              size="sm"
+              disabled={older().some((m) => m.picked)}
+              onPress={() => more.update((now) => !now)}
+            />
+          </View>
+          <If when={open()}>
+            <View class="overflow-hidden rounded-(--radius) border border-border">
+              {divided(
+                older().map((model) => (
+                  <BaseButton
+                    onPress={() => props.onPick(model.id)}
+                    disabled={props.locked}
+                    accessibilityLabel={model.label}
+                    accessibilityState={{ selected: model.picked }}
+                    class={`flex-row items-center gap-2 px-3 py-1.5 ${model.picked ? "bg-selected" : ""} ${
+                      props.locked ? "" : "cursor-pointer hover:bg-hover"
+                    }`}
+                  >
+                    <ModelName model={model} />
+                    <If when={model.picked}>
+                      <Icon name="check" tone="primary" label="Selected" />
+                    </If>
+                  </BaseButton>
+                )),
+              )}
+            </View>
+          </If>
+        </View>
       </If>
     </Scroll>
+  );
+}
+
+/** A model's name over its exact ID, with a New badge. */
+function ModelName(props: { model: OptionItem }) {
+  return (
+    <View class="flex-1 gap-0.5">
+      <View class="flex-row items-center gap-1.5">
+        <Text class="line-clamp-1 shrink text-sm font-medium text-foreground">{props.model.label}</Text>
+        <If when={props.model.fresh}>
+          <View class="rounded-full bg-primary/15 px-1.5">
+            <Text class="text-xs font-medium text-primary">New</Text>
+          </View>
+        </If>
+      </View>
+      <Text class="line-clamp-1 font-mono text-xs text-muted-foreground">{props.model.id}</Text>
+    </View>
+  );
+}
+
+/** Why the browsed provider cannot run: one warning line, the server's
+ * reason behind Details, Check again, and the setup command to copy when
+ * the reason names one. */
+function SetupNotice(props: { form: Form<BotFormState>; provider: OptionItem; locked: boolean }) {
+  const explained = signal(false);
+  const checking = signal(false);
+  const failed = signal<string | null>(null);
+  const copied = signal(false);
+  const reason = () => props.provider.detail ?? `${props.provider.label} is not available on this computer.`;
+  const command = () => setupCommand(reason());
+  const recheck = async () => {
+    const id = props.form.handle();
+    if (id === null || untracked(checking)) return;
+    checking.set(true);
+    failed.set(null);
+    try {
+      await BotForms.recheck(id, props.provider.id);
+    } catch (error) {
+      failed.set(error instanceof Error ? error.message : String(error));
+    } finally {
+      checking.set(false);
+    }
+  };
+  return (
+    <View class="gap-2">
+      <View class="flex-row items-center gap-1.5">
+        <Icon name="triangle-alert" tone="warning" />
+        <Text class="line-clamp-1 shrink text-[13px] leading-[18px] text-warning">
+          {`${props.provider.label} isn't available yet.`}
+        </Text>
+        <Button
+          label={explained() ? "Hide details" : "Details"}
+          icon={explained() ? "chevron-up" : "chevron-down"}
+          variant="ghost"
+          size="sm"
+          onPress={() => explained.update((now) => !now)}
+        />
+      </View>
+      <If when={explained()}>
+        <Text class="text-xs text-muted-foreground">{reason()}</Text>
+      </If>
+      <View class="flex-row items-center gap-2">
+        <Button
+          label={checking() ? "Checking…" : "Check again"}
+          icon="refresh-cw"
+          size="sm"
+          disabled={props.locked || checking()}
+          onPress={recheck}
+        />
+        <If when={failed()}>
+          {(why) => <Text class="shrink text-xs text-destructive">{`Couldn't check. ${why()}`}</Text>}
+        </If>
+      </View>
+      <If when={command()}>
+        {(text) => (
+          <View class="flex-row items-center gap-2 rounded-(--radius) bg-muted py-1 pr-1 pl-3">
+            <Text class="line-clamp-1 flex-1 font-mono text-xs text-foreground">{`$ ${text()}`}</Text>
+            <Button
+              label={copied() ? "Copied" : "Copy"}
+              icon={copied() ? "check" : "copy"}
+              variant="ghost"
+              size="sm"
+              accessibilityLabel={`Copy ${text()}`}
+              onPress={() => {
+                Clipboard.writeText(text());
+                copied.set(true);
+              }}
+            />
+          </View>
+        )}
+      </If>
+    </View>
   );
 }
 
