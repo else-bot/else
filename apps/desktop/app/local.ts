@@ -4,12 +4,16 @@
 // answers. The attempt and its phases are Rust's (`else-native-desktop`).
 import { type Accessor, signal, untracked } from "nsh";
 import { type LaunchInfo, Local, type LocalCard } from "else-native-desktop";
-import { Session } from "else-native";
+import { Servers, Session } from "else-native";
 import { follow } from "else-native/session";
 import { message } from "else-native/scope";
 
 /** What this process found on the machine at launch. */
 export const launch: LaunchInfo = Local.discover();
+
+// The installation's own server shows a laptop in the rail; any other,
+// a development server on this computer too, its initials (as in GPUI).
+Servers.setThisComputer(launch.local?.managed ? launch.local.address : null);
 
 const card = follow<LocalCard>(Local.card(), { phase: null, problem: null, key: "missing", keyProblem: null });
 
