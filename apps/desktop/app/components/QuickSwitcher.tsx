@@ -134,7 +134,7 @@ function Body() {
           <Hint keys={["Tab"]} label="Search in server" />
         </If>
         <View class="flex-1" />
-        <Hint keys={["esc"]} label={switcher().scope === null ? "Close" : "Leave server"} />
+        <Hint keys={["⎋"]} label={switcher().scope === null ? "Close" : "Leave server"} />
       </View>
     </View>
   );

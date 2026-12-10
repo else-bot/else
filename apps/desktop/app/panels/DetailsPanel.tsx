@@ -120,7 +120,6 @@ export function DetailsPanel(props: { bot: string }) {
               icon="panel-right"
               label="Close details"
               shortcut="mod+shift+b"
-              selected
               onPress={() => setDetails(false)}
             />
           </View>
