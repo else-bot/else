@@ -440,12 +440,14 @@ impl Inbox {
     }
 }
 
-/// The bot has nothing left to run, or its turn is parked on the owner.
-/// Replies before then are progress updates and stay silent; a turn
-/// continuing after its delegated tasks is queued, so it is not idle. A
+/// The bot has nothing left to run, or its turn is parked on its waits or
+/// the owner. Replies before then are progress updates and stay silent; a
+/// turn continuing after its waits settle is queued, so it is not idle. A
 /// takeover request leaves its turn running, so its reply waits for idle.
 fn handed_back(bot: &Bot) -> bool {
-    bot.activity.as_ref().is_none_or(|a| a.phase == Phase::Idle)
+    bot.activity
+        .as_ref()
+        .is_none_or(|a| a.phase == Phase::Idle || a.waiting_on.is_some())
         || matches!(
             bot.sidebar_status,
             Some(
