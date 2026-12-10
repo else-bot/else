@@ -521,4 +521,162 @@ mod tests {
         };
         assert_eq!(quote_of(note, id, None), None);
     }
+
+    use std::rc::Rc;
+
+    use serde_json::{Value, json};
+
+    use crate::testing::{self, Received, Server};
+
+    const BOT: Uuid = Uuid::from_u128(0xb07);
+    const LOST: &str =
+        "boom Your answer may have been sent. Sending it again unchanged cannot post it twice.";
+
+    /// A server whose new messages the test answers; its chat is empty.
+    fn server() -> Server {
+        Server::start(
+            |r| r.method == "POST" && r.path == format!("/v1/bots/{BOT}/turns"),
+            |r| {
+                if r.path == format!("/v1/bots/{BOT}/conversation?limit=50") {
+                    (
+                        200,
+                        json!({
+                            "event_cursor": "srv:bot:1", "items": [], "turns": [],
+                            "activity": {"phase": "idle", "active_turn_id": null, "queued_count": 0},
+                        }),
+                    )
+                } else {
+                    (503, testing::error("unavailable", "not here"))
+                }
+            },
+        )
+    }
+
+    /// What the server answers a message it took.
+    fn took(asked: &Received) -> (u16, Value) {
+        let (turn, request) = (Uuid::new_v4(), &asked.body["request_id"]);
+        (
+            201,
+            json!({
+                "item": {
+                    "id": Uuid::new_v4(), "seq": 2, "turn_id": turn, "request_id": request,
+                    "kind": "user", "text": asked.body["text"], "provider_id": null,
+                },
+                "turn": {
+                    "id": turn, "request_id": request, "turn_no": 1, "provider_id": "codex",
+                    "status": "queued", "error": null, "effect_uncertain": false,
+                },
+            }),
+        )
+    }
+
+    /// Its outcome is unknown: a 5xx.
+    fn lost() -> (u16, Value) {
+        (503, testing::error("internal", "boom"))
+    }
+
+    fn open(server: &Server) -> Rc<Room> {
+        testing::connect(server);
+        crate::room::open(BOT).unwrap();
+        crate::room::room(BOT).unwrap()
+    }
+
+    /// Sends from the composer or a card, answering the request it makes;
+    /// what the call returned and what the server got.
+    async fn sent(
+        server: &mut Server,
+        call: impl std::future::Future<Output = Result<bool, String>>,
+        answer: fn(&Received) -> (u16, Value),
+    ) -> (Result<bool, String>, Received) {
+        let (result, asked) = futures_util::join!(call, async {
+            let (asked, reply) = server.next().await;
+            reply.send(answer(&asked)).unwrap();
+            asked
+        });
+        (result, asked)
+    }
+
+    fn outbox_id(room: &Room) -> Option<Uuid> {
+        room.outbox
+            .with_untracked(|o| o.unconfirmed_op().map(|op| op.request_id))
+    }
+
+    #[test]
+    fn a_card_answer_leaves_the_composers_unconfirmed_message_to_resend_under_its_id() {
+        testing::run(async {
+            let mut server = server();
+            let room = open(&server);
+            room.pending.set(vec![picked(1, "a.txt")]);
+            room.quote.set(Some(Quote {
+                author: Author::Bot,
+                text: "Earlier".into(),
+            }));
+            let (result, first) = sent(&mut server, room.send(" Hello ".into()), |_| lost()).await;
+            assert_eq!(result, Ok(false));
+            let id: Uuid = serde_json::from_value(first.body["request_id"].clone()).unwrap();
+            assert_eq!(outbox_id(&room), Some(id));
+
+            let (result, answer) = sent(&mut server, room.send_answer(" Yes ".into()), took).await;
+            assert_eq!(result, Ok(true));
+            assert_eq!(answer.body["text"], "Yes", "the card's words alone");
+            assert_eq!(
+                answer.body.get("parts"),
+                None,
+                "without the composer's files"
+            );
+            assert_ne!(answer.body["request_id"], first.body["request_id"]);
+            // The composer's message stays as it was.
+            assert_eq!(outbox_id(&room), Some(id));
+            assert_eq!(room.pending.with_untracked(|p| names(p).join(",")), "a.txt");
+            assert_eq!(
+                room.quote.get_untracked().map(|q| q.text),
+                Some("Earlier".to_owned())
+            );
+
+            let (result, again) = sent(&mut server, room.send("Hello".into()), took).await;
+            assert_eq!(result, Ok(true));
+            assert_eq!(again.body["request_id"], first.body["request_id"]);
+            assert_eq!(again.body["text"], first.body["text"]);
+        });
+    }
+
+    #[test]
+    fn a_lost_card_answer_says_so_and_repeats_under_its_id() {
+        testing::run(async {
+            let mut server = server();
+            let room = open(&server);
+            let (result, first) =
+                sent(&mut server, room.send_answer("Yes".into()), |_| lost()).await;
+            assert_eq!(result, Err(LOST.to_owned()));
+            let (result, again) = sent(&mut server, room.send_answer("Yes".into()), took).await;
+            assert_eq!(result, Ok(true));
+            assert_eq!(again.body["request_id"], first.body["request_id"]);
+            // Other words are another answer.
+            let (_, other) = sent(&mut server, room.send_answer("No".into()), took).await;
+            assert_ne!(other.body["request_id"], first.body["request_id"]);
+        });
+    }
+
+    #[test]
+    fn a_card_answer_while_one_is_sending_is_refused_and_sends_nothing() {
+        testing::run(async {
+            let mut server = server();
+            let room = open(&server);
+            let sending = {
+                let room = room.clone();
+                spawn(async move { room.send_answer("Yes".into()).await })
+            };
+            let (asked, reply) = server.next().await;
+            assert_eq!(asked.body["text"], "Yes");
+            assert_eq!(
+                room.send_answer("No".into()).await,
+                Err("Your answer is still sending.".to_owned())
+            );
+            reply.send(took(&asked)).unwrap();
+            assert_eq!(sending.await, Ok(true));
+            // Nothing else came; the refusal sent nothing.
+            timer(std::time::Duration::from_millis(200)).await;
+            assert!(!server.waiting());
+        });
+    }
 }
