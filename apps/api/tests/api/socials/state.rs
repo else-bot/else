@@ -438,3 +438,67 @@ async fn upgrading_keeps_recorded_social_receipts_readable() {
         Some(json!({"action_id": open, "status": "dispatching"}))
     );
 }
+
+#[tokio::test]
+async fn a_restored_connection_tells_bots_to_resume_and_the_setup_card_resumes_it() {
+    let fake = Arc::new(Fake::default());
+    let h = harness(
+        TestApp::builder()
+            .db(Arc::new(TestDb::migrated().await))
+            .social(fake.clone()),
+    )
+    .await;
+    let app = &h.app;
+    let db = &app.db;
+    let c = account(db, "restored").await;
+    destinations(db, c.id).await;
+    store::restore_passive(&mut db.pool.acquire().await.unwrap())
+        .await
+        .unwrap();
+    let bot = bot(db).await;
+    let (turn, grant) = h.running(&bot.to_string(), GATE).await;
+
+    let listed = social_result(tool(app, &grant, "social_connections", json!({})).await);
+    assert_eq!(
+        listed["connections"][0]["paused"],
+        "This connection was paused when the server was restored from a backup. The owner resumes it in Settings → Socials, then you retry. Do not connect it again.",
+        "{listed}"
+    );
+    let read = tool(
+        app,
+        &grant,
+        "social_action",
+        json!({"connection_id":c.id,"command":{"operation":"history","destination":"100"}}),
+    )
+    .await;
+    assert!(read.error, "{}", read.body);
+    assert!(
+        read.result.to_string().contains("Settings → Socials"),
+        "a read on a paused connection names the fix: {}",
+        read.body
+    );
+
+    let setup = store::request_setup(&db.pool, turn, Provider::Telegram, "Post updates")
+        .await
+        .unwrap();
+    let (status, body) = http(
+        &app.router,
+        "POST",
+        &format!("/v1/connectors/socials/setups/{}/complete", setup.id),
+        common::TOKEN,
+        json!({ "connection_id": c.id }),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    assert_eq!(body["setup"]["status"], "connected");
+    assert_eq!(
+        store::connection(&db.pool, c.id).await.unwrap().state,
+        ConnectionState::Active,
+        "choosing the paused bot on the card resumes it"
+    );
+    let listed = social_result(tool(app, &grant, "social_connections", json!({})).await);
+    assert_eq!(
+        listed["connections"][0]["destinations"][0]["id"], "100",
+        "{listed}"
+    );
+}
