@@ -1,7 +1,7 @@
 // A titled dialog over the window, its actions in a footer: Cancel first,
-// the primary action last. The desktops do not dim the window behind it;
-// its border and shadow set it apart. Confirmations that cannot be undone
-// use the platform's alert (`confirm`) instead.
+// the primary action last. A neutral scrim dims the window behind it, as
+// the GPUI app's does. Confirmations that cannot be undone use the
+// platform's alert (`confirm`) instead.
 import type { JSX } from "nsh";
 import { cleanup, effect, signal, Text, untracked, View } from "nsh";
 import { AlertDialog, Dialog as BaseDialog } from "nsh/base";
@@ -44,7 +44,7 @@ export function Dialog(props: {
       accessibilityLabel={props.title}
       accessibilityDescription={props.description ?? undefined}
       animation="fade"
-      backdropClass="bg-transparent"
+      backdropClass="bg-scrim"
       class={`m-auto max-w-full gap-4 rounded-(--radius-lg) border border-border bg-popover p-5 shadow-xl ${
         props.large ? "w-[704px]" : props.wide ? "w-[520px]" : "w-[400px]"
       }`}
