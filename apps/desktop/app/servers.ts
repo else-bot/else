@@ -38,8 +38,7 @@ export const serverPage: Accessor<ServerPage> = pageShown;
 /** Shows `page` in Settings › Servers, opening the sheet there, as GPUI's
  * rail Add and Edit connection… do. */
 export async function openServerPage(page: ServerPage) {
-  pageShown.set(page);
-  if (page.kind !== "list") await openSettings("server");
+  if (page.kind === "list" || (await openSettings("server", true))) pageShown.set(page);
 }
 
 const dialogShown = signal<ServerDialog | null>(null);

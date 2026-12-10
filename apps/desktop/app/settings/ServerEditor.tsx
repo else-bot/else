@@ -3,7 +3,7 @@
 // remote one), and the address and owner key, checked against the server
 // before anything is saved. While the check runs the page stays; leaving
 // it then saves nothing.
-import { cleanup, computed, type JSX, signal, Text, View } from "nsh";
+import { cleanup, computed, effect, type JSX, signal, Text, View } from "nsh";
 import { Servers } from "else-native";
 import { message } from "else-native/scope";
 import { launch, localCard, startLocal } from "../local";
@@ -55,13 +55,20 @@ function serverForm(server: string | null, done: () => void) {
     }
   }
 
-  return { name, address, key, checking, ready, problem, submit, editing: server !== null };
+  const changed = computed(
+    () => name() !== (entry?.name ?? "") || address() !== (entry?.origin ?? "") || key() !== "",
+  );
+
+  return { name, address, key, checking, ready, problem, submit, changed, editing: server !== null };
 }
 
 /** Add a server (`server` null) or edit a saved one; `onDone` goes back to
  * the list. */
-export function ServerEditorPage(props: { server: string | null; onDone: () => void }) {
+export function ServerEditorPage(props: { server: string | null; onDone: () => void; onDirty: (dirty: boolean) => void }) {
   const form = serverForm(props.server, props.onDone);
+  // Typed and unsaved: leaving Settings or this page asks first.
+  effect(() => props.onDirty(form.changed()));
+  cleanup(() => props.onDirty(false));
   const local = launch.local;
   // As in GPUI, adding starts on this machine's server when there is one.
   const location = signal<Location>(local && !form.editing ? "local" : "remote");
