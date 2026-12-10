@@ -6,9 +6,9 @@
 //! again. Only turns that ended or are parked on their waits or the owner
 //! count: replies of a turn still working are progress updates and stay
 //! silent. Reading only moves forward; marking unread sets a flag and keeps
-//! the position, so a delayed read can never undo it. Attaching a reply's linked files can rewrite its
-//! text shorter, so a position past the end of a reply reads it through its
-//! current end. `unread_replies` counts, for badges, the counted turns whose
+//! the position, so a delayed read can never undo it. Attaching a reply's
+//! linked files can rewrite its text shorter, so a position past the end of
+//! a reply reads it through its current end. `unread_replies` counts, for badges, the counted turns whose
 //! last reply is past the read position; it is at least one whenever the
 //! conversation is unread, so a flag or a grown reply counts.
 

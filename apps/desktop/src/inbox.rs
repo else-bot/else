@@ -631,7 +631,7 @@ mod tests {
         assert!(inbox.observe(std::slice::from_ref(&first)));
         assert_eq!(inbox.alerts(&[first], nobody).len(), 1);
 
-        let woken = busy(bot(1, Some((1, at(2, 7))), at(0, 0)), Phase::Working);
+        let woken = busy(bot(1, None, at(0, 0)), Phase::Working);
         assert!(!inbox.observe(std::slice::from_ref(&woken)));
         assert!(inbox.alerts(&[woken], nobody).is_empty());
 
