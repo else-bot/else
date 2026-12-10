@@ -68,7 +68,7 @@ export function SkillCard(props: { bot: string; ask: AskItem }) {
                   autoCapitalize="none"
                   autoCorrect={false}
                   accessibilityLabel={name()}
-                  class="h-8 rounded-(--radius) border border-input bg-background px-2.5 text-[13px] text-foreground focus:border-ring"
+                  class="h-8 rounded-(--radius) border border-input bg-background px-2.5 text-[13px] text-foreground"
                 />
               </View>
             )}
