@@ -1,6 +1,7 @@
 //! The app icon's badge in the macOS Dock and Cmd+Tab switcher: unread
 //! replies across every reachable server, with `!` while any of them has a
-//! request waiting on the owner or a failed task. A server that does not
+//! request waiting on the owner or a failed task. A Linux dock shows only
+//! the count. A server that does not
 //! answer is left out, because its last counts may be stale and the rail
 //! already marks it offline.
 
@@ -22,6 +23,11 @@ impl Badge {
                 waiting: badge.waiting.saturating_add(server.requests.len()),
                 failed: badge.failed.saturating_add(server.failed),
             })
+    }
+
+    /// Unread replies across the servers.
+    pub fn unread(self) -> u32 {
+        self.unread
     }
 
     /// `None` clears the badge.
@@ -85,6 +91,15 @@ mod tests {
             Some("!")
         );
         assert_eq!(label(&[server(120, 2, 0)]).as_deref(), Some("99+!"));
+    }
+
+    #[test]
+    fn the_linux_count_is_the_uncapped_unread_replies_alone() {
+        assert_eq!(
+            Badge::of(&[server(120, 2, 0), server(3, 0, 1)]).unread(),
+            123
+        );
+        assert_eq!(Badge::of(&[server(0, 1, 1)]).unread(), 0);
     }
 
     #[test]

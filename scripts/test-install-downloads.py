@@ -333,9 +333,29 @@ class Downloads(unittest.TestCase):
     def test_linux_launcher_has_icon(self):
         self.run_installer("--yes", "--app-only", "--version", "0.0.2")
         share = self.home / ".local/share"
-        self.assertIn("Icon=else-bot\n", (share / "applications/else-bot.desktop").read_text())
+        # Named after the app's id: notifications and the launcher badge name it.
+        launcher = (share / "applications/bot.else.desktop.desktop").read_text()
+        self.assertIn("Icon=else-bot\n", launcher)
+        self.assertIn("StartupWMClass=bot.else.desktop\n", launcher)
         self.assertEqual((share / "icons/hicolor/scalable/apps/else-bot.svg").read_bytes(),
                          (ROOT / "media/branding/else-bot.svg").read_bytes())
+
+    def test_linux_update_replaces_the_earlier_launcher(self):
+        applications = self.home / ".local/share/applications"
+        applications.mkdir(parents=True)
+        earlier = applications / "else-bot.desktop"
+        earlier.write_text(f"[Desktop Entry]\nExec={self.installation}/bin/elsebot desktop\n")
+        self.run_installer("--yes", "--app-only", "--version", "0.0.2")
+        self.assertFalse(earlier.exists())
+        self.assertTrue((applications / "bot.else.desktop.desktop").is_file())
+
+    def test_linux_update_keeps_another_installations_launcher(self):
+        applications = self.home / ".local/share/applications"
+        applications.mkdir(parents=True)
+        other = applications / "else-bot.desktop"
+        other.write_text("[Desktop Entry]\nExec=/another/bin/elsebot desktop\n")
+        self.run_installer("--yes", "--app-only", "--version", "0.0.2")
+        self.assertEqual(other.read_text(), "[Desktop Entry]\nExec=/another/bin/elsebot desktop\n")
 
     def test_update_keeps_previous_version(self):
         self.run_installer("--yes", "--app-only", "--version", "0.0.1")

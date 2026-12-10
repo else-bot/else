@@ -130,6 +130,7 @@ pub fn display_uuids() -> Vec<(String, Uuid)> {
 
 /// NSH's id of a display named `name` (`nsh_core::desktop::DisplayId::from_name`:
 /// FNV-1a over its vendor, model and serial or unit number).
+#[cfg(any(target_os = "macos", test))]
 fn nsh_id(name: &str) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in name.as_bytes() {

@@ -426,10 +426,10 @@ remove_installation() {
 	[ "$removal_root" != / ] || die "refusing to remove /"
 	[ "$self" -ef "$ELSE_HOME/bin/elsebot" ] || die "run this installation's $ELSE_HOME/bin/elsebot remove"
 	[ ! -L "$RUN" ] && [ ! -L "$CONFIG" ] || die "removal refuses symlinked run or config directories"
-	local unit plist desktop icon link app_bundles="" unit_owned=0 plist_owned=0
+	local unit plist applications desktop icon link app_bundles="" unit_owned=0 plist_owned=0
 	unit="$(unit_file)"
 	plist="$(login_plist)"
-	desktop="$HOME/.local/share/applications/else-bot.desktop"
+	applications="$HOME/.local/share/applications"
 	icon="$HOME/.local/share/icons/hicolor/scalable/apps/else-bot.svg"
 	link="$HOME/.local/bin/elsebot"
 	if [ -e "$unit" ]; then
@@ -508,12 +508,16 @@ remove_installation() {
 		systemctl --user reset-failed "$ELSEBOT_SERVICE.service" >/dev/null 2>&1 || true
 	fi
 	if [ "$plist_owned" = 1 ]; then rm -f "$plist"; fi
-	if [ -f "$desktop" ] && grep -Fxq "Exec=$ELSE_HOME/bin/elsebot desktop" "$desktop"; then
-		rm -f "$desktop" "$icon"
-		if command -v update-desktop-database >/dev/null 2>&1; then
-			update-desktop-database "$(dirname "$desktop")" >/dev/null 2>&1 || true
+	# The launcher, named after the app's id, and the one earlier releases
+	# named else-bot.
+	for desktop in "$applications/bot.else.desktop.desktop" "$applications/else-bot.desktop"; do
+		if [ -f "$desktop" ] && grep -Fxq "Exec=$ELSE_HOME/bin/elsebot desktop" "$desktop"; then
+			rm -f "$desktop" "$icon"
+			if command -v update-desktop-database >/dev/null 2>&1; then
+				update-desktop-database "$(dirname "$desktop")" >/dev/null 2>&1 || true
+			fi
 		fi
-	fi
+	done
 	if [ -L "$link" ] && [ "$link" -ef "$ELSE_HOME/bin/elsebot" ]; then rm -f "$link"; fi
 	if [ -n "$ELSEBOT_APP" ]; then macos_app_bundles remove; fi
 	cd /
