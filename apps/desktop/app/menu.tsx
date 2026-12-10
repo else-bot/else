@@ -1,9 +1,10 @@
 // The application menu: else.bot, Edit, Bot and Window, as the GPUI app has
 // them. Each item's shortcut is its one binding (Command on macOS, Control
 // elsewhere), and each calls the same command the buttons call.
-import { cleanup, effect } from "nsh";
+import { cleanup, effect, keymap, platform } from "nsh";
 import { Menu, type MenuItem } from "nsh/desktop";
 import { link } from "else-native/session";
+import { shortcutCommands } from "./menuShortcuts";
 import { openSettings } from "./settings/sheet";
 import {
   deletable,
@@ -85,5 +86,14 @@ export function menuItems(): MenuItem[] {
 export function ApplicationMenu() {
   effect(() => Menu.setApplicationMenu(menuItems()));
   cleanup(() => Menu.setApplicationMenu(null));
+  // NSH 0.9 on Linux shows no menu bar and does not run the menu's own
+  // shortcuts (it activates the item's action from a window the menu is not
+  // installed on), so the window binds them itself. The app's bindings come
+  // before the menu's, so a later NSH that runs them still runs each once.
+  if (platform.os === "linux") {
+    effect(() => {
+      for (const { shortcut, run } of shortcutCommands(menuItems())) keymap.bind(shortcut, () => run(), { when: "always" });
+    });
+  }
   return null;
 }
