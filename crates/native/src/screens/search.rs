@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use else_wire::conversation::SearchHit;
+use else_wire::conversation::{SearchHit, SearchHits};
 use else_wire::items::{Item, ItemKind};
 use futures_util::future::join_all;
 use nsh_core::prelude::*;
@@ -219,6 +219,128 @@ impl SearchView {
     }
 }
 
+/// Find in the open conversation, as the desktop's floating field does
+/// it: the server counts every match, and Enter walks from the newest
+/// toward older ones, one occurrence at a time.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum Finding {
+    /// Nothing to look for.
+    #[default]
+    Empty,
+    /// Waiting for the server.
+    Searching,
+    /// `total` matches in `hits`' messages, newest first; `current` is the
+    /// one shown, counted from the newest.
+    Found {
+        hits: Vec<SearchHit>,
+        total: usize,
+        current: usize,
+    },
+    Failed,
+}
+
+/// The message holding match `index`, counted from the newest, and which of
+/// its matches that is, counted from its end.
+pub fn locate(hits: &[SearchHit], index: usize) -> Option<(SearchHit, usize)> {
+    let mut left = index;
+    for hit in hits {
+        if left < hit.count {
+            return Some((*hit, left));
+        }
+        left -= hit.count;
+    }
+    None
+}
+
+/// The match after `current` toward older messages, or toward newer ones,
+/// wrapping at either end.
+pub fn step(current: usize, total: usize, older: bool) -> usize {
+    match (older, current) {
+        (true, _) => (current + 1) % total,
+        (false, 0) => total - 1,
+        (false, _) => current - 1,
+    }
+}
+
+impl Finding {
+    /// What the server found for a search.
+    fn of(hits: SearchHits) -> Self {
+        Self::Found {
+            total: hits.total,
+            hits: hits.hits,
+            current: 0,
+        }
+    }
+
+    /// Moves to the next match toward older messages, or newer ones;
+    /// whether there was one to move to.
+    pub fn step(&mut self, older: bool) -> bool {
+        match self {
+            Self::Found { total, current, .. } if *total > 0 => {
+                *current = step(*current, *total, older);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The message of the match shown.
+    pub fn target(&self) -> Option<SearchHit> {
+        match self {
+            Self::Found { hits, current, .. } => locate(hits, *current).map(|(hit, _)| hit),
+            _ => None,
+        }
+    }
+
+    /// What the field says beside it: "2 of 5", "No matches", "…".
+    pub fn label(&self) -> String {
+        match self {
+            Self::Empty => String::new(),
+            Self::Searching => "…".into(),
+            Self::Found { total: 0, .. } => "No matches".into(),
+            Self::Found { total, current, .. } => format!("{} of {total}", current + 1),
+            Self::Failed => "Search failed".into(),
+        }
+    }
+}
+
+/// The match shown in the transcript.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct FindTarget {
+    /// Its message's id.
+    pub item: String,
+    /// Where that message is in the chat.
+    pub seq: f64,
+    /// Changes with each step, so stepping back to the same message
+    /// shows it again.
+    pub step: u32,
+}
+
+/// The desktop's find field as it shows.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct FindView {
+    /// Beside the field: "2 of 5", "No matches", "…" or "Search failed".
+    pub label: String,
+    /// The arrows can move: something matched.
+    pub can_step: bool,
+    /// The match to show.
+    pub target: Option<FindTarget>,
+}
+
+impl FindView {
+    fn of(finding: &Finding, steps: u32) -> Self {
+        Self {
+            label: finding.label(),
+            can_step: matches!(finding, Finding::Found { total: 1.., .. }),
+            target: finding.target().map(|hit| FindTarget {
+                item: hit.item_id.to_string(),
+                seq: hit.seq as f64,
+                step: steps,
+            }),
+        }
+    }
+}
+
 /// One message around a match.
 #[derive(Debug, Clone, Default, PartialEq, JsObject)]
 pub struct ContextMessage {
@@ -246,6 +368,11 @@ struct Page {
     results: Signal<Results>,
     /// Each search supersedes the one before: only the newest lands.
     round: Signal<u64>,
+    /// The desktop's find field, with its own rounds.
+    finding: Signal<Finding>,
+    find_round: Signal<u64>,
+    /// How many times the find field moved.
+    steps: Signal<u32>,
 }
 
 thread_local! {
@@ -272,6 +399,9 @@ impl Search {
             Ok(Page {
                 results: signal(Results::Idle),
                 round: signal(0),
+                finding: signal(Finding::Empty),
+                find_round: signal(0),
+                steps: signal(0),
             })
         })
     }
@@ -329,6 +459,61 @@ impl Search {
                 }
             })
         });
+        Ok(())
+    }
+
+    /// The desktop's find field of the search `lease` holds, live.
+    pub fn finding(lease: Lease, _cx: &mut ModuleCx) -> Result<Memo<FindView>, String> {
+        let page = PAGES.leased(lease)?;
+        let (finding, steps) = (page.finding, page.steps);
+        Ok(page
+            .page()
+            .run(move || computed(move || finding.with(|f| FindView::of(f, steps.get())))))
+    }
+
+    /// Finds `query` in the chat and shows its newest match; empty clears
+    /// it. A newer search supersedes this one.
+    pub fn locate(bot: String, query: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        let bot = parse_id(&bot, "bot")?;
+        let page = PAGES.get(&bot)?;
+        let wanted = query.trim().to_owned();
+        let (finding, round, steps) = (page.finding, page.find_round, page.steps);
+        let this = round.get_untracked() + 1;
+        round.set(this);
+        if wanted.is_empty() {
+            finding.set(Finding::Empty);
+            return Ok(());
+        }
+        let server = session::current()?;
+        finding.set(Finding::Searching);
+        page.owner().run(|| {
+            spawn(async move {
+                let found = match server.client.clone().search(bot, wanted).await {
+                    Ok(hits) => Finding::of(hits),
+                    Err(_) => Finding::Failed,
+                };
+                if round.try_get() == Some(this) {
+                    batch(|| {
+                        finding.try_set(found);
+                        if let Some(n) = steps.try_get() {
+                            steps.try_set(n + 1);
+                        }
+                    });
+                }
+            })
+        });
+        Ok(())
+    }
+
+    /// Shows the next match toward older messages, or toward newer ones,
+    /// wrapping at either end; nothing to step through changes nothing.
+    pub fn step(bot: String, older: bool, _cx: &mut ModuleCx) -> Result<(), String> {
+        let page = PAGES.get(&parse_id(&bot, "bot")?)?;
+        let mut moved = false;
+        page.finding.update(|f| moved = f.step(older));
+        if moved {
+            page.steps.update(|n| *n += 1);
+        }
         Ok(())
     }
 
@@ -449,6 +634,9 @@ mod tests {
             Ok(Page {
                 results: signal(Results::Searching),
                 round: signal(0),
+                finding: signal(Finding::Empty),
+                find_round: signal(0),
+                steps: signal(0),
             })
         };
         let stale = PAGES.open(Uuid::nil(), page).unwrap();
@@ -475,5 +663,75 @@ mod tests {
             in_context(vec![], id).unwrap_err(),
             "This message is no longer shown."
         );
+    }
+
+    fn hit_of(id: u128, count: usize) -> SearchHit {
+        SearchHit {
+            item_id: Uuid::from_u128(id),
+            seq: id as i64,
+            count,
+        }
+    }
+
+    #[test]
+    fn matches_count_from_the_newest_message_and_from_its_end() {
+        let hits = [hit_of(9, 2), hit_of(5, 1), hit_of(2, 3)];
+        let at = |index| locate(&hits, index).map(|(hit, from_end)| (hit.seq, from_end));
+        assert_eq!(at(0), Some((9, 0)));
+        assert_eq!(at(1), Some((9, 1)));
+        assert_eq!(at(2), Some((5, 0)));
+        assert_eq!(at(5), Some((2, 2)));
+        assert_eq!(at(6), None);
+    }
+
+    #[test]
+    fn enter_walks_to_older_matches_and_wraps_and_shift_enter_back() {
+        let mut found = Finding::of(SearchHits {
+            total: 3,
+            hits: vec![hit_of(9, 2), hit_of(5, 1)],
+        });
+        assert_eq!(found.label(), "1 of 3");
+        assert_eq!(found.target().map(|h| h.seq), Some(9));
+        assert!(found.step(true));
+        assert_eq!(
+            (found.label().as_str(), found.target().map(|h| h.seq)),
+            ("2 of 3", Some(9))
+        );
+        assert!(found.step(true));
+        assert_eq!(
+            (found.label().as_str(), found.target().map(|h| h.seq)),
+            ("3 of 3", Some(5))
+        );
+        assert!(found.step(true));
+        assert_eq!(
+            found.label(),
+            "1 of 3",
+            "past the oldest it wraps to the newest"
+        );
+        assert!(found.step(false));
+        assert_eq!(
+            found.label(),
+            "3 of 3",
+            "before the newest it wraps to the oldest"
+        );
+    }
+
+    #[test]
+    fn nothing_to_step_through_stays_put() {
+        let mut none = Finding::of(SearchHits {
+            total: 0,
+            hits: vec![],
+        });
+        assert!(!none.step(true));
+        assert_eq!(none.label(), "No matches");
+        assert_eq!(none.target(), None);
+        for mut other in [Finding::Empty, Finding::Searching, Finding::Failed] {
+            let before = other.clone();
+            assert!(!other.step(false));
+            assert_eq!(other, before);
+        }
+        assert_eq!(Finding::Searching.label(), "…");
+        assert_eq!(Finding::Failed.label(), "Search failed");
+        assert!(!FindView::of(&none, 0).can_step);
     }
 }
