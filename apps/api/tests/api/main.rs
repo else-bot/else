@@ -67,6 +67,7 @@ mod screens;
 mod secret_requests;
 mod server_icon;
 mod server_name;
+mod server_updates;
 mod shared_mcp;
 mod skills;
 mod social_pairing;

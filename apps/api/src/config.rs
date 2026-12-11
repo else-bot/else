@@ -108,22 +108,36 @@ impl Source for ProcessEnv {
     }
 }
 
+impl Source for std::collections::HashMap<String, String> {
+    fn get(&self, name: &str) -> Option<String> {
+        self.get(name).cloned()
+    }
+}
+
+/// The data directory and owner token file a source names, resolved as
+/// [`Config::load`] resolves them.
+pub(crate) fn data_paths(source: &dyn Source) -> Result<(PathBuf, PathBuf), ConfigError> {
+    let home = source.get("HOME").filter(|v| !v.is_empty());
+    let data_dir = match source.get("ELSE_DATA_DIR") {
+        Some(dir) => absolute_path("ELSE_DATA_DIR", dir, home.as_deref())?,
+        None => default_data_dir(source)?,
+    };
+    let owner_token_file = match source.get("OWNER_TOKEN_FILE") {
+        Some(path) => absolute_path("OWNER_TOKEN_FILE", path, home.as_deref())?,
+        None => data_dir.join("owner-token"),
+    };
+    Ok((data_dir, owner_token_file))
+}
+
 impl Config {
     pub fn load(source: &dyn Source) -> Result<Self, ConfigError> {
         let bind = parse_bind(source.get("ELSE_API_BIND").as_deref())?;
         let home = source.get("HOME").filter(|v| !v.is_empty());
         let resolve = |name: &'static str, value| absolute_path(name, value, home.as_deref());
-        let data_dir = match source.get("ELSE_DATA_DIR") {
-            Some(dir) => resolve("ELSE_DATA_DIR", dir)?,
-            None => default_data_dir(source)?,
-        };
+        let (data_dir, owner_token_file) = data_paths(source)?;
         let bots_dir = match source.get("ELSE_BOTS_DIR") {
             Some(dir) => resolve("ELSE_BOTS_DIR", dir)?,
             None => data_dir.join("projects"),
-        };
-        let owner_token_file = match source.get("OWNER_TOKEN_FILE") {
-            Some(path) => resolve("OWNER_TOKEN_FILE", path)?,
-            None => data_dir.join("owner-token"),
         };
         let secret_key = match source.get("SECRET_KEY") {
             Some(value) => SecretKeySource::Env(value),

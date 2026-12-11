@@ -56,45 +56,17 @@ pub(crate) struct Installation {
     home: Result<PathBuf, String>,
 }
 
-impl Default for Installation {
-    fn default() -> Self {
-        Self {
-            home: Err("This server is managed outside the else.bot installer. Use its deployment's update procedure.".into()),
-        }
-    }
-}
-
 impl Installation {
     pub(crate) fn discover(config: &Config) -> Self {
-        let identify = || -> Option<PathBuf> {
-            let cwd = std::env::current_dir().ok()?.canonicalize().ok()?;
-            if cwd.file_name()? != "config" {
-                return None;
-            }
-            let home = cwd.parent()?.to_owned();
-            let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
-            let pointer = if home.join("server-current").symlink_metadata().is_ok() {
-                "server-current"
-            } else {
-                "current"
-            };
-            if home
-                .join(pointer)
-                .join("bin/else-api")
-                .canonicalize()
-                .ok()?
-                != exe
-                || config.data_dir.canonicalize().ok()? != home.join("data").canonicalize().ok()?
-                || config.owner_token_file.canonicalize().ok()?
-                    != home.join("data/owner-token").canonicalize().ok()?
-                || !home.join("bin/elsebot").is_file()
-                || !home.join("src/install.sh").is_file()
-            {
-                return None;
-            }
-            Some(home)
+        let home = match (std::env::current_dir(), std::env::current_exe()) {
+            (Ok(cwd), Ok(exe)) => identify(config, &cwd, &exe),
+            _ => Err("its working directory or binary path is unreadable".into()),
         };
-        identify().map_or_else(Self::default, |home| Self { home: Ok(home) })
+        Self {
+            home: home.map_err(|why| {
+                format!("This server is managed outside the else.bot installer ({why}). Use its deployment's update procedure.")
+            }),
+        }
     }
 
     pub(crate) fn snapshot(&self) -> Result<Status, ApiError> {
@@ -222,6 +194,32 @@ impl Installation {
         }
         self.snapshot()
     }
+}
+
+/// The installer's home when this process is that installer's server.
+fn identify(config: &Config, cwd: &Path, exe: &Path) -> Result<PathBuf, String> {
+    let refused = || "the installer did not start it".to_owned();
+    let cwd = cwd.canonicalize().map_err(|_| refused())?;
+    if cwd.file_name() != Some("config".as_ref()) {
+        return Err(refused());
+    }
+    let home = cwd.parent().ok_or_else(refused)?.to_owned();
+    let exe = exe.canonicalize().map_err(|_| refused())?;
+    let pointer = if home.join("server-current").symlink_metadata().is_ok() {
+        "server-current"
+    } else {
+        "current"
+    };
+    let same = |a: &Path, b: &Path| matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b);
+    if !same(&home.join(pointer).join("bin/else-api"), &exe)
+        || !same(&config.data_dir, &home.join("data"))
+        || !same(&config.owner_token_file, &home.join("data/owner-token"))
+        || !home.join("bin/elsebot").is_file()
+        || !home.join("src/install.sh").is_file()
+    {
+        return Err(refused());
+    }
+    Ok(home)
 }
 
 fn read_operation(home: &Path, id: Uuid) -> Result<RemoteOperation, ApiError> {

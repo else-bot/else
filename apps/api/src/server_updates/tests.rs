@@ -63,6 +63,125 @@ fn request() -> Request {
     }
 }
 
+/// An installer layout whose `config/.env` names `data` as its data directory.
+struct Layout {
+    root: tempfile::TempDir,
+}
+
+impl Layout {
+    fn new(data: &str) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let layout = Self { root };
+        let home = layout.home();
+        for directory in ["config", "bin", "src", "versions/1.0.0/bin"] {
+            std::fs::create_dir_all(home.join(directory)).unwrap();
+        }
+        std::os::unix::fs::symlink(home.join("versions/1.0.0"), home.join("server-current"))
+            .unwrap();
+        for file in [
+            "versions/1.0.0/bin/else-api",
+            "bin/elsebot",
+            "src/install.sh",
+        ] {
+            std::fs::write(home.join(file), "").unwrap();
+        }
+        layout.settings(data);
+        layout
+    }
+
+    fn home(&self) -> PathBuf {
+        self.root.path().canonicalize().unwrap().join(".else")
+    }
+
+    fn settings(&self, data: &str) {
+        let data = self.home().join(data);
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("owner-token"), "token").unwrap();
+        std::fs::write(
+            self.home().join("config/.env"),
+            format!("ELSE_DATA_DIR='{}'\n", data.display()),
+        )
+        .unwrap();
+    }
+
+    fn identify_with(&self, environment: &[(&str, String)]) -> Result<PathBuf, String> {
+        let mut source: std::collections::HashMap<String, String> =
+            dotenvy::from_path_iter(self.home().join("config/.env"))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+        source.extend(environment.iter().map(|(k, v)| (k.to_string(), v.clone())));
+        source.insert("HOME".into(), self.root.path().display().to_string());
+        let config = Config::load(&source).unwrap();
+        identify(
+            &config,
+            &self.home().join("config"),
+            &self.home().join("server-current/bin/else-api"),
+        )
+    }
+
+    fn identify(&self) -> Result<PathBuf, String> {
+        self.identify_with(&[])
+    }
+}
+
+#[test]
+fn an_installer_server_is_updatable_on_the_data_directory_its_settings_name() {
+    for data in ["data", "data-20261211T051929369Z-a5be1996"] {
+        let layout = Layout::new(data);
+        assert_eq!(layout.identify(), Ok(layout.home()), "{data}");
+    }
+}
+
+#[test]
+fn a_server_the_installer_cannot_update_says_why() {
+    let layout = Layout::new("data");
+    let other = layout.root.path().join("else-api");
+    std::fs::write(&other, "").unwrap();
+    let config = Config::load(&std::collections::HashMap::from([(
+        "ELSE_DATA_DIR".to_owned(),
+        layout.home().join("data").display().to_string(),
+    )]))
+    .unwrap();
+    let refused = identify(&config, &layout.home().join("config"), &other).unwrap_err();
+    assert!(refused.contains("server-current/bin/else-api"), "{refused}");
+    let refused = identify(
+        &config,
+        &layout.home(),
+        &layout.home().join("server-current/bin/else-api"),
+    )
+    .unwrap_err();
+    assert!(refused.contains("config"), "{refused}");
+
+    let overridden = layout
+        .identify_with(&[(
+            "ELSE_DATA_DIR",
+            layout.home().join("data-elsewhere").display().to_string(),
+        )])
+        .unwrap_err();
+    assert!(overridden.contains("ELSE_DATA_DIR"), "{overridden}");
+
+    let token = layout.home().join("token");
+    std::fs::write(&token, "token").unwrap();
+    let overridden = layout
+        .identify_with(&[("OWNER_TOKEN_FILE", token.display().to_string())])
+        .unwrap_err();
+    assert!(overridden.contains("OWNER_TOKEN_FILE"), "{overridden}");
+
+    layout.settings("../outside");
+    let outside = layout.identify().unwrap_err();
+    assert!(outside.contains("outside"), "{outside}");
+    layout.settings("data");
+
+    for file in ["bin/elsebot", "src/install.sh"] {
+        std::fs::rename(layout.home().join(file), layout.root.path().join("moved")).unwrap();
+        let missing = layout.identify().unwrap_err();
+        assert!(missing.contains(file), "{missing}");
+        std::fs::rename(layout.root.path().join("moved"), layout.home().join(file)).unwrap();
+    }
+    assert_eq!(layout.identify(), Ok(layout.home()));
+}
+
 #[tokio::test]
 async fn detached_installation_is_idempotent_and_status_survives_a_new_api_owner() {
     let fixture = Fixture::new(
