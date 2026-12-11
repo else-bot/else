@@ -196,28 +196,73 @@ impl Installation {
     }
 }
 
-/// The installer's home when this process is that installer's server.
+/// The installer's home when this process is that installer's server, or
+/// which check it failed.
 fn identify(config: &Config, cwd: &Path, exe: &Path) -> Result<PathBuf, String> {
-    let refused = || "the installer did not start it".to_owned();
-    let cwd = cwd.canonicalize().map_err(|_| refused())?;
-    if cwd.file_name() != Some("config".as_ref()) {
-        return Err(refused());
-    }
-    let home = cwd.parent().ok_or_else(refused)?.to_owned();
-    let exe = exe.canonicalize().map_err(|_| refused())?;
+    let canonical = |path: &Path| {
+        path.canonicalize()
+            .map_err(|_| format!("{} is missing", path.display()))
+    };
+    let cwd = canonical(cwd)?;
+    let home = match cwd.parent() {
+        Some(home) if cwd.file_name() == Some("config".as_ref()) => home.to_owned(),
+        _ => {
+            return Err(format!(
+                "it runs from {}, not an installation's config directory",
+                cwd.display()
+            ));
+        }
+    };
     let pointer = if home.join("server-current").symlink_metadata().is_ok() {
         "server-current"
     } else {
         "current"
     };
-    let same = |a: &Path, b: &Path| matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b);
-    if !same(&home.join(pointer).join("bin/else-api"), &exe)
-        || !same(&config.data_dir, &home.join("data"))
-        || !same(&config.owner_token_file, &home.join("data/owner-token"))
-        || !home.join("bin/elsebot").is_file()
-        || !home.join("src/install.sh").is_file()
+    let binary = home.join(pointer).join("bin/else-api");
+    if canonical(exe)? != canonical(&binary)? {
+        return Err(format!("its binary is not {}", binary.display()));
+    }
+    for tool in ["bin/elsebot", "src/install.sh"] {
+        if !home.join(tool).is_file() {
+            return Err(format!("{} is missing", home.join(tool).display()));
+        }
+    }
+    // The updater runs with only config/.env, so a process environment that
+    // overrides it would make the updater back up and check another server.
+    let settings = cwd.join(".env");
+    let mut source = std::collections::HashMap::new();
+    for item in dotenvy::from_path_iter(&settings)
+        .map_err(|_| format!("{} is unreadable", settings.display()))?
     {
-        return Err(refused());
+        let (name, value) = item.map_err(|_| format!("{} is unreadable", settings.display()))?;
+        source.entry(name).or_insert(value);
+    }
+    if let Ok(user_home) = std::env::var("HOME") {
+        source.insert("HOME".into(), user_home);
+    }
+    let (data_dir, owner_token_file) = crate::config::data_paths(&source)
+        .map_err(|error| format!("{} is invalid: {error}", settings.display()))?;
+    if canonical(&config.data_dir)? != canonical(&data_dir)? {
+        return Err(format!(
+            "its ELSE_DATA_DIR differs from {}",
+            settings.display()
+        ));
+    }
+    if canonical(&config.owner_token_file)? != canonical(&owner_token_file)? {
+        return Err(format!(
+            "its OWNER_TOKEN_FILE differs from {}",
+            settings.display()
+        ));
+    }
+    // Storage outside the installation was set up by hand; `elsebot remove`
+    // refuses it too, so its owner keeps control of updates.
+    let data_dir = canonical(&data_dir)?;
+    if !data_dir.starts_with(&home) {
+        return Err(format!(
+            "its data directory {} is outside {}",
+            data_dir.display(),
+            home.display()
+        ));
     }
     Ok(home)
 }

@@ -153,6 +153,7 @@ fn a_server_the_installer_cannot_update_says_why() {
     .unwrap_err();
     assert!(refused.contains("config"), "{refused}");
 
+    std::fs::create_dir(layout.home().join("data-elsewhere")).unwrap();
     let overridden = layout
         .identify_with(&[(
             "ELSE_DATA_DIR",
@@ -170,7 +171,7 @@ fn a_server_the_installer_cannot_update_says_why() {
 
     layout.settings("../outside");
     let outside = layout.identify().unwrap_err();
-    assert!(outside.contains("outside"), "{outside}");
+    assert!(outside.contains("is outside"), "{outside}");
     layout.settings("data");
 
     for file in ["bin/elsebot", "src/install.sh"] {

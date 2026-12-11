@@ -910,6 +910,11 @@ dotenv_value() {
 	printf '%s' "$out"
 }
 env_value() { dotenv_value "$(sed -n "s/^$1=//p" "$ENV_FILE" | tail -1)"; }
+# `elsebot restore` and `elsebot migrate` move the data directory and name it in .env.
+if [ -f "$ENV_FILE" ] && [ -n "$(env_value ELSE_DATA_DIR)" ]; then
+	DATA="$(env_value ELSE_DATA_DIR)"
+	DATA="${DATA/#\~\//$HOME/}"
+fi
 config_set() {
 	local tmp value
 	value="$(dotenv_quote "$2")"
