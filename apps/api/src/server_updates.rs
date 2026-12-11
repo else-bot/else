@@ -56,45 +56,17 @@ pub(crate) struct Installation {
     home: Result<PathBuf, String>,
 }
 
-impl Default for Installation {
-    fn default() -> Self {
-        Self {
-            home: Err("This server is managed outside the else.bot installer. Use its deployment's update procedure.".into()),
-        }
-    }
-}
-
 impl Installation {
     pub(crate) fn discover(config: &Config) -> Self {
-        let identify = || -> Option<PathBuf> {
-            let cwd = std::env::current_dir().ok()?.canonicalize().ok()?;
-            if cwd.file_name()? != "config" {
-                return None;
-            }
-            let home = cwd.parent()?.to_owned();
-            let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
-            let pointer = if home.join("server-current").symlink_metadata().is_ok() {
-                "server-current"
-            } else {
-                "current"
-            };
-            if home
-                .join(pointer)
-                .join("bin/else-api")
-                .canonicalize()
-                .ok()?
-                != exe
-                || config.data_dir.canonicalize().ok()? != home.join("data").canonicalize().ok()?
-                || config.owner_token_file.canonicalize().ok()?
-                    != home.join("data/owner-token").canonicalize().ok()?
-                || !home.join("bin/elsebot").is_file()
-                || !home.join("src/install.sh").is_file()
-            {
-                return None;
-            }
-            Some(home)
+        let home = match (std::env::current_dir(), std::env::current_exe()) {
+            (Ok(cwd), Ok(exe)) => identify(config, &cwd, &exe),
+            _ => Err("its working directory or binary path is unreadable".into()),
         };
-        identify().map_or_else(Self::default, |home| Self { home: Ok(home) })
+        Self {
+            home: home.map_err(|why| {
+                format!("This server is managed outside the else.bot installer ({why}). Use its deployment's update procedure.")
+            }),
+        }
     }
 
     pub(crate) fn snapshot(&self) -> Result<Status, ApiError> {
@@ -222,6 +194,77 @@ impl Installation {
         }
         self.snapshot()
     }
+}
+
+/// The installer's home when this process is that installer's server, or
+/// which check it failed.
+fn identify(config: &Config, cwd: &Path, exe: &Path) -> Result<PathBuf, String> {
+    let canonical = |path: &Path| {
+        path.canonicalize()
+            .map_err(|_| format!("{} is missing", path.display()))
+    };
+    let cwd = canonical(cwd)?;
+    let home = match cwd.parent() {
+        Some(home) if cwd.file_name() == Some("config".as_ref()) => home.to_owned(),
+        _ => {
+            return Err(format!(
+                "it runs from {}, not an installation's config directory",
+                cwd.display()
+            ));
+        }
+    };
+    let pointer = if home.join("server-current").symlink_metadata().is_ok() {
+        "server-current"
+    } else {
+        "current"
+    };
+    let binary = home.join(pointer).join("bin/else-api");
+    if canonical(exe)? != canonical(&binary)? {
+        return Err(format!("its binary is not {}", binary.display()));
+    }
+    for tool in ["bin/elsebot", "src/install.sh"] {
+        if !home.join(tool).is_file() {
+            return Err(format!("{} is missing", home.join(tool).display()));
+        }
+    }
+    // The updater runs with only config/.env, so a process environment that
+    // overrides it would make the updater back up and check another server.
+    let settings = cwd.join(".env");
+    let mut source = std::collections::HashMap::new();
+    for item in dotenvy::from_path_iter(&settings)
+        .map_err(|_| format!("{} is unreadable", settings.display()))?
+    {
+        let (name, value) = item.map_err(|_| format!("{} is unreadable", settings.display()))?;
+        source.entry(name).or_insert(value);
+    }
+    if let Ok(user_home) = std::env::var("HOME") {
+        source.insert("HOME".into(), user_home);
+    }
+    let (data_dir, owner_token_file) = crate::config::data_paths(&source)
+        .map_err(|error| format!("{} is invalid: {error}", settings.display()))?;
+    if canonical(&config.data_dir)? != canonical(&data_dir)? {
+        return Err(format!(
+            "its ELSE_DATA_DIR differs from {}",
+            settings.display()
+        ));
+    }
+    if canonical(&config.owner_token_file)? != canonical(&owner_token_file)? {
+        return Err(format!(
+            "its OWNER_TOKEN_FILE differs from {}",
+            settings.display()
+        ));
+    }
+    // Storage outside the installation was set up by hand; `elsebot remove`
+    // refuses it too, so its owner keeps control of updates.
+    let data_dir = canonical(&data_dir)?;
+    if !data_dir.starts_with(&home) {
+        return Err(format!(
+            "its data directory {} is outside {}",
+            data_dir.display(),
+            home.display()
+        ));
+    }
+    Ok(home)
 }
 
 fn read_operation(home: &Path, id: Uuid) -> Result<RemoteOperation, ApiError> {

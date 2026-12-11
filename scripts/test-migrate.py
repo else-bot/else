@@ -169,6 +169,10 @@ case "$2" in *--check) exit 0 ;; esac
         self.assertEqual((new / 'owner-token').read_text(), 'target-token',
                          "the target's app connection keeps working")
         self.assertTrue((new / 'projects').is_dir())
+        installer_data = subprocess.run(
+            ['bash', '-c', 'source "$1"; printf %s "$DATA"', 'test', str(ROOT / 'install.sh')],
+            env=self.target.env, capture_output=True, text=True, check=True).stdout
+        self.assertEqual(installer_data, str(new), 'the next update keeps the guest image with the restored data')
         self.assertIn(f'export SECRET_KEY_FILE = "{self.target.data}/secret-key"',
                       (self.target.config / f'.env.before-{SET}').read_text())
         self.assertEqual(list((self.target.path / 'migrations').iterdir()), [],
