@@ -124,7 +124,7 @@ pub fn settings_json(host_tools: bool, tool_url: Option<&str>) -> String {
         "includeCoAuthoredBy": false,
         "enableAllProjectMcpServers": false,
         "permissions": {
-            "defaultMode": "dontAsk",
+            "defaultMode": permission_mode(host_tools),
             "deny": deny,
         },
     });
@@ -144,6 +144,13 @@ pub fn settings_json(host_tools: bool, tool_url: Option<&str>) -> String {
         });
     }
     settings.to_string()
+}
+
+/// Claude Code's permission mode. With the host tools it asks on its input
+/// before writing a path it protects, which else.bot answers; otherwise it
+/// refuses whatever it would ask about.
+pub fn permission_mode(host_tools: bool) -> &'static str {
+    if host_tools { "default" } else { "dontAsk" }
 }
 
 /// Claude Code's built-in shell and file tools, offered to a turn so the bot

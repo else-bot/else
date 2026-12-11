@@ -285,6 +285,8 @@ pub enum Event<T> {
     Compacted,
     /// The provider took the steered owner message of this turn ID.
     Steered(uuid::Uuid),
+    /// The provider waits for this input, its answer to a request.
+    Answer(Value),
     Finished(T),
 }
 
@@ -515,6 +517,17 @@ where
                 }
                 Event::Compacted => turn.compacted(sink).await,
                 Event::Steered(turn_id) => sink.steered(turn_id).await,
+                Event::Answer(input) => {
+                    let sent = tokio::select! {
+                        sent = channel.send(&input) => sent,
+                        () = stop.escalated() => return Ended::Abandoned(life.abandoned(not_stopped())),
+                    };
+                    if let Err(SendError::Refused(why) | SendError::Unknown(why)) = sent {
+                        let why = format!("{label} did not take else.bot's answer: {why}");
+                        return Ended::Abandoned(life.abandoned(why));
+                    }
+                    Ok(())
+                }
                 Event::Finished(terminal)
                     if life.takes_steers() && protocol.continues(&terminal) =>
                 {
