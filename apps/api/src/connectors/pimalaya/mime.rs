@@ -320,14 +320,25 @@ fn build(
         if attachment_bytes > crate::connectors::types::MAX_ATTACHMENT_TOTAL {
             return Err(MailError::new(MailErrorCode::MailAttachmentsTooLarge));
         }
-        builder = builder.attachment(
-            attachment.media_type.clone(),
-            attachment.name.clone(),
-            bytes,
-        );
+        builder
+            .attachments
+            .get_or_insert_with(Vec::new)
+            .push(attachment_part(
+                &attachment.media_type,
+                &attachment.name,
+                &bytes,
+            ));
     }
     if let Some(raw) = forwarded {
-        builder = builder.attachment("message/rfc822", "forwarded.eml", forward_source(raw)?);
+        let forwarded_bytes = forward_source(raw)?;
+        builder
+            .attachments
+            .get_or_insert_with(Vec::new)
+            .push(attachment_part(
+                "message/rfc822",
+                "forwarded.eml",
+                &forwarded_bytes,
+            ));
     }
     if let Some(headers) = reply {
         if !headers.in_reply_to.is_empty() {
@@ -342,6 +353,145 @@ fn build(
         return Err(MailError::new(MailErrorCode::MailMessageTooLarge));
     }
     Ok(message)
+}
+
+/// One MIME attachment part with `Content-Type` (`name`), `Content-Disposition`
+/// (`filename`), RFC 2231 `*=UTF-8''...` encoding when needed, and 76-character
+/// CRLF-wrapped base64 body.
+fn attachment_part(
+    media_type: &str,
+    name: &str,
+    bytes: &[u8],
+) -> mail_builder::mime::MimePart<'static> {
+    let encoded = STANDARD.encode(bytes);
+    let mut part = Vec::with_capacity(256 + encoded.len() + encoded.len() / 38 + 4);
+    part.extend_from_slice(b"Content-Type: ");
+    part.extend_from_slice(media_type.as_bytes());
+    append_filename_params(
+        &mut part,
+        "Content-Type: ".len() + media_type.len(),
+        "name",
+        name,
+    );
+    part.extend_from_slice(b"\r\n");
+
+    part.extend_from_slice(b"Content-Disposition: attachment");
+    append_filename_params(
+        &mut part,
+        "Content-Disposition: attachment".len(),
+        "filename",
+        name,
+    );
+    part.extend_from_slice(b"\r\n");
+
+    part.extend_from_slice(b"Content-Transfer-Encoding: base64\r\n\r\n");
+    for line in encoded.as_bytes().chunks(76) {
+        part.extend_from_slice(line);
+        part.extend_from_slice(b"\r\n");
+    }
+    mail_builder::mime::MimePart::raw(part)
+}
+
+fn is_plain_ascii_filename(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 60
+        && name
+            .bytes()
+            .all(|b| (0x20..=0x7E).contains(&b) && !matches!(b, b'"' | b'\\'))
+}
+
+fn ascii_fallback_filename(name: &str) -> String {
+    let mut clean = String::with_capacity(name.len().min(60));
+    let mut prev_underscore = false;
+    for ch in name.chars() {
+        let ok = ch.is_ascii() && (0x20..=0x7E).contains(&(ch as u8)) && !matches!(ch, '"' | '\\');
+        if ok {
+            clean.push(ch);
+            prev_underscore = ch == '_';
+        } else if !prev_underscore {
+            clean.push('_');
+            prev_underscore = true;
+        }
+    }
+    let clean = clean.trim_matches([' ', '_']);
+    if clean.is_empty() {
+        return "attachment".to_owned();
+    }
+    if clean.len() <= 60 {
+        return clean.to_owned();
+    }
+    if let Some((stem, ext)) = clean.rsplit_once('.')
+        && !ext.is_empty()
+        && ext.len() <= 10
+        && !ext.contains(' ')
+    {
+        let keep = 60 - 1 - ext.len();
+        let stem = stem[..stem.len().min(keep)].trim_end_matches([' ', '_']);
+        if !stem.is_empty() {
+            return format!("{stem}.{ext}");
+        }
+    }
+    clean[..60].to_owned()
+}
+
+fn is_rfc2231_attr_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b"!#$&+-.^_`|~".contains(&b)
+}
+
+fn append_filename_params(out: &mut Vec<u8>, line_len: usize, param: &str, name: &str) {
+    if is_plain_ascii_filename(name) {
+        let pair = format!(r#"{param}="{name}""#);
+        if line_len + 2 + pair.len() <= 76 {
+            out.extend_from_slice(b"; ");
+        } else {
+            out.extend_from_slice(b";\r\n\t");
+        }
+        out.extend_from_slice(pair.as_bytes());
+        return;
+    }
+
+    let tokens: Vec<String> = name
+        .as_bytes()
+        .iter()
+        .map(|&b| {
+            if is_rfc2231_attr_char(b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect();
+    let encoded_len: usize = tokens.iter().map(String::len).sum();
+    let single_prefix = format!("{param}*=UTF-8''");
+    if 1 + single_prefix.len() + encoded_len <= 76 {
+        out.extend_from_slice(b";\r\n\t");
+        out.extend_from_slice(single_prefix.as_bytes());
+        for token in &tokens {
+            out.extend_from_slice(token.as_bytes());
+        }
+    } else {
+        let mut idx = 0usize;
+        let mut pos = 0usize;
+        while pos < tokens.len() {
+            let prefix = if idx == 0 {
+                format!("{param}*0*=UTF-8''")
+            } else {
+                format!("{param}*{idx}*=")
+            };
+            let mut segment = prefix;
+            while pos < tokens.len() && 1 + segment.len() + tokens[pos].len() <= 75 {
+                segment.push_str(&tokens[pos]);
+                pos += 1;
+            }
+            out.extend_from_slice(b";\r\n\t");
+            out.extend_from_slice(segment.as_bytes());
+            idx += 1;
+        }
+    }
+
+    let fallback = ascii_fallback_filename(name);
+    out.extend_from_slice(b";\r\n\t");
+    out.extend_from_slice(format!(r#"{param}="{fallback}""#).as_bytes());
 }
 
 pub(super) fn forward_source(raw: &[u8]) -> Result<Vec<u8>, MailError> {

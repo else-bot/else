@@ -850,6 +850,25 @@ async fn send_prepared(
     message: Vec<u8>,
     phase: &mut SendPhase,
 ) -> Result<Value, MailError> {
+    send_prepared_with(
+        config,
+        auth,
+        draft,
+        message,
+        phase,
+        &session::tls_connector()?,
+    )
+    .await
+}
+
+async fn send_prepared_with(
+    config: &MailConfig,
+    auth: &Auth,
+    draft: &Draft,
+    message: Vec<u8>,
+    phase: &mut SendPhase,
+    connector: &TlsConnector,
+) -> Result<Value, MailError> {
     let from = SmtpReversePath::SmtpMailbox(smtp_address(&config.address)?);
     let recipients = draft
         .to
@@ -858,33 +877,58 @@ async fn send_prepared(
         .chain(&draft.bcc)
         .map(|a| smtp_address(a).map(SmtpForwardPath))
         .collect::<Result<Vec<_>, _>>()?;
+    let recipient_count = recipients.len();
     *phase = SendPhase::Connect;
-    let mut client = Smtp::open(&config.smtp, auth).await?;
+    let mut client = timeout(
+        COMMAND_TIMEOUT,
+        Smtp::connect(&config.smtp, auth, connector),
+    )
+    .await
+    .map_err(|_| MailError::new(MailErrorCode::MailTimeout))??;
     client
         .transmit(from, recipients, message.clone(), phase)
         .await
         .map_err(smtp_failure)?;
+    let _ = client.quit().await;
+    drop(client);
+    tracing::debug!(
+        bytes = message.len(),
+        attachments = draft.attachments.len(),
+        recipients = recipient_count,
+        "SMTP server accepted outgoing message"
+    );
     let sent_copy_saved = if matches!(config.provider, Provider::Gmail | Provider::Microsoft) {
         None
     } else {
-        Some(
-            async {
-                let mut imap = Imap::open(&config.imap, auth).await?;
-                imap.append(
-                    mailbox(&config.sent_folder)?,
-                    &message,
-                    ImapMessageAppendOptions {
-                        flags: vec![Flag::Seen],
-                        ..Default::default()
-                    },
-                )
-                .await
-                .map_err(failure)?;
-                Ok::<_, MailError>(())
-            }
+        let saved = async {
+            let mut imap = timeout(
+                COMMAND_TIMEOUT,
+                Imap::connect(&config.imap, auth, connector),
+            )
             .await
-            .is_ok(),
-        )
+            .map_err(|_| MailError::new(MailErrorCode::MailTimeout))??;
+            imap.append(
+                mailbox(&config.sent_folder)?,
+                &message,
+                ImapMessageAppendOptions {
+                    flags: vec![Flag::Seen],
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(failure)?;
+            let _ = imap.logout().await;
+            Ok::<_, MailError>(())
+        }
+        .await;
+        if let Err(error) = &saved {
+            tracing::warn!(
+                code = error.code.as_str(),
+                reason = %error.reason(),
+                "saving Sent copy after SMTP acceptance failed"
+            );
+        }
+        Some(saved.is_ok())
     };
     Ok(json!({"sent":true, "sent_copy_saved":sent_copy_saved}))
 }

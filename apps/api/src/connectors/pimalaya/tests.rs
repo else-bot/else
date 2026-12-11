@@ -1433,3 +1433,352 @@ fn a_text_attachment_downloads_in_its_own_charset() {
     assert_eq!(plain.data, b"caf\xe9;3");
     assert_eq!(attachment(&fetched, 1).unwrap().data, b"caf\xe9;4");
 }
+
+#[test]
+fn attachment_mime_output_has_valid_multipart_base64_wrapping_and_rfc2231_filenames() {
+    let pdf: Vec<u8> = b"%PDF-1.7\n"
+        .iter()
+        .copied()
+        .chain((0..=255u8).cycle().take(1024))
+        .collect();
+    let long_name =
+        "Proposition_commerciale_détaillée_client_entreprise_très_long_nom_de_fichier_2026.pdf";
+    let draft = Draft {
+        to: vec!["alice@company.example".into(), "bob@company.example".into()],
+        cc: Vec::new(),
+        bcc: Vec::new(),
+        subject: "Devis 2026".into(),
+        body: "Bonjour,\nVeuillez trouver le devis en pièce jointe.\n".into(),
+        attachments: vec![
+            OutgoingAttachment {
+                name: "quote-2026.pdf".into(),
+                media_type: "application/pdf".into(),
+                data_base64: STANDARD.encode(&pdf),
+            },
+            OutgoingAttachment {
+                name: "Devis_Été_n°12.pdf".into(),
+                media_type: "application/pdf".into(),
+                data_base64: STANDARD.encode(&pdf),
+            },
+            OutgoingAttachment {
+                name: long_name.into(),
+                media_type: "application/pdf".into(),
+                data_base64: STANDARD.encode(&pdf),
+            },
+        ],
+        reply_to: None,
+        message_id: Some("draft-abc@icloud.com".into()),
+    };
+    let raw = compose("owner@icloud.com", &draft, None).unwrap();
+    let text = std::str::from_utf8(&raw).expect("MIME output is pure ASCII");
+
+    // No bare LF anywhere in the generated message.
+    for (idx, b) in raw.iter().enumerate() {
+        if *b == b'\n' {
+            assert!(idx > 0 && raw[idx - 1] == b'\r', "bare LF at byte {idx}");
+        }
+    }
+
+    assert!(text.contains("MIME-Version: 1.0\r\n"), "{text}");
+    assert!(
+        text.contains("Message-ID: <draft-abc@icloud.com>\r\n"),
+        "{text}"
+    );
+    assert!(text.contains("Content-Type: multipart/mixed;"), "{text}");
+    assert!(
+        text.contains("Content-Type: application/pdf; name=\"quote-2026.pdf\"\r\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Content-Disposition: attachment; filename=\"quote-2026.pdf\"\r\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("filename*=UTF-8''Devis_%C3%89t%C3%A9_n%C2%B012.pdf;\r\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("filename*0*=UTF-8''"),
+        "long filename should use RFC 2231 continuation segments: {text}"
+    );
+    assert!(
+        !text.contains("filename=\"=?"),
+        "RFC 2047 encoded-words must not appear in MIME filename parameters: {text}"
+    );
+    assert!(
+        !text.contains("name=\"=?"),
+        "RFC 2047 encoded-words must not appear in MIME name parameters: {text}"
+    );
+
+    // Every attachment header line must be <= 78 chars and every base64 body
+    // line must be <= 76 chars.
+    for part in text.split("\r\n--").skip(2) {
+        let Some((headers, body_and_rest)) = part.split_once("\r\n\r\n") else {
+            continue;
+        };
+        if !headers.contains("Content-Disposition: attachment") {
+            continue;
+        }
+        for line in headers.split("\r\n").skip(1) {
+            assert!(
+                line.len() <= 78,
+                "attachment header line exceeded 78 chars ({}): {line}",
+                line.len()
+            );
+        }
+        let body = body_and_rest.split("\r\n--").next().unwrap();
+        let lines: Vec<&str> = body.split("\r\n").filter(|l| !l.is_empty()).collect();
+        assert!(lines.len() > 10, "expected wrapped base64 lines");
+        for (i, line) in lines.iter().enumerate() {
+            assert!(
+                line.len() <= 76,
+                "base64 line {i} exceeded 76 chars ({}): {line}",
+                line.len()
+            );
+            if i + 1 < lines.len() {
+                assert_eq!(
+                    line.len(),
+                    76,
+                    "non-final base64 line {i} should be 76 chars"
+                );
+            }
+        }
+    }
+
+    let parsed = MessageParser::default().parse(&raw).unwrap();
+    assert_eq!(parsed.attachment_count(), 3);
+    let expected_names = ["quote-2026.pdf", "Devis_Été_n°12.pdf", long_name];
+    for (i, expected_name) in expected_names.iter().enumerate() {
+        let att = parsed.attachment(i as u32).unwrap();
+        assert_eq!(att.attachment_name(), Some(*expected_name));
+        assert_eq!(media_type(att), "application/pdf");
+        assert_eq!(att.contents(), pdf.as_slice());
+    }
+}
+
+#[tokio::test]
+async fn send_prepared_appends_sent_copy_only_after_smtp_accepts() {
+    let pdf = b"%PDF-1.7\nquote payload\n".repeat(64);
+    let draft = Draft {
+        to: vec!["alice@company.example".into(), "bob@company.example".into()],
+        cc: Vec::new(),
+        bcc: Vec::new(),
+        subject: "Quote".into(),
+        body: "Attached.".into(),
+        attachments: vec![OutgoingAttachment {
+            name: "quote.pdf".into(),
+            media_type: "application/pdf".into(),
+            data_base64: STANDARD.encode(&pdf),
+        }],
+        reply_to: None,
+        message_id: Some("draft-sent-order@icloud.com".into()),
+    };
+
+    for ending in [
+        Ending::Accept,
+        Ending::RejectMessage,
+        Ending::CloseAfterMessage,
+    ] {
+        let (acceptor, connector) = tls();
+        let smtp_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let imap_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let smtp_port = smtp_listener.local_addr().unwrap().port();
+        let imap_port = imap_listener.local_addr().unwrap().port();
+
+        let events = Arc::new(Mutex::new(Vec::<String>::new()));
+        let smtp_events = events.clone();
+        let smtp_acceptor = acceptor.clone();
+        let smtp_task = tokio::spawn(async move {
+            let (mut socket, _) = smtp_listener.accept().await.unwrap();
+            socket.write_all(b"220 fixture ESMTP\r\n").await.unwrap();
+            let mut read = BufReader::new(socket);
+            let mut line = String::new();
+            read.read_line(&mut line).await.unwrap();
+            assert_eq!(line, "EHLO else.bot\r\n");
+            read.get_mut()
+                .write_all(b"250-fixture\r\n250 STARTTLS\r\n")
+                .await
+                .unwrap();
+            line.clear();
+            read.read_line(&mut line).await.unwrap();
+            assert_eq!(line, "STARTTLS\r\n");
+            read.get_mut().write_all(b"220 upgrade\r\n").await.unwrap();
+            socket = read.into_inner();
+            let socket = smtp_acceptor.accept(socket).await.unwrap();
+            let (read, mut write) = tokio::io::split(socket);
+            let mut reader = BufReader::new(read);
+            let mut recipients = Vec::new();
+            let mut body = Vec::new();
+            loop {
+                line.clear();
+                if !matches!(reader.read_line(&mut line).await, Ok(1..)) {
+                    break;
+                }
+                let response: &[u8] = if line.starts_with("EHLO ") {
+                    assert_eq!(line, "EHLO else.bot\r\n");
+                    b"250-fixture\r\n250 AUTH PLAIN\r\n"
+                } else if line.starts_with("AUTH PLAIN ") {
+                    b"235 authenticated\r\n"
+                } else if line.starts_with("MAIL FROM:") {
+                    b"250 sender ok\r\n"
+                } else if line.starts_with("RCPT TO:") {
+                    recipients.push(line.clone());
+                    b"250 rcpt ok\r\n"
+                } else if line == "DATA\r\n" {
+                    write.write_all(b"354 send message\r\n").await.unwrap();
+                    loop {
+                        line.clear();
+                        reader.read_line(&mut line).await.unwrap();
+                        if line == ".\r\n" {
+                            break;
+                        }
+                        body.extend_from_slice(line.as_bytes());
+                    }
+                    match ending {
+                        Ending::Accept => {
+                            smtp_events.lock().unwrap().push("smtp_accepted".into());
+                            b"250 queued\r\n"
+                        }
+                        Ending::RejectMessage => b"552 5.3.4 refused\r\n",
+                        Ending::CloseAfterMessage => break,
+                        _ => unreachable!(),
+                    }
+                } else if line == "QUIT\r\n" {
+                    smtp_events.lock().unwrap().push("smtp_quit".into());
+                    write.write_all(b"221 bye\r\n").await.unwrap();
+                    break;
+                } else {
+                    panic!("unexpected SMTP command: {line:?}");
+                };
+                write.write_all(response).await.unwrap();
+            }
+            (recipients, body)
+        });
+
+        let imap_events = events.clone();
+        let appended = Arc::new(Mutex::new(Option::<Vec<u8>>::None));
+        let appended_store = appended.clone();
+        let imap_task = tokio::spawn(async move {
+            let Ok((socket, _)) = imap_listener.accept().await else {
+                return;
+            };
+            let socket = acceptor.accept(socket).await.unwrap();
+            let (read, mut write) = tokio::io::split(socket);
+            let mut reader = BufReader::new(read);
+            write
+                .write_all(b"* OK [CAPABILITY IMAP4rev1 AUTH=PLAIN SASL-IR] fixture\r\n")
+                .await
+                .unwrap();
+            let mut line = String::new();
+            loop {
+                line.clear();
+                if !matches!(reader.read_line(&mut line).await, Ok(1..)) {
+                    break;
+                }
+                let (tag, command) = line.trim_end().split_once(' ').unwrap();
+                let upper = command.to_ascii_uppercase();
+                if upper.starts_with("AUTHENTICATE PLAIN ") {
+                    write
+                        .write_all(format!("{tag} OK authenticated\r\n").as_bytes())
+                        .await
+                        .unwrap();
+                } else if upper == "CAPABILITY" {
+                    write
+                        .write_all(
+                            format!(
+                                "* CAPABILITY IMAP4rev1 AUTH=PLAIN SASL-IR\r\n{tag} OK cap\r\n"
+                            )
+                            .as_bytes(),
+                        )
+                        .await
+                        .unwrap();
+                } else if upper.starts_with("APPEND ") {
+                    assert!(command.contains("\"Sent Messages\""), "{command}");
+                    let size: usize = command
+                        .rsplit_once('{')
+                        .unwrap()
+                        .1
+                        .trim_end_matches('}')
+                        .parse()
+                        .unwrap();
+                    write.write_all(b"+ ready\r\n").await.unwrap();
+                    let mut literal = vec![0u8; size];
+                    reader.read_exact(&mut literal).await.unwrap();
+                    let mut trailing = [0u8; 2];
+                    reader.read_exact(&mut trailing).await.unwrap();
+                    assert_eq!(&trailing, b"\r\n");
+                    *appended_store.lock().unwrap() = Some(literal);
+                    imap_events.lock().unwrap().push("imap_appended".into());
+                    write
+                        .write_all(format!("{tag} OK appended\r\n").as_bytes())
+                        .await
+                        .unwrap();
+                } else if upper == "LOGOUT" {
+                    write
+                        .write_all(format!("* BYE\r\n{tag} OK logout\r\n").as_bytes())
+                        .await
+                        .unwrap();
+                    break;
+                } else {
+                    panic!("unexpected IMAP command: {command}");
+                }
+            }
+        });
+
+        let mut config = Provider::Icloud.config("owner@icloud.com".into()).unwrap();
+        config.smtp = Endpoint {
+            host: "localhost".into(),
+            port: smtp_port,
+            start_tls: true,
+        };
+        config.imap = Endpoint {
+            host: "localhost".into(),
+            port: imap_port,
+            start_tls: false,
+        };
+        let message = compose(&config.address, &draft, None).unwrap();
+        let mut phase = SendPhase::Prepare;
+        let result = send_prepared_with(
+            &config,
+            &auth(),
+            &draft,
+            message.clone(),
+            &mut phase,
+            &connector,
+        )
+        .await;
+        let (recipients, _) = smtp_task.await.unwrap();
+        imap_task.abort();
+
+        match ending {
+            Ending::Accept => {
+                let value = result.unwrap();
+                assert_eq!(value, json!({"sent": true, "sent_copy_saved": true}));
+                assert_eq!(recipients.len(), 2);
+                assert_eq!(
+                    *events.lock().unwrap(),
+                    ["smtp_accepted", "smtp_quit", "imap_appended"]
+                );
+                assert_eq!(
+                    appended.lock().unwrap().as_deref(),
+                    Some(message.as_slice())
+                );
+            }
+            Ending::RejectMessage => {
+                let err = result.unwrap_err().at(phase);
+                assert_eq!(err.code, MailErrorCode::MailRejected);
+                assert_eq!(err.phase, Some(SendPhase::Refused));
+                assert!(!err.may_have_sent());
+                assert!(appended.lock().unwrap().is_none());
+            }
+            Ending::CloseAfterMessage => {
+                let err = result.unwrap_err().at(phase);
+                assert_eq!(err.code, MailErrorCode::MailTransportFailed);
+                assert_eq!(err.phase, Some(SendPhase::Reply));
+                assert!(err.may_have_sent());
+                assert!(appended.lock().unwrap().is_none());
+            }
+            _ => unreachable!(),
+        }
+    }
+}
