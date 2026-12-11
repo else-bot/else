@@ -26,10 +26,12 @@
 //! `system/init` event must report exactly the expected tools and server and
 //! the saved model. A call to any other name must come back as the CLI's own
 //! error result, which the model can recover from; that call's success, a
-//! permission request, a sub-agent's event (anything carrying a parent tool
-//! use, except the progress heartbeat for a slow tool call the turn itself
-//! made), a task lifecycle event, or another model stops the turn at once
-//! as a policy failure. An empty
+//! sub-agent's event (anything carrying a parent tool use, except the
+//! progress heartbeat for a slow tool call the turn itself made), a task
+//! lifecycle event, or another model stops the turn at once as a policy
+//! failure. With the host tools, the CLI asks on its input before a call
+//! writes a path it protects; else.bot allows a call to an offered tool,
+//! and any other permission request is a policy failure too. An empty
 //! custom-agent list is not taken as proof: the built-in agents are listed
 //! but unusable without the `Agent` tool.
 //!
@@ -366,7 +368,7 @@ fn args(
         "--setting-sources",
         "",
         "--permission-mode",
-        "dontAsk",
+        claude_home::permission_mode(tools.host()),
         "--disable-slash-commands",
         "--system-prompt",
         system,
@@ -379,6 +381,9 @@ fn args(
     let offered = offered_tools(tools);
     if !offered.is_empty() {
         args.extend(["--allowedTools".into(), offered.join(",").into()]);
+    }
+    if tools.host() {
+        args.extend(["--permission-prompt-tool".into(), "stdio".into()]);
     }
     let flag = if resume { "--resume" } else { "--session-id" };
     args.extend([flag.into(), session.into()]);

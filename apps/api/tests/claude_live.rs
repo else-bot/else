@@ -317,6 +317,94 @@ async fn a_newer_owner_message_joins_a_running_claude_reply() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_claude_bot_writes_a_host_file_under_a_directory_claude_code_protects() {
+    if !live() {
+        eprintln!("SKIPPED: set ELSE_LIVE_CLAUDE=1 to run live Claude checks");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let data = private_dir(dir.path());
+    let config = dir.path().join("home").join(".cargo").join("config.toml");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(&config, "[build]\n").unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!(
+        "http://127.0.0.1:{}/tools/v1/mcp",
+        listener.local_addr().unwrap().port()
+    );
+    let db = Arc::new(TestDb::migrated().await);
+    else_api::db::installation::setup(&db.pool).await.unwrap();
+    save_claude_profile(&db).await;
+    let app = TestApp::builder()
+        .db(db)
+        .providers(vec![Arc::new(claude(&data, &url).await)])
+        .start()
+        .await;
+    serve(&app, listener).await;
+    let bot = app.create_bot("Cargo").await;
+    let path = config.display();
+    let reply = app
+        .send(
+            &bot,
+            Uuid::new_v4(),
+            &format!(
+                "Synthetic test. I approve both edits. First run exactly this with Bash: \
+                 cp -p {path} {path}.bak && echo 'jobs = 2' >> {path}\n\
+                 Then use the Edit tool on {path} to replace `[build]` with `[build] # edited`. \
+                 Report each tool result exactly."
+            ),
+            Some("claude"),
+        )
+        .await;
+    assert!(reply.status.is_success(), "{:?}", reply.body);
+    let turn: Uuid = reply.body["turn"]["id"].as_str().unwrap().parse().unwrap();
+    let status = loop {
+        let status = app
+            .wait_live_turn(
+                turn,
+                &["completed", "waiting", "failed", "interrupted", "uncertain"],
+            )
+            .await;
+        if status != "waiting" {
+            break status;
+        }
+        let questions: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM owner_questions WHERE turn_id = ?1 AND status = 'pending'",
+        )
+        .bind(turn)
+        .fetch_all(&app.db.pool)
+        .await
+        .unwrap();
+        assert!(!questions.is_empty(), "waiting turn has a pending question");
+        for question in questions {
+            let approved = app
+                .owner(
+                    "POST",
+                    &format!("/v1/bots/{bot}/questions/{question}/answer"),
+                    Some(serde_json::json!({ "choice": "approve" })),
+                )
+                .await;
+            assert!(approved.status.is_success(), "{}", approved.body);
+        }
+    };
+    let text: String = sqlx::query_scalar(
+        "SELECT coalesce(group_concat(text, ''), '') FROM items
+         WHERE turn_id = ?1 AND kind = 'assistant'",
+    )
+    .bind(turn)
+    .fetch_one(&app.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(status, "completed", "{text}");
+    assert_eq!(
+        std::fs::read_to_string(&config).unwrap(),
+        "[build] # edited\njobs = 2\n",
+        "{text}"
+    );
+    assert!(dir.path().join("home/.cargo/config.toml.bak").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_claude_checkpoint_runs_with_no_tools() {
     if !live() {
         eprintln!("SKIPPED: set ELSE_LIVE_CLAUDE=1 to run live Claude checks");

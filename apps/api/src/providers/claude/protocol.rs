@@ -250,6 +250,36 @@ impl Tracker {
         Ok(())
     }
 
+    /// Claude Code asks before an offered tool writes a path it protects,
+    /// such as `.git`, `.cargo` or a shell profile, even though the tool is
+    /// pre-approved, and no hook or allow rule answers for it. else.bot
+    /// allows a call to an offered tool: its own gates, the host shell hook
+    /// and the task grant, already ran, as they do for Codex's full host
+    /// access. Any other request stops the turn.
+    fn on_permission_request(&self, event: &Value) -> Result<Event<ResultInfo>, Violation> {
+        let request = &event["request"];
+        let tool = request["tool_name"].as_str();
+        let offered = matches!(
+            (request["tool_use_id"].as_str().and_then(|id| self.calls.get(id)), tool),
+            (Some(Call::Offered(name)), Some(tool)) if name == tool
+        );
+        if request["subtype"] != "can_use_tool" || !offered {
+            let what = tool.or(request["subtype"].as_str()).unwrap_or("?");
+            return Err(Violation::policy(format!(
+                "Claude asked for permission: {what}"
+            )));
+        }
+        let id = FIELDS.required(&event["request_id"], "permission request")?;
+        Ok(Event::Answer(serde_json::json!({
+            "type": "control_response",
+            "response": {
+                "subtype": "success",
+                "request_id": id,
+                "response": { "behavior": "allow", "updatedInput": request["input"] },
+            },
+        })))
+    }
+
     /// The CLI's progress heartbeat for a slow tool call is parented to that
     /// call. A sub-agent's events are parented to its `Agent` call, which is
     /// never offered.
@@ -390,16 +420,7 @@ impl Protocol for Tracker {
             "user" => self.on_user(event, &mut events)?,
             "stream_event" => self.on_stream(event, &mut events)?,
             "assistant" => self.on_assistant(event)?,
-            "control_request" => {
-                let request = &event["request"];
-                let what = request["tool_name"]
-                    .as_str()
-                    .or(request["subtype"].as_str())
-                    .unwrap_or("?");
-                return Err(Violation::policy(format!(
-                    "Claude asked for permission: {what}"
-                )));
-            }
+            "control_request" => events.push(self.on_permission_request(event)?),
             "rate_limit_event" => {
                 let windows = limit_windows(event);
                 if !windows.is_empty() {

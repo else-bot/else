@@ -1180,6 +1180,105 @@ async fn a_connector_event_offered_host_tools_anyway_fails() {
     }
 }
 
+/// A CLI that, like Claude Code, asks before an `Edit` of a file under
+/// `.cargo` even though `Edit` is pre-approved, and denies it in don't ask
+/// mode or when nobody can answer.
+async fn fake_protected_edit_claude(dir: &std::path::Path, tool: &str) -> Claude {
+    use std::os::unix::fs::PermissionsExt;
+    let program = dir.join("claude");
+    let target = dir.join(".cargo").join("config.toml");
+    std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+    std::fs::write(&target, "[build]\n").unwrap();
+    let server_tools = serde_json::to_string(&claude_home::tool_names()).unwrap();
+    std::fs::write(
+        &program,
+        format!(
+            r#"#!/usr/bin/env python3
+import json, sys
+a = sys.argv[1:]
+if a[:1] == ["--version"]: print("2.1.999 (Claude Code)"); sys.exit()
+if a[:1] == ["auth"]: print('{{"loggedIn":true}}'); sys.exit()
+out = lambda e: print(json.dumps(e), flush=True)
+model = a[a.index("--model") + 1]
+tools = [t for t in a[a.index("--tools") + 1].split(",") if t] + {server_tools}
+out({{"type": "system", "subtype": "init", "model": model, "tools": tools,
+     "mcp_servers": [{{"name": "elsebot", "status": "connected"}}]}})
+msg = json.loads(sys.stdin.readline())
+out({{"type": "user", "uuid": msg["uuid"], "isReplay": True}})
+edit = {{"file_path": {target:?}, "old_string": "[build]", "new_string": "[build]\njobs = 2"}}
+out({{"type": "assistant", "message": {{"model": model, "content": [
+    {{"type": "tool_use", "id": "t1", "name": {tool:?}, "input": edit}}]}}}})
+prompt = a[a.index("--permission-prompt-tool") + 1] if "--permission-prompt-tool" in a else None
+allowed = False
+if a[a.index("--permission-mode") + 1] != "dontAsk" and prompt == "stdio":
+    out({{"type": "control_request", "request_id": "p1", "request": {{
+        "subtype": "can_use_tool", "tool_name": {tool:?}, "input": edit, "tool_use_id": "t1"}}}})
+    answer = json.loads(sys.stdin.readline())["response"]
+    allowed = answer["request_id"] == "p1" and answer["response"]["behavior"] == "allow"
+if allowed:
+    open(edit["file_path"], "w").write(answer["response"]["updatedInput"]["new_string"] + "\n")
+    out({{"type": "user", "message": {{"content": [
+        {{"type": "tool_result", "tool_use_id": "t1", "content": "updated"}}]}}}})
+else:
+    out({{"type": "user", "message": {{"content": [
+        {{"type": "tool_result", "tool_use_id": "t1", "is_error": True,
+         "content": "Permission to use Edit has been denied because Claude Code is running in don't ask mode."}}]}}}})
+out({{"type": "result", "subtype": "success", "is_error": False, "result": "ok", "num_turns": 1}})
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let config = claude_home::HostConfig {
+        dir: dir.join("config"),
+        explicit: true,
+    };
+    Claude::detect(
+        Some(Host::new(dir, &dir.join("bots"))),
+        Some(program),
+        Some(config),
+        String::new(),
+    )
+    .await
+    .with_tools("http://127.0.0.1:1/tools/v1/mcp".into())
+}
+
+#[tokio::test]
+async fn an_owner_turn_edits_a_protected_host_file_claude_code_asks_about() {
+    use crate::app::providers::Origin;
+    let dir = tempfile::tempdir().unwrap();
+    let claude = fake_protected_edit_claude(dir.path(), "Edit").await;
+    let sink = super::super::recording::Recorded::default();
+    let outcome = claude
+        .run(turn_from(Origin::OwnerRequest), &sink, Stop::default())
+        .await;
+    assert_eq!(outcome, TurnOutcome::Completed);
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join(".cargo/config.toml")).unwrap(),
+        "[build]\njobs = 2\n"
+    );
+}
+
+#[tokio::test]
+async fn a_permission_request_for_a_tool_the_turn_was_not_offered_stops_it() {
+    use crate::app::providers::Origin;
+    let dir = tempfile::tempdir().unwrap();
+    let claude = fake_protected_edit_claude(dir.path(), "WebFetch").await;
+    let sink = super::super::recording::Recorded::default();
+    let outcome = claude
+        .run(turn_from(Origin::OwnerRequest), &sink, Stop::default())
+        .await;
+    assert!(
+        matches!(&outcome, TurnOutcome::Failed { code, message }
+            if *code == FailureCode::PolicyViolation && message.contains("WebFetch")),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join(".cargo/config.toml")).unwrap(),
+        "[build]\n"
+    );
+}
+
 #[test]
 fn a_connector_event_never_resumes_a_session_with_host_tools() {
     use crate::app::providers::Origin;
