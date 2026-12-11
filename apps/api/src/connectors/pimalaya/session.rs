@@ -298,7 +298,7 @@ impl Smtp {
                 port: endpoint.port,
             }
         };
-        let domain = SmtpEhloDomain::SmtpDomain(SmtpDomain(Cow::Borrowed("localhost")));
+        let domain = SmtpEhloDomain::SmtpDomain(SmtpDomain(Cow::Borrowed("else.bot")));
         let mut session = SmtpSessionOpen::new(
             transport,
             domain,
