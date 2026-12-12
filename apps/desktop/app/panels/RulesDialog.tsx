@@ -11,7 +11,7 @@ import { closeDialog, dialog, type DialogRoute, focusComposerAt, type RulesTab }
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { Segments } from "../ui/Segments";
-import { useBot } from "./DetailsPanel";
+import { useBot } from "./useBot";
 import { ruleSpans } from "./ruleText";
 
 const NO_RULES: RulesState = { loaded: false, version: 0, markdown: "", rules: [], history: [] };

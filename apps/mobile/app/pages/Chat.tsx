@@ -3,7 +3,7 @@
 // is Rust's (`else-native`'s `Chats`); this page shows it and calls its
 // actions.
 import { type Accessor, computed, keyboardFrame, List, Text, View } from "nsh";
-import { AlertDialog, Button, NavPage } from "nsh/base";
+import { Button, NavPage } from "nsh/base";
 import { type ChatLine, type ChatState, Chats, BotAvatar } from "else-native";
 import { bots } from "else-native/session";
 import { Composer } from "../components/Composer";
@@ -120,10 +120,3 @@ function Transcript(props: { bot: string; lines: ChatLine[] }) {
   );
 }
 
-/** Shows what went wrong in an alert titled `title`. */
-export function showError(title: string) {
-  return (error: unknown) => {
-    const description = error instanceof Error ? error.message : String(error);
-    AlertDialog.show({ title, description, actions: [{ id: "ok", label: "OK", role: "cancel" }] });
-  };
-}

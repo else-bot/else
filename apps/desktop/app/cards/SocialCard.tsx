@@ -6,7 +6,7 @@
 import { openUrl, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import { type AskItem, Cards, type PairingItem, QrCode } from "else-native";
-import { CardButton, Eyebrow, Failure, Frame, Title } from "./AskCard";
+import { CardButton, Eyebrow, Failure, Frame, Title } from "./CardParts";
 
 export function SocialCard(props: { bot: string; ask: AskItem }) {
   const ask = () => props.ask;
