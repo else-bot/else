@@ -10,7 +10,7 @@
 import { computed, mount, platform, signal, untracked, View } from "nsh";
 import { Application, isAvailable, Window } from "nsh/desktop";
 import { Session } from "else-native";
-import { link, ready } from "else-native/session";
+import { link } from "else-native/session";
 import { message } from "else-native/scope";
 import { launch } from "./app/local";
 import { rememberFrame, restoredFrame } from "./app/windowFrame";
@@ -39,7 +39,6 @@ async function open(): Promise<Start> {
   // installation's or the environment's profile (the launch's, which also
   // reads a `.env` in the working directory, as the GPUI app does).
   if (platform.desktop) await Session.useRegistry(launch.profile ?? (await Session.desktopProfile()));
-  await ready;
   if (launch.ownsSaved) return { kind: "local" };
   await Session.resume();
   return { kind: "started" };

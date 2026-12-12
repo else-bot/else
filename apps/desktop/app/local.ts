@@ -15,6 +15,8 @@ export const launch: LaunchInfo = Local.discover();
 // a development server on this computer too, its initials (as in GPUI).
 Servers.setThisComputer(launch.local?.managed ? launch.local.address : null);
 
+// Not awaited at module level like the app's other state: the tests stand
+// in for the machine, and a stand-in cannot give an accessor.
 const card = follow<LocalCard>(Local.card(), { phase: null, problem: null, key: "missing", keyProblem: null });
 
 /** The local card, live. */

@@ -4,9 +4,10 @@
 import { type Accessor, cleanup, computed, signal } from "nsh";
 import { type BotItem, type BotList, type LinkState, Session } from "else-native";
 
-/** Rust state that arrives as a Promise of an accessor (dev builds have
- * no top-level await): its value once it has come, `empty` until then, and
- * what `failed` makes of why it did not come. */
+/** Rust state a component asks for as it opens, which arrives as a Promise
+ * of an accessor: its value once it has come, `empty` until then, and what
+ * `failed` makes of why it did not come. State the whole app shares is
+ * awaited at module level instead, as below. */
 export function follow<T>(
   accessor: Promise<Accessor<T>>,
   empty: T,
@@ -24,32 +25,14 @@ export function follow<T>(
   });
 }
 
-// Each accessor below follows Rust's once it has come (`ready`).
-function mirror<T>(initial: T, accessor: Promise<Accessor<T>>): [Accessor<T>, Promise<void>] {
-  return [follow(accessor, initial), accessor.then(() => {})];
-}
-
-const [linkValue, linkReady] = mirror<LinkState>(
-  { origin: null, host: null, session: 0, live: "connecting", problem: null },
-  Session.link(),
-);
-const [botsValue, botsReady] = mirror<BotItem[]>([], Session.bots());
-const [botListValue, botListReady] = mirror<BotList>(
-  { loaded: false, query: "", searching: false, lines: [] },
-  Session.botList(),
-);
-
 /** The server in use and its live connection, live. */
-export const link: Accessor<LinkState> = linkValue;
+export const link: Accessor<LinkState> = await Session.link();
 
 /** The connected server's bots, in its order, live. */
-export const bots: Accessor<BotItem[]> = botsValue;
+export const bots: Accessor<BotItem[]> = await Session.bots();
 
 /** The bot list in sections, or narrowed by its search (`Session.search`), live. */
-export const botList: Accessor<BotList> = botListValue;
-
-/** Resolves once the accessors above follow Rust's state. */
-export const ready: Promise<void> = Promise.all([linkReady, botsReady, botListReady]).then(() => {});
+export const botList: Accessor<BotList> = await Session.botList();
 
 /** Where a connect form is. */
 export type ConnectStep =

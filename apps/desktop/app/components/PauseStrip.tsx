@@ -3,10 +3,9 @@
 // meanwhile go when it ends. The words and the countdown are Rust's.
 import { Text, View } from "nsh";
 import { ServerPauses } from "else-native";
-import { follow } from "else-native/session";
 import { Icon } from "../ui/Icon";
 
-const strip = follow<string | null>(ServerPauses.strip(), null);
+const strip = await ServerPauses.strip();
 
 export function PauseStrip() {
   return (

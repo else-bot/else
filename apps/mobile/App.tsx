@@ -4,7 +4,7 @@ import { computed, effect, mount, signal, untracked, View } from "nsh";
 import { createNavStack, NavPage, NavStack } from "nsh/base";
 import { Window } from "nsh/desktop";
 import { Session } from "else-native";
-import { follow, link, ready } from "else-native/session";
+import { link } from "else-native/session";
 import { newStack } from "./app/nav";
 import { BotList } from "./app/pages/BotList";
 import { FormSheet } from "./app/pages/BotForm";
@@ -22,20 +22,22 @@ import { SkillFile, SkillFiles } from "./app/pages/SkillFiles";
 // Nothing shows until the saved server is open, so the connect form never
 // flashes before it.
 const started = signal(false);
-Promise.all([ready, Session.resume().catch((error) => console.warn(String(error)))]).finally(() =>
-  started.set(true),
-);
+Session.resume()
+  .catch((error) => console.warn(String(error)))
+  .finally(() => started.set(true));
 
 // Only a new session with a server rebuilds the screens (a switch, or the
 // same server added again with a new key), not each change of its live
 // connection. 0 is none.
 const session = computed(() => link().session);
 
+// The last bot deleted while the app had it open, live.
+const deleted = await Session.deletions();
+
 function Connected() {
   const stack = newStack();
   // A bot deleted while its screens are open, here or on another device:
   // they close.
-  const deleted = follow(Session.deletions(), { bot: null, serial: 0 });
   effect(() => {
     const bot = deleted().bot;
     if (!bot) return;

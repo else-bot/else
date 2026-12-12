@@ -4,7 +4,6 @@
 import { type Accessor, effect, signal, untracked, View } from "nsh";
 import { ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { Layout, type LayoutState, Servers, Session } from "else-native";
-import { follow } from "else-native/session";
 import { Dialogs } from "../components/Dialogs";
 import { Sidebar } from "../components/Sidebar";
 import { Conversation, NoConversation } from "../components/Conversation";
@@ -16,6 +15,9 @@ import { details, keepSelection, resetWindow, select, selected, setDetails } fro
 
 /** Until the server's layout is read: the GPUI app's first widths. */
 const FIRST_LAYOUT: LayoutState = { sidebarWidth: 240, detailsWidth: 336, lastBot: null };
+
+// The last bot deleted while the app had it open, live.
+const deleted = await Session.deletions();
 
 export function Shell() {
   untracked(resetWindow);
@@ -41,7 +43,6 @@ export function Shell() {
     if (bot && server) Servers.remember(server, bot).catch(() => {});
   });
   // A bot deleted here or on another device: its panes close.
-  const deleted = follow(Session.deletions(), { bot: null, serial: 0 });
   effect(() => {
     const bot = deleted().bot;
     if (bot && untracked(selected) === bot) {

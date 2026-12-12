@@ -5,15 +5,16 @@
 // the picker are Rust's (`else-native`'s `Categories`).
 import { effect, Scroll, signal, untracked, View } from "nsh";
 import { AlertDialog, NavPage } from "nsh/base";
-import { type CategoryEditor, type CategoryPicker, type CategoryRow, Categories } from "else-native";
-import { follow } from "else-native/session";
+import { type CategoryEditor, type CategoryPicker, Categories } from "else-native";
 import { message, useScope } from "else-native/scope";
 import { ActionRow, Card, Footnote, LinkRow, NameField, OptionRow, Section, separated } from "../components/Grouped";
 import { nav, type Route } from "../nav";
 
+// The categories, in the owner's order, live.
+const list = await Categories.list();
+
 /** The categories, in the owner's order, each opening its editor. */
 export function CategoryList() {
-  const list = follow<CategoryRow[]>(Categories.list(), []);
   return (
     <NavPage title="Categories" headerLargeTitle={false}>
       <Scroll class="flex-1 bg-background">
