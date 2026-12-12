@@ -6,7 +6,7 @@ import { Button } from "../ui/Button";
 import { alertProblem, confirm } from "../ui/Dialog";
 import { Switch } from "../ui/Switch";
 import { Note, Problem } from "../ui/Text";
-import { useBot } from "./DetailsPanel";
+import { useBot } from "./useBot";
 import { divided, Group } from "./Rows";
 
 const NONE: RoutineState = {

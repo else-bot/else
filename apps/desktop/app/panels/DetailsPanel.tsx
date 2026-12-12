@@ -6,12 +6,11 @@
 // inside the panel, with Back; the rules open in a dialog (`openRules`), as
 // in the GPUI app. The state is Rust's (`Details`, `BotModel`, `BotRules`,
 // `BotRoutines`).
-import { type Accessor, effect, type JSX, Scroll, signal, Text, untracked, View, type ViewRef } from "nsh";
+import { effect, type JSX, Scroll, signal, Text, untracked, View, type ViewRef } from "nsh";
 import { Button as BaseButton, Switch as BaseSwitch } from "nsh/base";
 import { isAvailable } from "nsh/desktop";
 import { showMenu } from "../ui/ContextMenu";
 import { BotAvatar, BotRoutines, type DetailsItem, type DetailsState, Details } from "else-native";
-import { type Scope, useScope } from "else-native/scope";
 import { detailsTab, showDetailsTab } from "../computer";
 import { deleteBot, editBot, finding, openRules, setDetails, toggleFind } from "../store";
 import { openUsageFor } from "../settings/sheet";
@@ -24,6 +23,7 @@ import { modelRequest } from "../components/switchModel";
 import { ComputerPanel } from "./ComputerTab";
 import { ModelView } from "./ModelView";
 import { RoutineView } from "./RoutineView";
+import { useBot } from "./useBot";
 
 /** What the panel shows: the details, or a page opened from them. */
 export type PanelView =
@@ -53,12 +53,6 @@ const EMPTY: DetailsState = {
   stale: false,
   sections: [],
 };
-
-/** Opens `bot`'s details while the calling view lives, and reads what
- * `read` takes from them by its lease. */
-export function useBot<S>(bot: string, read: (lease: number) => Promise<Accessor<S>>, empty: S): Scope<number, S> {
-  return useScope(() => Details.open(bot), read, (lease) => Details.close(lease), empty);
-}
 
 export function DetailsPanel(props: { bot: string }) {
   const bot = props.bot;

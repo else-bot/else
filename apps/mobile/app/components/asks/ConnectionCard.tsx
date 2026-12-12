@@ -4,7 +4,7 @@
 import { signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import { type AskItem, Cards } from "else-native";
-import { CardButton, Eyebrow, Frame, Title } from "./AskCard";
+import { CardButton, Eyebrow, Frame, Title } from "./CardParts";
 
 export function ConnectionCard(props: { bot: string; ask: AskItem }) {
   const ask = () => props.ask;
