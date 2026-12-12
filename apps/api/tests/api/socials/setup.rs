@@ -301,7 +301,9 @@ async fn health_after_listening(error: Option<fn() -> Error>, window: Duration) 
         db.scheduler(),
         fake.clone(),
     ));
-    manager.changed(c.id).await;
+    // Start the worker as creating a connection does. `changed` would also
+    // signal a reload, which relistens if it lands after the first listen.
+    manager.ensure(c.id).await;
     let health = |db: &TestDb| {
         let pool = db.pool.clone();
         async move { store::connection(&pool, c.id).await.unwrap().health }
