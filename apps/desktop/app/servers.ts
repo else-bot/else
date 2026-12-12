@@ -4,24 +4,16 @@
 // monitors and their icons; this keeps only what the window decides.
 import { type Accessor, signal, untracked } from "nsh";
 import { type ServerEntry, Servers, type SwitcherView } from "else-native";
-import { bots, follow, link } from "else-native/session";
+import { bots, link } from "else-native/session";
 import { closeSettings, openSettings, settingsOpen } from "./settings/sheet";
 import { select } from "./store";
 import { alertProblem, confirm } from "./ui/Dialog";
 
 /** The saved servers in rail order, live. */
-export const servers: Accessor<ServerEntry[]> = follow(Servers.list(), []);
+export const servers: Accessor<ServerEntry[]> = await Servers.list();
 
 /** The quick switcher, live. */
-export const switcher: Accessor<SwitcherView> = follow(Servers.switcher(), {
-  open: false,
-  query: "",
-  scope: null,
-  rows: [],
-  heading: null,
-  empty: "",
-  selected: 0,
-});
+export const switcher: Accessor<SwitcherView> = await Servers.switcher();
 
 /** A dialog about one saved server, at most one at a time. */
 export type ServerDialog = { kind: "icon"; server: string };
