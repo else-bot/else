@@ -7,7 +7,7 @@ import { Haptics } from "nsh/mobile";
 import { type AskItem, Cards } from "else-native";
 import checkmark from "../../../assets/checkmark.svg";
 import { nav } from "../../nav";
-import { CardButton, Eyebrow, Failure, Frame, Title } from "./AskCard";
+import { CardButton, Eyebrow, Failure, Frame, Title } from "./CardParts";
 
 export function SkillCard(props: { bot: string; ask: AskItem }) {
   const ask = () => props.ask;

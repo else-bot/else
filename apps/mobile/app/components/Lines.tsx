@@ -6,7 +6,7 @@ import { Button, ContextMenu, TextView } from "nsh/base";
 import { Haptics } from "nsh/mobile";
 import { type ChatLine, Chats, type ExchangeItem, type MailItem, type OutcomeItem } from "else-native";
 import chevronRight from "../../assets/chevron-right.svg";
-import { showError } from "../pages/Chat";
+import { showError } from "../alerts";
 import { nav } from "../nav";
 import { AskCard } from "./asks/AskCard";
 import { Files } from "./Files";

@@ -4,10 +4,11 @@
 // (`Cards`), so a resend after a lost answer repeats the same request.
 import { computed, type JSX, signal, Text, untracked, View } from "nsh";
 import { AlertDialog, Button as BaseButton, Input } from "nsh/base";
-import { Button, type ButtonVariant } from "../ui/Button";
+import { Button } from "../ui/Button";
 import { Icon } from "../ui/Icon";
 import { type AskItem, Cards, Chats, type WriteIn } from "else-native";
 import { alertProblem } from "../ui/Dialog";
+import { CardButton, Eyebrow, Failure, type Fill, Frame, Title } from "./CardParts";
 import { ConnectionCard } from "./ConnectionCard";
 import { SkillCard } from "./SkillCard";
 import { SocialCard } from "./SocialCard";
@@ -38,50 +39,6 @@ function card(bot: string, ask: () => AskItem) {
     default:
       return <ConnectionCard bot={bot} ask={ask()} />;
   }
-}
-
-/** A card's frame: a raised, rounded panel with a hairline edge. */
-export function Frame(props: { children: JSX.Element }) {
-  return <View class="my-2 gap-3 rounded-(--radius-lg) border border-border bg-card p-4">{props.children}</View>;
-}
-
-export function Eyebrow(props: { label: string }) {
-  return <Text class="text-[11px] font-semibold tracking-wide text-warning">{props.label}</Text>;
-}
-
-export function Title(props: { text: string }) {
-  return <Text class="text-sm leading-5 font-semibold text-foreground">{props.text}</Text>;
-}
-
-/** Why the card's last request did not go through. */
-export function Failure(props: { ask: AskItem }) {
-  return (
-    <If when={props.ask.problem}>
-      {(message) => <Text class="text-xs leading-[18px] text-destructive">{message()}</Text>}
-    </If>
-  );
-}
-
-export type Fill = "prominent" | "prominent-destructive" | "plain" | "plain-destructive";
-
-const VARIANTS: Record<Fill, ButtonVariant> = {
-  prominent: "primary",
-  "prominent-destructive": "destructive",
-  plain: "secondary",
-  "plain-destructive": "quiet-destructive",
-};
-
-/** A card's action: filled for the main one, quiet for the others, red for
- * one that cannot be undone. */
-export function CardButton(props: { label: string; fill: Fill; enabled?: boolean; onPress: () => void }) {
-  return (
-    <Button
-      label={props.label}
-      variant={VARIANTS[props.fill] ?? "secondary"}
-      disabled={props.enabled === false}
-      onPress={props.onPress}
-    />
-  );
 }
 
 /** A question's card. An approval keeps its buttons; a choice is a list of

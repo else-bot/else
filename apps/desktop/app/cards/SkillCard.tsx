@@ -6,7 +6,7 @@ import { Button as BaseButton, Input } from "nsh/base";
 import { type AskItem, Cards } from "else-native";
 import { Icon } from "../ui/Icon";
 import { SkillFilesDialog } from "./SkillFilesDialog";
-import { CardButton, Eyebrow, Failure, Frame, Title } from "./AskCard";
+import { CardButton, Eyebrow, Failure, Frame, Title } from "./CardParts";
 
 export function SkillCard(props: { bot: string; ask: AskItem }) {
   const ask = () => props.ask;
