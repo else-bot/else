@@ -464,7 +464,7 @@ async fn sender(state: &AppState, grant: &Grant, args: &Value) -> Result<Option<
 /// How to send an approved draft, for the tool result that approved it.
 fn send_next(row: &OutgoingDraft) -> String {
     match row.content.route() {
-        Route::Connected(_) => format!(
+        Route::Connected => format!(
             "Send exactly this {} with send_draft and this draft_id. It uses the connected \
              account and records the result; do not send with other tools or report_draft_send.",
             row.content.noun()

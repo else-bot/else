@@ -540,7 +540,7 @@ pub enum Content {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Route {
     /// From its connected account, by `send_draft`.
-    Connected(Uuid),
+    Connected,
     /// From the bot's computer, which alone holds the GitHub sign-in.
     GitHub(github::Target),
     /// With the bot's own tools, then `report_draft_send`.
@@ -642,8 +642,8 @@ impl Content {
     }
 
     pub fn route(&self) -> Route {
-        if let Some(account) = self.account() {
-            return Route::Connected(account);
+        if self.account().is_some() {
+            return Route::Connected;
         }
         match self {
             Self::Message(message) if message.platform == Platform::GitHub => message
@@ -1316,6 +1316,12 @@ mod tests {
         assert_eq!(
             Message::parse(&json!({ "platform": "github", "body": "x" })),
             Err(github::Target::DESTINATION)
+        );
+        assert_eq!(
+            Message::parse(&json!({ "platform": "github", "destination": "else-bot",
+                                    "account_id": Uuid::nil(), "body": "x" })),
+            Err("only telegram, discord and whatsapp have native social connections"),
+            "the account is refused before the destination"
         );
         for (key, bad) in [
             ("destination", json!("else-bot")),

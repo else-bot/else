@@ -97,6 +97,7 @@ pub fn steps(target: &Target, id: Uuid, files: &[DraftFile]) -> String {
     ));
     steps
 }
+
 /// An image's path on the branch: named by its bytes, so a retry or a
 /// repeated image reuses one file and a new one never overwrites another.
 fn path(file: &DraftFile) -> String {

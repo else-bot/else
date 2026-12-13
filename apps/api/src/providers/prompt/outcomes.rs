@@ -611,7 +611,7 @@ fn drafts_block(input: &TurnInput) -> String {
         };
         let route = note.content.route();
         let send = match &route {
-            Route::Connected(_) => format!(
+            Route::Connected => format!(
                 "send it now with send_draft and draft_id \"{id}\"; else.bot sends exactly this \
                  email once from its connected account and records the result."
             ),
@@ -628,7 +628,7 @@ fn drafts_block(input: &TurnInput) -> String {
                 "The owner discarded it on its card: do not send it.".to_owned()
             }
             (Status::Approved, _, _) => format!("Approved for this request: {send}"),
-            (Status::Sending, _, _) if matches!(route, Route::Connected(_)) => format!(
+            (Status::Sending, _, _) if matches!(route, Route::Connected) => format!(
                 "Its send started: call send_draft with draft_id \"{id}\" to read the result; \
                  it never sends twice."
             ),
