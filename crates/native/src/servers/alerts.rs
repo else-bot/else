@@ -46,10 +46,12 @@ fn open_ask(bot: &Bot) -> Option<AskKey> {
     }
 }
 
-/// The bot has nothing left to run, or its turn is parked on the owner.
-/// Replies before then are progress updates and stay silent.
+/// The bot has nothing left to run, or its turn is parked on its waits or
+/// the owner. Replies before then are progress updates and stay silent.
 fn handed_back(bot: &Bot) -> bool {
-    bot.activity.as_ref().is_none_or(|a| a.phase == Phase::Idle)
+    bot.activity
+        .as_ref()
+        .is_none_or(|a| a.phase == Phase::Idle || a.waiting_on.is_some())
         || matches!(
             bot.sidebar_status,
             Some(
@@ -254,6 +256,29 @@ mod tests {
         );
         let read = announcer.observe(&[bot(2, false, "idle", json!(null))], nobody);
         assert_eq!(read.close, [WRITER]);
+    }
+
+    /// `bot` with its running turn parked on one job wait.
+    fn parked(mut bot: Bot) -> Bot {
+        bot.activity.as_mut().unwrap().waiting_on = Some(else_wire::bots::WaitingOn {
+            since: chrono::DateTime::from_timestamp(5, 0).unwrap(),
+            bots: Vec::new(),
+            jobs: 1,
+        });
+        bot
+    }
+
+    #[test]
+    fn each_reply_before_the_turn_parks_on_its_waits_shows() {
+        let mut announcer = Announcer::default();
+        announcer.observe(&[bot(1, false, "running", json!(null))], nobody);
+        let first = announcer.observe(&[parked(bot(2, true, "running", json!(null)))], nobody);
+        assert_eq!(first.show.len(), 1, "the parked turn's reply shows");
+        // Woken, the turn's next replies are progress again.
+        let woken = announcer.observe(&[bot(3, true, "running", json!(null))], nobody);
+        assert_eq!(woken.show, []);
+        let again = announcer.observe(&[parked(bot(3, true, "running", json!(null)))], nobody);
+        assert_eq!(again.show.len(), 1, "the reply before it parks again shows");
     }
 
     #[test]
