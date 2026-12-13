@@ -345,10 +345,7 @@ fn tail(path: &Path) -> Result<String, ApiError> {
         .map_err(|_| storage_error())?;
     let mut output = String::from_utf8_lossy(&bytes).into_owned();
     if output.len() > OUTPUT_CAP as usize {
-        let mut start = output.len() - OUTPUT_CAP as usize;
-        while !output.is_char_boundary(start) {
-            start += 1;
-        }
+        let start = output.ceil_char_boundary(output.len() - OUTPUT_CAP as usize);
         output = output.split_off(start);
     }
     Ok(output)

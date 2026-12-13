@@ -25,6 +25,7 @@ use super::events;
 use super::holds::Created;
 use crate::computers::jobs::JobStatus;
 use crate::db::in_ids;
+use crate::providers::cli::process::last_lines_by;
 
 /// A wait's lifecycle, as stored in `computer_job_waits.status`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::Type)]
@@ -204,23 +205,19 @@ impl From<&Pending> for else_wire::waits::ComputerJobWait {
                 Place::Computer => else_wire::waits::JobPlace::Computer,
                 Place::Host => else_wire::waits::JobPlace::Host,
             }),
-            output: row.output_tail.as_deref().and_then(last_lines),
+            output: row.output_tail.as_deref().and_then(card_lines),
             job_started_at: Some(row.job_started_at.clone()),
         }
     }
 }
 
-/// The last non-empty lines of `output`, for a card.
-fn last_lines(output: &str) -> Option<String> {
-    let mut lines: Vec<String> = output
-        .lines()
-        .map(str::trim_end)
-        .filter(|line| !line.trim().is_empty())
-        .rev()
-        .take(CARD_LINES)
+/// The last non-empty lines of `output`, keeping their indentation, for a
+/// card.
+fn card_lines(output: &str) -> Option<String> {
+    let lines: Vec<String> = last_lines_by(output, CARD_LINES, str::trim_end)
+        .into_iter()
         .map(|line| line.chars().take(CARD_LINE).collect())
         .collect();
-    lines.reverse();
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 

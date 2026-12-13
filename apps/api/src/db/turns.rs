@@ -1331,10 +1331,7 @@ fn within_budget(newest_first: Vec<String>, budget: usize) -> Vec<String> {
             kept.push(text);
             continue;
         }
-        let mut start = text.len() - left;
-        while !text.is_char_boundary(start) {
-            start += 1;
-        }
+        let start = text.ceil_char_boundary(text.len() - left);
         if start < text.len() {
             kept.push(format!("…{}", &text[start..]));
         }

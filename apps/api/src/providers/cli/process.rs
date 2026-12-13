@@ -223,12 +223,18 @@ fn hide(tail: &mut Vec<u8>, grant: &[u8]) {
     }
 }
 
-/// The last `count` non-empty lines of `text`, oldest first.
+/// The last `count` non-empty lines of `text`, trimmed, oldest first.
 pub fn last_lines(text: &str, count: usize) -> Vec<&str> {
+    last_lines_by(text, count, str::trim)
+}
+
+/// The last `count` lines of `text` that `trim` leaves non-empty, as it
+/// leaves them, oldest first.
+pub fn last_lines_by(text: &str, count: usize, trim: fn(&str) -> &str) -> Vec<&str> {
     let mut lines: Vec<&str> = text
         .lines()
         .rev()
-        .map(str::trim)
+        .map(trim)
         .filter(|l| !l.is_empty())
         .take(count)
         .collect();
