@@ -671,6 +671,7 @@ async fn smtp_fixture_send(start_tls: bool) {
         from,
         recipients,
         message: body,
+        ..
     } = task.await.unwrap();
     assert!(from.contains("owner@example.org"));
     assert_eq!(recipients.len(), 2);
@@ -890,10 +891,11 @@ enum Ending {
     Accept,
 }
 
-/// What the SMTP fixture saw: the MAIL FROM and RCPT TO lines, and the
+/// What the SMTP fixture saw: the last EHLO, the MAIL FROM and RCPT TO lines, and the
 /// message between DATA and its final dot.
 #[derive(Default)]
 struct Received {
+    ehlo: String,
     from: String,
     recipients: Vec<String>,
     message: String,
@@ -943,6 +945,7 @@ fn smtp_server(
                 return received;
             }
             let response: &[u8] = if line.starts_with("EHLO ") {
+                received.ehlo = line.clone();
                 b"250-fixture\r\n250 AUTH PLAIN XOAUTH2\r\n"
             } else if line.starts_with("AUTH PLAIN ") {
                 b"235 authenticated\r\n"
@@ -1565,15 +1568,16 @@ fn attachment_mime_output_has_valid_multipart_base64_wrapping_and_rfc2231_filena
 /// Sends `draft` through an SMTP server that ends with `ending` and an
 /// IMAP server that takes the Sent copy. Returns the result, the bytes
 /// sent, the servers' events in order, and the appended copy.
-async fn send_with_sent_copy(
-    ending: Ending,
-    draft: &Draft,
-) -> (
-    Result<Value, MailError>,
-    Vec<u8>,
-    Vec<&'static str>,
-    Option<Vec<u8>>,
-) {
+/// What one `send_prepared` with a Sent copy did on the wire.
+struct SentCopyRun {
+    result: Result<Value, MailError>,
+    message: Vec<u8>,
+    smtp: Received,
+    events: Vec<&'static str>,
+    appended: Option<Vec<u8>>,
+}
+
+async fn send_with_sent_copy(ending: Ending, draft: &Draft) -> SentCopyRun {
     let (acceptor, connector) = tls();
     let smtp_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let imap_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1654,7 +1658,7 @@ async fn send_with_sent_copy(
     )
     .await
     .map_err(|error| error.at(phase));
-    smtp_task.await.unwrap();
+    let smtp = smtp_task.await.unwrap();
     let appended = if result.is_ok() {
         imap_task.await.unwrap()
     } else {
@@ -1662,26 +1666,44 @@ async fn send_with_sent_copy(
         None
     };
     let events = events.lock().unwrap().clone();
-    (result, message, events, appended)
+    SentCopyRun {
+        result,
+        message,
+        smtp,
+        events,
+        appended,
+    }
 }
 
 #[tokio::test]
 async fn send_prepared_appends_the_sent_copy_after_smtp_accepts() {
-    let (result, message, events, appended) =
-        send_with_sent_copy(Ending::Accept, &private_draft()).await;
+    let draft = Draft {
+        cc: vec!["copied@example.org".into()],
+        bcc: vec!["hidden@example.org".into()],
+        ..private_draft()
+    };
+    let run = send_with_sent_copy(Ending::Accept, &draft).await;
     assert_eq!(
-        result.unwrap(),
+        run.result.unwrap(),
         json!({"sent": true, "sent_copy_saved": true})
     );
-    assert_eq!(events, ["smtp_accepted", "smtp_quit", "imap_appended"]);
-    assert_eq!(appended.as_deref(), Some(message.as_slice()));
+    assert_eq!(run.smtp.ehlo, "EHLO else.bot\r\n");
+    assert_eq!(run.smtp.from, "MAIL FROM:<owner@icloud.com>\r\n");
+    assert_eq!(
+        run.smtp.recipients,
+        [
+            "RCPT TO:<recipient@example.org>\r\n",
+            "RCPT TO:<copied@example.org>\r\n",
+            "RCPT TO:<hidden@example.org>\r\n",
+        ]
+    );
+    assert_eq!(run.events, ["smtp_accepted", "smtp_quit", "imap_appended"]);
+    assert_eq!(run.appended.as_deref(), Some(run.message.as_slice()));
 }
 
 #[tokio::test]
 async fn send_prepared_skips_the_sent_copy_when_smtp_refuses() {
-    let (result, _, events, appended) =
-        send_with_sent_copy(Ending::RejectMessage, &private_draft()).await;
-    assert_eq!(result.unwrap_err().code, MailErrorCode::MailRejected);
-    assert!(events.is_empty(), "{events:?}");
-    assert_eq!(appended, None);
+    let run = send_with_sent_copy(Ending::RejectMessage, &private_draft()).await;
+    assert_eq!(run.result.unwrap_err().code, MailErrorCode::MailRejected);
+    assert!(run.events.is_empty(), "{:?}", run.events);
 }
