@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use else_client::api::socials::PairingTarget;
-use else_wire::socials::{Connection, Pairing, PairingView, Provider};
+use else_wire::socials::{Connection, ConnectionState, Pairing, PairingView, Provider};
 use nsh_core::prelude::*;
 use uuid::Uuid;
 
@@ -79,8 +79,12 @@ pub fn eyebrow(provider: Provider) -> &'static str {
     }
 }
 
-/// "Use Ops (@ops_bot)".
+/// "Use Ops (@ops_bot)"; "Resume Ops" for a paused bot, which choosing
+/// resumes.
 pub fn use_label(connection: &Connection) -> String {
+    if connection.state == ConnectionState::Paused {
+        return format!("Resume {}", connection.display_name);
+    }
     match &connection.username {
         Some(user) => format!("Use {} (@{user})", connection.display_name),
         None => format!("Use {}", connection.display_name),
@@ -170,6 +174,25 @@ mod tests {
     fn a_code_draws_as_svg() {
         let markup = qr("2@abc,def").expect("a code");
         assert!(markup.contains("<svg"));
+    }
+
+    #[test]
+    fn a_paused_bot_is_offered_as_resume() {
+        let mut ops = Connection {
+            id: Uuid::nil(),
+            provider: Provider::Telegram,
+            remote_id: "1".into(),
+            display_name: "Ops".into(),
+            username: Some("ops_bot".into()),
+            state: ConnectionState::Active,
+            health: else_wire::socials::Health::Connected,
+            generation: 1,
+            instructions: String::new(),
+            message_content: false,
+        };
+        assert_eq!(use_label(&ops), "Use Ops (@ops_bot)");
+        ops.state = ConnectionState::Paused;
+        assert_eq!(use_label(&ops), "Resume Ops");
     }
 
     #[test]
