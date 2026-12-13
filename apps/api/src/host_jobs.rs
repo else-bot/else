@@ -30,6 +30,9 @@ use files::{Exit, JobDir, Observed, Spec};
 pub const MAX_JOBS: i64 = 4;
 pub const DEFAULT_DURATION: Duration = Duration::from_secs(60 * 60);
 pub const MAX_DURATION: Duration = Duration::from_secs(24 * 3600);
+/// The `host_jobs` table's limits, in UTF-8 bytes.
+pub const MAX_COMMAND_BYTES: usize = 8000;
+pub const MAX_PURPOSE_BYTES: usize = 800;
 /// Bytes of output a job's record and its tool results keep (the end).
 pub const TAIL_BYTES: usize = 4000;
 /// A job no supervisor took this long after it was recorded never started.
@@ -41,6 +44,9 @@ const CONFIRM_START: Duration = Duration::from_secs(3);
 const CONFIRM_CANCEL: Duration = Duration::from_secs(12);
 /// An ended job's directory, with its full output, is kept this long.
 const KEEP_LOGS: Duration = Duration::from_secs(7 * 24 * 3600);
+/// A directory no job owns, as one whose record was never written, is
+/// removed this long after it last changed.
+const KEEP_ORPHANS: Duration = Duration::from_secs(24 * 3600);
 const SWEEP_EVERY: Duration = Duration::from_secs(3600);
 
 #[derive(Debug, thiserror::Error)]
@@ -55,7 +61,8 @@ pub struct HostJobs {
     pool: SqlitePool,
     /// `<data dir>/host-jobs`.
     root: PathBuf,
-    host: crate::providers::host::Host,
+    /// Where each bot's project directory is.
+    bots_dir: PathBuf,
     launch: supervisor::Launch,
     kick: Notify,
 }
@@ -65,6 +72,7 @@ pub struct Start<'a> {
     pub turn_id: Uuid,
     pub command: &'a str,
     pub purpose: &'a str,
+    /// At most [`MAX_DURATION`]; a longer one is shortened to it.
     pub max_duration: Duration,
 }
 
@@ -74,6 +82,9 @@ pub enum Started {
     /// This command already runs for this bot; nothing new was started.
     Existing(JobState),
     TooMany,
+    /// The command is over [`MAX_COMMAND_BYTES`] or the purpose over
+    /// [`MAX_PURPOSE_BYTES`].
+    TooLong,
     /// The turn that asked is not running, or the bot is not active.
     Stopped,
     /// No supervisor could be started; the job is recorded `failed`.
@@ -110,25 +121,25 @@ impl HostJobs {
         Arc::new(Self {
             pool,
             root: data_dir.join("host-jobs"),
-            host: crate::providers::host::Host::new(data_dir, bots_dir),
+            bots_dir: bots_dir.to_owned(),
             launch,
             kick: Notify::new(),
         })
     }
 
-    /// What [`Self::start`] would return without starting anything: the
-    /// job already running `command`, or the job limit. `None` when a new
-    /// job may start, so the caller spends no approval on a refused start.
-    pub async fn occupied(
-        &self,
-        bot_id: Uuid,
-        command: &str,
-    ) -> Result<Option<Started>, HostJobError> {
+    /// What [`Self::start`] would return without starting anything: a
+    /// command or purpose too long, the job already running the command,
+    /// or the job limit. `None` when a new job may start, so the caller
+    /// spends no approval on a refused start.
+    pub async fn occupied(&self, start: &Start<'_>) -> Result<Option<Started>, HostJobError> {
+        if too_long(start) {
+            return Ok(Some(Started::TooLong));
+        }
         let mut conn = self.pool.acquire().await?;
-        let taken = occupied(&mut conn, bot_id, command).await?;
+        let taken = occupied(&mut conn, start.bot_id, start.command).await?;
         drop(conn);
         Ok(match taken {
-            Some(taken) => Some(self.refused(bot_id, taken).await?),
+            Some(taken) => Some(self.refused(start.bot_id, taken).await?),
             None => None,
         })
     }
@@ -138,6 +149,9 @@ impl HostJobs {
     /// time stays `starting` for the loop. The caller has passed the host
     /// gate for `command`.
     pub async fn start(&self, start: Start<'_>) -> Result<Started, HostJobError> {
+        if too_long(&start) {
+            return Ok(Started::TooLong);
+        }
         let duration = start.max_duration.min(MAX_DURATION);
         let id = match self.reserve(&start, duration).await? {
             Reserved::New(id) => id,
@@ -195,15 +209,18 @@ impl HostJobs {
         self.load(bot_id, id).await
     }
 
-    /// The bot's active jobs and those that ended in the last week, newest
-    /// first, at most 20.
+    /// The bot's active jobs and those that ended within [`KEEP_LOGS`],
+    /// newest first, at most 20.
     pub async fn list(&self, bot_id: Uuid) -> Result<Vec<JobState>, HostJobError> {
         Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "{SELECT_JOB} WHERE bot_id = ?1
-               AND (finished_at IS NULL OR finished_at > strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-7 days'))
+               AND (finished_at IS NULL
+                    OR finished_at > strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now',
+                                              printf('-%d seconds', ?2)))
              ORDER BY started_at DESC, id LIMIT 20"
         )))
         .bind(bot_id)
+        .bind(KEEP_LOGS.as_secs() as i64)
         .fetch_all(&self.pool)
         .await?)
     }
@@ -270,13 +287,11 @@ impl HostJobs {
 
     /// The bot's project directory, where its jobs run.
     pub fn project_path(&self, bot_id: Uuid) -> PathBuf {
-        self.host.project_path(bot_id)
+        self.bots_dir.join(bot_id.to_string())
     }
 
     fn project(&self, bot_id: Uuid) -> std::io::Result<PathBuf> {
-        let path = self.host.project_path(bot_id);
-        std::fs::create_dir_all(&path)?;
-        Ok(path)
+        crate::providers::host::project_dir(&self.bots_dir, bot_id)
     }
 
     async fn load(&self, bot_id: Uuid, id: Uuid) -> Result<Option<JobState>, HostJobError> {
@@ -450,7 +465,7 @@ impl HostJobs {
                     .and_then(|m| m.modified())
                     .ok()
                     .and_then(|at| at.elapsed().ok())
-                    .is_some_and(|age| age >= Duration::from_secs(24 * 3600)),
+                    .is_some_and(|age| age >= KEEP_ORPHANS),
             };
             if remove {
                 JobDir::of(&self.root, id).remove()?;
@@ -472,6 +487,10 @@ enum Reserved {
     New(Uuid),
     Taken(Taken),
     Stopped,
+}
+
+fn too_long(start: &Start<'_>) -> bool {
+    start.command.len() > MAX_COMMAND_BYTES || start.purpose.len() > MAX_PURPOSE_BYTES
 }
 
 /// Ask for jobs to stop: one, or with `job_id` `None` every active job of

@@ -10,12 +10,12 @@ use super::AppState;
 use super::job_wait::{Seen, park_on_job};
 use super::tool_result::{Done, Refusal, ToolResult};
 use crate::grants::Grant;
-use crate::host_jobs::{HostJobError, JobState, JobStatus, Started, TAIL_BYTES};
+use crate::host_jobs::{
+    DEFAULT_DURATION, HostJobError, JobState, JobStatus, MAX_COMMAND_BYTES, MAX_DURATION, MAX_JOBS,
+    MAX_PURPOSE_BYTES, Started,
+};
 
-const MAX_MINUTES: u64 = crate::host_jobs::MAX_DURATION.as_secs() / 60;
-/// The `host_jobs` table's limits, in UTF-8 bytes.
-const MAX_COMMAND_BYTES: usize = 8000;
-const MAX_PURPOSE_BYTES: usize = 800;
+const MAX_MINUTES: u64 = MAX_DURATION.as_secs() / 60;
 
 pub(super) fn start_schema() -> Value {
     json!({
@@ -70,23 +70,21 @@ pub(super) async fn start(state: &AppState, grant: &Grant, args: &Value) -> Tool
     let (Some(command), Some(purpose)) = (text(args, "command"), text(args, "purpose")) else {
         return Err(Refusal::text("command and purpose are required."));
     };
-    let minutes = args["max_minutes"]
+    let max_duration = args["max_minutes"]
         .as_u64()
-        .unwrap_or(60)
-        .clamp(1, MAX_MINUTES);
-    if command.len() > MAX_COMMAND_BYTES || purpose.len() > MAX_PURPOSE_BYTES {
-        return Err(Refusal::text(format!(
-            "TOO_LONG: command is limited to {MAX_COMMAND_BYTES} bytes and purpose to \
-             {MAX_PURPOSE_BYTES}; put a long script in a file in your project and run that."
-        )));
-    }
+        .map_or(DEFAULT_DURATION, |minutes| {
+            Duration::from_secs(minutes.max(1).saturating_mul(60))
+        });
+    let start = crate::host_jobs::Start {
+        bot_id: grant.bot_id,
+        turn_id: grant.turn_id,
+        command: &command,
+        purpose: &purpose,
+        max_duration,
+    };
     let jobs = &state.host_jobs;
-    let started = match jobs
-        .occupied(grant.bot_id, &command)
-        .await
-        .map_err(unavailable)?
-    {
-        Some(taken) => taken,
+    let started = match jobs.occupied(&start).await.map_err(unavailable)? {
+        Some(refused) => refused,
         None => {
             let project = jobs.project_path(grant.bot_id);
             if let Some(reason) =
@@ -94,15 +92,7 @@ pub(super) async fn start(state: &AppState, grant: &Grant, args: &Value) -> Tool
             {
                 return Err(Refusal::text(reason).logged("host_job_start blocked"));
             }
-            jobs.start(crate::host_jobs::Start {
-                bot_id: grant.bot_id,
-                turn_id: grant.turn_id,
-                command: &command,
-                purpose: &purpose,
-                max_duration: Duration::from_secs(minutes * 60),
-            })
-            .await
-            .map_err(unavailable)?
+            jobs.start(start).await.map_err(unavailable)?
         }
     };
     match started {
@@ -116,8 +106,11 @@ pub(super) async fn start(state: &AppState, grant: &Grant, args: &Value) -> Tool
             Ok(Done::json(value).logged(format!("host job {} already started", job.id)))
         }
         Started::TooMany => Err(Refusal::text(format!(
-            "JOB_LIMIT: {} host jobs already run; wait on or cancel one.",
-            crate::host_jobs::MAX_JOBS
+            "JOB_LIMIT: {MAX_JOBS} host jobs already run; wait on or cancel one."
+        ))),
+        Started::TooLong => Err(Refusal::text(format!(
+            "TOO_LONG: command is limited to {MAX_COMMAND_BYTES} bytes and purpose to \
+             {MAX_PURPOSE_BYTES}; put a long script in a file in your project and run that."
         ))),
         Started::Stopped => Err(Refusal::text(
             "STOPPED: this turn was stopped; no job was started.",
@@ -239,7 +232,7 @@ fn job_json(job: &JobState, asked: Asked) -> Value {
         "command": cut(&job.command, 500),
         "started_at": job.started_at,
         "deadline": job.deadline,
-        "output_tail": cut_start(&job.output_tail, TAIL_BYTES),
+        "output_tail": job.output_tail,
     });
     if let Some(error) = &job.error {
         value["error"] = json!(error);
@@ -299,12 +292,4 @@ fn text(args: &Value, key: &str) -> Option<String> {
 
 fn cut(text: &str, max: usize) -> &str {
     super::tool_result::slice(text, 0, max).1
-}
-
-fn cut_start(text: &str, max: usize) -> &str {
-    let mut start = text.len().saturating_sub(max);
-    while !text.is_char_boundary(start) {
-        start += 1;
-    }
-    &text[start..]
 }
