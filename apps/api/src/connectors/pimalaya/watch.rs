@@ -10,7 +10,7 @@ pub(super) async fn wait_for_mail(
     tokio::select! {
         _=stop.cancelled()=>Ok(()),
         result=async {
-            let mut client=timeout(COMMAND_TIMEOUT, Imap::connect(endpoint,auth,connector)).await.map_err(|_|MailError::new(MailErrorCode::MailTimeout))??;
+            let mut client=Imap::open_with(endpoint,auth,connector).await?;
             if !client.has("IDLE") {return Err(MailError::new(MailErrorCode::MailIdleNotSupported));}
             let selected = client.examine(mailbox("INBOX")?,Default::default()).await.map_err(failure)?;
             let validity = selected.uid_validity.ok_or_else(|| MailError::new(MailErrorCode::MailMissingUidValidity))?.get();

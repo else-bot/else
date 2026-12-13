@@ -138,11 +138,7 @@ impl JobDir {
         }
         // Each invalid byte decodes to a three-byte replacement character.
         let text = String::from_utf8_lossy(&bytes);
-        let mut start = text.len().saturating_sub(max);
-        while !text.is_char_boundary(start) {
-            start += 1;
-        }
-        text[start..].to_owned()
+        text[text.ceil_char_boundary(text.len().saturating_sub(max))..].to_owned()
     }
 
     pub fn remove(&self) -> io::Result<()> {

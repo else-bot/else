@@ -45,6 +45,17 @@ impl Wait<'_> {
         format!("Waiting: {purpose}")
     }
 
+    /// The row's line under its title: for a status check, what wakes the
+    /// bot or the tool it checks; for a job, where it runs. Empty for a
+    /// reply.
+    pub fn source(&self) -> String {
+        match self {
+            Wait::Mcp(wait) => mcp_source(wait),
+            Wait::Job(job) => job_source(job).to_owned(),
+            Wait::Task(_) => String::new(),
+        }
+    }
+
     /// The last lines a job printed, for a row that shows its progress.
     pub fn output(&self) -> Option<&str> {
         match self {
@@ -85,7 +96,7 @@ impl Wait<'_> {
 }
 
 /// Where a job runs, as the row's line under its title.
-pub fn job_source(job: &ComputerJobWait) -> &'static str {
+fn job_source(job: &ComputerJobWait) -> &'static str {
     match job.place {
         Some(JobPlace::Host) => "Host job",
         _ => "Computer job",
@@ -117,9 +128,9 @@ pub fn waking_event(wait: &McpWait) -> Option<&McpWaitEvent> {
         .filter(|event| matches!(event.status, EventWatch::Watching | EventWatch::Gap))
 }
 
-/// The row's line under its title: what wakes the bot, else the status
-/// tool it checks, and a subscription that no longer watches.
-pub fn source(wait: &McpWait) -> String {
+/// A status check's line under its title: what wakes the bot, else the
+/// status tool it checks, and a subscription that no longer watches.
+fn mcp_source(wait: &McpWait) -> String {
     if let Some(event) = waking_event(wait) {
         return format!("{} · wakes on {}", wait.mcp_id, event.name);
     }
@@ -174,7 +185,7 @@ pub fn status_detail(wait: &McpWait) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{event_detail, source, status_detail};
+    use super::{event_detail, status_detail};
     use crate::model::Wait;
     use else_wire::waits::{ComputerJobWait, EventWatch, JobPlace, McpWait, McpWaitEvent};
     use uuid::Uuid;
@@ -257,7 +268,10 @@ mod tests {
             }),
             ..mcp("Codex run on #858", 1, Some("run:thread:t1:ordinal:1085"))
         };
-        assert_eq!(source(&wait), "t3code · wakes on thread.run_settled");
+        assert_eq!(
+            Wait::Mcp(&wait).source(),
+            "t3code · wakes on thread.run_settled"
+        );
         assert_eq!(
             event_detail(&wait),
             Some((
@@ -275,7 +289,10 @@ mod tests {
         );
 
         wait.event.as_mut().unwrap().status = EventWatch::Gap;
-        assert_eq!(source(&wait), "t3code · wakes on thread.run_settled");
+        assert_eq!(
+            Wait::Mcp(&wait).source(),
+            "t3code · wakes on thread.run_settled"
+        );
         assert_eq!(
             event_detail(&wait),
             Some((
@@ -286,7 +303,7 @@ mod tests {
 
         wait.event.as_mut().unwrap().status = EventWatch::Dropped;
         assert_eq!(
-            source(&wait),
+            Wait::Mcp(&wait).source(),
             "t3code · t3_thread_read · thread.run_settled subscription failed",
             "a failed subscription shows without opening the row"
         );
@@ -301,13 +318,13 @@ mod tests {
 
         wait.event.as_mut().unwrap().status = EventWatch::Other("paused".into());
         assert_eq!(
-            source(&wait),
+            Wait::Mcp(&wait).source(),
             "t3code · t3_thread_read · thread.run_settled paused",
             "an unknown state is not called a waker"
         );
 
         wait.event = None;
-        assert_eq!(source(&wait), "t3code · t3_thread_read");
+        assert_eq!(Wait::Mcp(&wait).source(), "t3code · t3_thread_read");
         assert_eq!(event_detail(&wait), None);
     }
 

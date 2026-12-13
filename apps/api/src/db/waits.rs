@@ -65,9 +65,7 @@ pub async fn stop(pool: &SqlitePool, bot_id: Uuid, wait_id: Uuid) -> Result<Stop
         super::mcp_waits::stop_by_owner(&mut tx, bot_id, wait_id).await?
     {
         settle(&mut tx, bot_id, Kind::Mcp, stop).await?
-    } else if let Some(stop) =
-        super::computer_job_waits::stop_by_owner(&mut tx, bot_id, wait_id).await?
-    {
+    } else if let Some(stop) = super::job_waits::stop_by_owner(&mut tx, bot_id, wait_id).await? {
         settle(&mut tx, bot_id, Kind::ComputerJob, stop).await?
     } else {
         use super::delegations::OwnerStop;

@@ -129,7 +129,7 @@ pub fn export(turn: Turn) -> Value {
         social_setups: vec![],
         mcp_waits: vec![],
         mcp_waits_in_progress: vec![],
-        computer_job_waits: vec![],
+        job_waits: vec![],
         skill_installs: Vec::new(),
         computer_handoffs: Vec::new(),
         computer_control: None,

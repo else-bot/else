@@ -172,7 +172,7 @@ pub struct TurnInput {
     pub mcp_waits_in_progress: Vec<McpWaitInProgress>,
     /// Settled waits on the bot's background computer jobs that no
     /// attempt has received yet.
-    pub computer_job_waits: Vec<crate::db::computer_job_waits::Outcome>,
+    pub job_waits: Vec<crate::db::job_waits::Outcome>,
     /// The shared MCPs installed for every bot, for a turn that may use
     /// them; `None` when it may not or the library could not be read.
     pub mcps: Option<Vec<InstalledMcp>>,

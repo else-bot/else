@@ -3,6 +3,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
+mod github;
+pub use github::GitHubTarget;
+
 wire_state! {
     pub enum DraftStatus {
         Pending = "pending",
@@ -233,11 +236,7 @@ impl DraftContent {
         match self {
             Self::Email { subject, .. } if !subject.is_empty() => subject.clone(),
             Self::Email { .. } => "Email".into(),
-            Self::Message {
-                platform: DraftPlatform::GitHub,
-                ..
-            } => "GitHub post".into(),
-            Self::Message { .. } if self.is_post() => "X post".into(),
+            Self::Message { .. } if self.is_post() => format!("{} post", self.label()),
             Self::Message { .. } => format!("{} message", self.label()),
             Self::Unknown => "Draft".into(),
         }
@@ -300,7 +299,8 @@ impl DraftContent {
                     rows.push(match platform {
                         DraftPlatform::Telegram => ("Chat", destination.clone()),
                         DraftPlatform::X => ("Reply to", destination.clone()),
-                        DraftPlatform::GitHub => github_target(destination),
+                        DraftPlatform::GitHub => GitHubTarget::parse(destination)
+                            .map_or_else(|| ("Destination", destination.clone()), |t| t.row()),
                         _ => ("Destination", destination.clone()),
                     });
                 }
@@ -358,16 +358,6 @@ impl DraftContent {
         } else {
             "Message text"
         }
-    }
-}
-
-/// What a GitHub post does, as the owner reads it: a comment and a
-/// replaced description look alike in the API's `OWNER/REPO#N` form.
-fn github_target(destination: &str) -> (&'static str, String) {
-    match destination.split_once(' ') {
-        Some((issue, "description")) => ("Replaces description of", issue.to_owned()),
-        _ if destination.contains('#') => ("Comment on", destination.to_owned()),
-        _ => ("New issue in", destination.to_owned()),
     }
 }
 
@@ -687,6 +677,7 @@ mod draft_card_tests {
             target("a/b#7 description"),
             vec![("Replaces description of", "a/b#7".to_owned())]
         );
+        assert_eq!(target("a/b#x"), vec![("Destination", "a/b#x".to_owned())]);
     }
 
     #[test]

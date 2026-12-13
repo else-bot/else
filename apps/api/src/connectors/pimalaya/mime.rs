@@ -306,6 +306,7 @@ fn build(
         builder = builder.message_id(id.clone());
     }
     let mut attachment_bytes = 0;
+    let mut parts = Vec::new();
     if draft.attachments.len() > 10 {
         return Err(MailError::new(MailErrorCode::MailAttachmentsTooLarge));
     }
@@ -320,25 +321,22 @@ fn build(
         if attachment_bytes > crate::connectors::types::MAX_ATTACHMENT_TOTAL {
             return Err(MailError::new(MailErrorCode::MailAttachmentsTooLarge));
         }
-        builder
-            .attachments
-            .get_or_insert_with(Vec::new)
-            .push(attachment_part(
-                &attachment.media_type,
-                &attachment.name,
-                &bytes,
-            ));
+        parts.push(attachment_part(
+            &attachment.media_type,
+            &attachment.name,
+            &bytes,
+        ));
     }
     if let Some(raw) = forwarded {
         let forwarded_bytes = forward_source(raw)?;
-        builder
-            .attachments
-            .get_or_insert_with(Vec::new)
-            .push(attachment_part(
-                "message/rfc822",
-                "forwarded.eml",
-                &forwarded_bytes,
-            ));
+        parts.push(attachment_part(
+            "message/rfc822",
+            "forwarded.eml",
+            &forwarded_bytes,
+        ));
+    }
+    if !parts.is_empty() {
+        builder.attachments = Some(parts);
     }
     if let Some(headers) = reply {
         if !headers.in_reply_to.is_empty() {
@@ -355,9 +353,18 @@ fn build(
     Ok(message)
 }
 
+/// The longest header line, and base64 body line, RFC 2045 allows.
+const LINE_WIDTH: usize = 76;
+/// An RFC 2231 continuation segment leaves room for the `;` that ends its
+/// line when another segment follows.
+const SEGMENT_WIDTH: usize = LINE_WIDTH - 1;
+/// The longest filename sent as a plain quoted parameter, and the longest
+/// ASCII fallback for one that is not.
+const PLAIN_NAME_LIMIT: usize = 60;
+
 /// One MIME attachment part with `Content-Type` (`name`), `Content-Disposition`
-/// (`filename`), RFC 2231 `*=UTF-8''...` encoding when needed, and 76-character
-/// CRLF-wrapped base64 body.
+/// (`filename`), RFC 2231 `*=UTF-8''...` encoding when needed, and
+/// `LINE_WIDTH`-character CRLF-wrapped base64 body.
 fn attachment_part(
     media_type: &str,
     name: &str,
@@ -365,47 +372,49 @@ fn attachment_part(
 ) -> mail_builder::mime::MimePart<'static> {
     let encoded = STANDARD.encode(bytes);
     let mut part = Vec::with_capacity(256 + encoded.len() + encoded.len() / 38 + 4);
-    part.extend_from_slice(b"Content-Type: ");
-    part.extend_from_slice(media_type.as_bytes());
-    append_filename_params(
+    filename_header(
         &mut part,
-        "Content-Type: ".len() + media_type.len(),
+        &format!("Content-Type: {media_type}"),
         "name",
         name,
     );
-    part.extend_from_slice(b"\r\n");
-
-    part.extend_from_slice(b"Content-Disposition: attachment");
-    append_filename_params(
+    filename_header(
         &mut part,
-        "Content-Disposition: attachment".len(),
+        "Content-Disposition: attachment",
         "filename",
         name,
     );
-    part.extend_from_slice(b"\r\n");
-
     part.extend_from_slice(b"Content-Transfer-Encoding: base64\r\n\r\n");
-    for line in encoded.as_bytes().chunks(76) {
+    for line in encoded.as_bytes().chunks(LINE_WIDTH) {
         part.extend_from_slice(line);
         part.extend_from_slice(b"\r\n");
     }
     mail_builder::mime::MimePart::raw(part)
 }
 
+/// Writes `head`, the header up to its parameters, then `param` for
+/// `name` folded to `LINE_WIDTH`, then the line break.
+fn filename_header(out: &mut Vec<u8>, head: &str, param: &str, name: &str) {
+    out.extend_from_slice(head.as_bytes());
+    append_filename_params(out, head.len(), param, name);
+    out.extend_from_slice(b"\r\n");
+}
+
+/// Printable ASCII that a quoted parameter carries as is: no quote or
+/// backslash.
+fn plain(b: u8) -> bool {
+    (0x20..=0x7E).contains(&b) && !matches!(b, b'"' | b'\\')
+}
+
 fn is_plain_ascii_filename(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 60
-        && name
-            .bytes()
-            .all(|b| (0x20..=0x7E).contains(&b) && !matches!(b, b'"' | b'\\'))
+    !name.is_empty() && name.len() <= PLAIN_NAME_LIMIT && name.bytes().all(plain)
 }
 
 fn ascii_fallback_filename(name: &str) -> String {
-    let mut clean = String::with_capacity(name.len().min(60));
+    let mut clean = String::with_capacity(name.len().min(PLAIN_NAME_LIMIT));
     let mut prev_underscore = false;
     for ch in name.chars() {
-        let ok = ch.is_ascii() && (0x20..=0x7E).contains(&(ch as u8)) && !matches!(ch, '"' | '\\');
-        if ok {
+        if ch.is_ascii() && plain(ch as u8) {
             clean.push(ch);
             prev_underscore = ch == '_';
         } else if !prev_underscore {
@@ -417,7 +426,7 @@ fn ascii_fallback_filename(name: &str) -> String {
     if clean.is_empty() {
         return "attachment".to_owned();
     }
-    if clean.len() <= 60 {
+    if clean.len() <= PLAIN_NAME_LIMIT {
         return clean.to_owned();
     }
     if let Some((stem, ext)) = clean.rsplit_once('.')
@@ -425,13 +434,13 @@ fn ascii_fallback_filename(name: &str) -> String {
         && ext.len() <= 10
         && !ext.contains(' ')
     {
-        let keep = 60 - 1 - ext.len();
+        let keep = PLAIN_NAME_LIMIT - 1 - ext.len();
         let stem = stem[..stem.len().min(keep)].trim_end_matches([' ', '_']);
         if !stem.is_empty() {
             return format!("{stem}.{ext}");
         }
     }
-    clean[..60].to_owned()
+    clean[..PLAIN_NAME_LIMIT].to_owned()
 }
 
 fn is_rfc2231_attr_char(b: u8) -> bool {
@@ -441,7 +450,7 @@ fn is_rfc2231_attr_char(b: u8) -> bool {
 fn append_filename_params(out: &mut Vec<u8>, line_len: usize, param: &str, name: &str) {
     if is_plain_ascii_filename(name) {
         let pair = format!(r#"{param}="{name}""#);
-        if line_len + 2 + pair.len() <= 76 {
+        if line_len + 2 + pair.len() <= LINE_WIDTH {
             out.extend_from_slice(b"; ");
         } else {
             out.extend_from_slice(b";\r\n\t");
@@ -463,7 +472,7 @@ fn append_filename_params(out: &mut Vec<u8>, line_len: usize, param: &str, name:
         .collect();
     let encoded_len: usize = tokens.iter().map(String::len).sum();
     let single_prefix = format!("{param}*=UTF-8''");
-    if 1 + single_prefix.len() + encoded_len <= 76 {
+    if 1 + single_prefix.len() + encoded_len <= LINE_WIDTH {
         out.extend_from_slice(b";\r\n\t");
         out.extend_from_slice(single_prefix.as_bytes());
         for token in &tokens {
@@ -479,7 +488,7 @@ fn append_filename_params(out: &mut Vec<u8>, line_len: usize, param: &str, name:
                 format!("{param}*{idx}*=")
             };
             let mut segment = prefix;
-            while pos < tokens.len() && 1 + segment.len() + tokens[pos].len() <= 75 {
+            while pos < tokens.len() && 1 + segment.len() + tokens[pos].len() <= SEGMENT_WIDTH {
                 segment.push_str(&tokens[pos]);
                 pos += 1;
             }

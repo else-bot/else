@@ -296,10 +296,7 @@ fn failed(step: &str, out: &ExecOutput) -> ComputerError {
         "" => out.stdout.trim(),
         stderr => stderr,
     };
-    let mut start = output.len().saturating_sub(500);
-    while !output.is_char_boundary(start) {
-        start += 1;
-    }
+    let start = output.ceil_char_boundary(output.len().saturating_sub(500));
     match &output[start..] {
         "" => refused(format!("{step} failed ({status})")),
         tail => refused(format!("{step} failed ({status}): {tail}")),

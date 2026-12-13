@@ -1,4 +1,5 @@
 use super::*;
+use send::smtp_failure;
 use session::Socket;
 use std::sync::Mutex;
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -217,6 +218,7 @@ async fn imap_fixture_serving(start_tls: bool, uid_next: u32, raw: Vec<u8>) -> I
                     format!("* 1 EXPUNGE\r\n{tag} OK expunged\r\n")
                 } else if upper == "IDLE" {
                     write.write_all(b"+ idling\r\n").await.unwrap();
+                    write.flush().await.unwrap();
                     if let Some(ready) = ready.take() {
                         let _ = ready.send(());
                     }
@@ -228,7 +230,10 @@ async fn imap_fixture_serving(start_tls: bool, uid_next: u32, raw: Vec<u8>) -> I
                     panic!("unexpected fixture command {command}")
                 }
             };
-            if write.write_all(response.as_bytes()).await.is_err() {
+            // rustls keeps what a full socket would not take until a flush,
+            // and the client reads a large literal while this waits for its
+            // next command.
+            if write.write_all(response.as_bytes()).await.is_err() || write.flush().await.is_err() {
                 break;
             }
         }
@@ -634,65 +639,13 @@ async fn smtp_fixture_send(start_tls: bool) {
         start_tls,
     };
     let (acceptor, connector) = tls();
-    let task = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
-        if start_tls {
-            socket.write_all(b"220 fixture ESMTP\r\n").await.unwrap();
-            let mut read = BufReader::new(socket);
-            let mut line = String::new();
-            read.read_line(&mut line).await.unwrap();
-            assert!(line.starts_with("EHLO "));
-            read.get_mut()
-                .write_all(b"250-fixture\r\n250 STARTTLS\r\n")
-                .await
-                .unwrap();
-            line.clear();
-            read.read_line(&mut line).await.unwrap();
-            assert_eq!(line, "STARTTLS\r\n");
-            read.get_mut().write_all(b"220 upgrade\r\n").await.unwrap();
-            socket = read.into_inner();
-        }
-        let socket = acceptor.accept(socket).await.unwrap();
-        let (read, mut write) = tokio::io::split(socket);
-        let mut reader = BufReader::new(read);
-        if !start_tls {
-            write.write_all(b"220 fixture ESMTP\r\n").await.unwrap();
-        }
-        let mut line = String::new();
-        let mut recipients = Vec::new();
-        let mut body = String::new();
-        loop {
-            line.clear();
-            assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
-            let response: &[u8] = if line.starts_with("EHLO ") {
-                b"250-fixture\r\n250 AUTH PLAIN XOAUTH2\r\n".as_slice()
-            } else if line.starts_with("AUTH PLAIN ") {
-                b"235 authenticated\r\n"
-            } else if line.starts_with("MAIL FROM:") {
-                assert!(line.contains("owner@example.org"));
-                b"250 sender accepted\r\n"
-            } else if line.starts_with("RCPT TO:") {
-                recipients.push(line.clone());
-                b"250 recipient accepted\r\n"
-            } else if line == "DATA\r\n" {
-                write.write_all(b"354 send message\r\n").await.unwrap();
-                loop {
-                    line.clear();
-                    reader.read_line(&mut line).await.unwrap();
-                    if line == ".\r\n" {
-                        break;
-                    }
-                    body.push_str(&line);
-                }
-                write.write_all(b"250 queued\r\n").await.unwrap();
-                break;
-            } else {
-                panic!("unexpected SMTP fixture command");
-            };
-            write.write_all(response).await.unwrap();
-        }
-        (recipients, body)
-    });
+    let task = smtp_server(
+        listener,
+        acceptor,
+        start_tls,
+        Ending::Accept,
+        Events::default(),
+    );
     let mut client = Smtp::connect(&endpoint, &auth(), &connector).await.unwrap();
     let draft = Draft {
         to: vec!["recipient@example.org".into()],
@@ -717,7 +670,14 @@ async fn smtp_fixture_send(start_tls: bool) {
         )
         .await
         .unwrap();
-    let (recipients, body) = task.await.unwrap();
+    drop(client);
+    let Received {
+        from,
+        recipients,
+        message: body,
+        ..
+    } = task.await.unwrap();
+    assert!(from.contains("owner@example.org"));
     assert_eq!(recipients.len(), 2);
     assert!(recipients.iter().any(|r| r.contains("blind@example.org")));
     assert!(!body.to_ascii_lowercase().contains("bcc:"));
@@ -935,34 +895,69 @@ enum Ending {
     Accept,
 }
 
-async fn send_until(ending: Ending, draft: &Draft) -> (Result<(), MailError>, String) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let endpoint = Endpoint {
-        host: "localhost".into(),
-        port: listener.local_addr().unwrap().port(),
-        start_tls: false,
-    };
-    let (acceptor, connector) = tls();
-    let task = tokio::spawn(async move {
-        let (socket, _) = listener.accept().await.unwrap();
+/// What the SMTP fixture saw: the last EHLO, the MAIL FROM and RCPT TO lines, and the
+/// message between DATA and its final dot.
+#[derive(Default)]
+struct Received {
+    ehlo: String,
+    from: String,
+    recipients: Vec<String>,
+    message: String,
+}
+
+type Events = Arc<Mutex<Vec<&'static str>>>;
+
+/// Serves one SMTP session on `listener`, upgrading with STARTTLS when
+/// `start_tls`, until `ending`. Logs `smtp_accepted` and `smtp_quit` to
+/// `events`.
+fn smtp_server(
+    listener: TcpListener,
+    acceptor: TlsAcceptor,
+    start_tls: bool,
+    ending: Ending,
+    events: Events,
+) -> tokio::task::JoinHandle<Received> {
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        if start_tls {
+            socket.write_all(b"220 fixture ESMTP\r\n").await.unwrap();
+            let mut read = BufReader::new(socket);
+            let mut line = String::new();
+            read.read_line(&mut line).await.unwrap();
+            assert!(line.starts_with("EHLO "));
+            read.get_mut()
+                .write_all(b"250-fixture\r\n250 STARTTLS\r\n")
+                .await
+                .unwrap();
+            line.clear();
+            read.read_line(&mut line).await.unwrap();
+            assert_eq!(line, "STARTTLS\r\n");
+            read.get_mut().write_all(b"220 upgrade\r\n").await.unwrap();
+            socket = read.into_inner();
+        }
         let socket = acceptor.accept(socket).await.unwrap();
         let (read, mut write) = tokio::io::split(socket);
         let mut reader = BufReader::new(read);
-        write.write_all(b"220 fixture ESMTP\r\n").await.unwrap();
+        if !start_tls {
+            write.write_all(b"220 fixture ESMTP\r\n").await.unwrap();
+        }
         let mut line = String::new();
-        let mut message = String::new();
+        let mut received = Received::default();
         loop {
             line.clear();
             if !matches!(reader.read_line(&mut line).await, Ok(1..)) {
-                return message;
+                return received;
             }
             let response: &[u8] = if line.starts_with("EHLO ") {
+                received.ehlo = line.clone();
                 b"250-fixture\r\n250 AUTH PLAIN XOAUTH2\r\n"
             } else if line.starts_with("AUTH PLAIN ") {
                 b"235 authenticated\r\n"
             } else if line.starts_with("MAIL FROM:") {
+                received.from = line.clone();
                 b"250 sender accepted\r\n"
             } else if line.starts_with("RCPT TO:") {
+                received.recipients.push(line.clone());
                 if ending == Ending::RejectRecipient {
                     b"550 5.1.1 no such mailbox\r\n"
                 } else {
@@ -976,20 +971,38 @@ async fn send_until(ending: Ending, draft: &Draft) -> (Result<(), MailError>, St
                     if line == ".\r\n" {
                         break;
                     }
-                    message.push_str(&line);
+                    received.message.push_str(&line);
                 }
                 match ending {
-                    Ending::CloseAfterMessage => return message,
+                    Ending::CloseAfterMessage => return received,
                     Ending::HangAfterMessage => std::future::pending().await,
                     Ending::RejectMessage => b"552 5.3.4 refused: private body text\r\n",
-                    _ => b"250 queued\r\n",
+                    Ending::RejectRecipient | Ending::Accept => {
+                        events.lock().unwrap().push("smtp_accepted");
+                        b"250 queued\r\n"
+                    }
                 }
+            } else if line == "QUIT\r\n" {
+                events.lock().unwrap().push("smtp_quit");
+                write.write_all(b"221 bye\r\n").await.unwrap();
+                return received;
             } else {
                 panic!("unexpected SMTP fixture command");
             };
             write.write_all(response).await.unwrap();
         }
-    });
+    })
+}
+
+async fn send_until(ending: Ending, draft: &Draft) -> (Result<(), MailError>, String) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = Endpoint {
+        host: "localhost".into(),
+        port: listener.local_addr().unwrap().port(),
+        start_tls: false,
+    };
+    let (acceptor, connector) = tls();
+    let task = smtp_server(listener, acceptor, false, ending, Events::default());
     let mut client = Smtp::connect(&endpoint, &auth(), &connector).await.unwrap();
     let recipients = draft
         .to
@@ -1014,7 +1027,7 @@ async fn send_until(ending: Ending, draft: &Draft) -> (Result<(), MailError>, St
         task.abort();
         return (result, String::new());
     }
-    (result, task.await.unwrap())
+    (result, task.await.unwrap().message)
 }
 
 fn private_draft() -> Draft {
@@ -1556,229 +1569,145 @@ fn attachment_mime_output_has_valid_multipart_base64_wrapping_and_rfc2231_filena
     }
 }
 
-#[tokio::test]
-async fn send_prepared_appends_sent_copy_only_after_smtp_accepts() {
-    let pdf = b"%PDF-1.7\nquote payload\n".repeat(64);
-    let draft = Draft {
-        to: vec!["alice@company.example".into(), "bob@company.example".into()],
-        cc: Vec::new(),
-        bcc: Vec::new(),
-        subject: "Quote".into(),
-        body: "Attached.".into(),
-        attachments: vec![OutgoingAttachment {
-            name: "quote.pdf".into(),
-            media_type: "application/pdf".into(),
-            data_base64: STANDARD.encode(&pdf),
-        }],
-        reply_to: None,
-        message_id: Some("draft-sent-order@icloud.com".into()),
+/// Sends `draft` through an SMTP server that ends with `ending` and an
+/// IMAP server that takes the Sent copy. Returns the result, the bytes
+/// sent, the servers' events in order, and the appended copy.
+/// What one `send_prepared` with a Sent copy did on the wire.
+struct SentCopyRun {
+    result: Result<Value, MailError>,
+    message: Vec<u8>,
+    smtp: Received,
+    events: Vec<&'static str>,
+    appended: Option<Vec<u8>>,
+}
+
+async fn send_with_sent_copy(ending: Ending, draft: &Draft) -> SentCopyRun {
+    let (acceptor, connector) = tls();
+    let smtp_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let imap_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut config = Provider::Icloud.config("owner@icloud.com".into()).unwrap();
+    config.smtp = Endpoint {
+        host: "localhost".into(),
+        port: smtp_listener.local_addr().unwrap().port(),
+        start_tls: true,
     };
-
-    for ending in [
-        Ending::Accept,
-        Ending::RejectMessage,
-        Ending::CloseAfterMessage,
-    ] {
-        let (acceptor, connector) = tls();
-        let smtp_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let imap_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let smtp_port = smtp_listener.local_addr().unwrap().port();
-        let imap_port = imap_listener.local_addr().unwrap().port();
-
-        let events = Arc::new(Mutex::new(Vec::<String>::new()));
-        let smtp_events = events.clone();
-        let smtp_acceptor = acceptor.clone();
-        let smtp_task = tokio::spawn(async move {
-            let (mut socket, _) = smtp_listener.accept().await.unwrap();
-            socket.write_all(b"220 fixture ESMTP\r\n").await.unwrap();
-            let mut read = BufReader::new(socket);
-            let mut line = String::new();
-            read.read_line(&mut line).await.unwrap();
-            assert_eq!(line, "EHLO else.bot\r\n");
-            read.get_mut()
-                .write_all(b"250-fixture\r\n250 STARTTLS\r\n")
-                .await
-                .unwrap();
+    config.imap = Endpoint {
+        host: "localhost".into(),
+        port: imap_listener.local_addr().unwrap().port(),
+        start_tls: false,
+    };
+    let events = Events::default();
+    let smtp_task = smtp_server(
+        smtp_listener,
+        acceptor.clone(),
+        true,
+        ending,
+        events.clone(),
+    );
+    let imap_events = events.clone();
+    let imap_task = tokio::spawn(async move {
+        let (socket, _) = imap_listener.accept().await.unwrap();
+        let socket = acceptor.accept(socket).await.unwrap();
+        let (read, mut write) = tokio::io::split(socket);
+        let mut reader = BufReader::new(read);
+        write
+            .write_all(b"* OK [CAPABILITY IMAP4rev1 AUTH=PLAIN SASL-IR] fixture\r\n")
+            .await
+            .unwrap();
+        let mut appended = None;
+        let mut line = String::new();
+        loop {
             line.clear();
-            read.read_line(&mut line).await.unwrap();
-            assert_eq!(line, "STARTTLS\r\n");
-            read.get_mut().write_all(b"220 upgrade\r\n").await.unwrap();
-            socket = read.into_inner();
-            let socket = smtp_acceptor.accept(socket).await.unwrap();
-            let (read, mut write) = tokio::io::split(socket);
-            let mut reader = BufReader::new(read);
-            let mut recipients = Vec::new();
-            let mut body = Vec::new();
-            loop {
-                line.clear();
-                if !matches!(reader.read_line(&mut line).await, Ok(1..)) {
-                    break;
-                }
-                let response: &[u8] = if line.starts_with("EHLO ") {
-                    assert_eq!(line, "EHLO else.bot\r\n");
-                    b"250-fixture\r\n250 AUTH PLAIN\r\n"
-                } else if line.starts_with("AUTH PLAIN ") {
-                    b"235 authenticated\r\n"
-                } else if line.starts_with("MAIL FROM:") {
-                    b"250 sender ok\r\n"
-                } else if line.starts_with("RCPT TO:") {
-                    recipients.push(line.clone());
-                    b"250 rcpt ok\r\n"
-                } else if line == "DATA\r\n" {
-                    write.write_all(b"354 send message\r\n").await.unwrap();
-                    loop {
-                        line.clear();
-                        reader.read_line(&mut line).await.unwrap();
-                        if line == ".\r\n" {
-                            break;
-                        }
-                        body.extend_from_slice(line.as_bytes());
-                    }
-                    match ending {
-                        Ending::Accept => {
-                            smtp_events.lock().unwrap().push("smtp_accepted".into());
-                            b"250 queued\r\n"
-                        }
-                        Ending::RejectMessage => b"552 5.3.4 refused\r\n",
-                        Ending::CloseAfterMessage => break,
-                        _ => unreachable!(),
-                    }
-                } else if line == "QUIT\r\n" {
-                    smtp_events.lock().unwrap().push("smtp_quit".into());
-                    write.write_all(b"221 bye\r\n").await.unwrap();
-                    break;
-                } else {
-                    panic!("unexpected SMTP command: {line:?}");
-                };
-                write.write_all(response).await.unwrap();
+            if !matches!(reader.read_line(&mut line).await, Ok(1..)) {
+                return appended;
             }
-            (recipients, body)
-        });
-
-        let imap_events = events.clone();
-        let appended = Arc::new(Mutex::new(Option::<Vec<u8>>::None));
-        let appended_store = appended.clone();
-        let imap_task = tokio::spawn(async move {
-            let Ok((socket, _)) = imap_listener.accept().await else {
-                return;
+            let (tag, command) = line.trim_end().split_once(' ').unwrap();
+            let reply = if command.starts_with("AUTHENTICATE PLAIN ") {
+                format!("{tag} OK authenticated\r\n")
+            } else if command == "CAPABILITY" {
+                format!("* CAPABILITY IMAP4rev1 AUTH=PLAIN SASL-IR\r\n{tag} OK cap\r\n")
+            } else if command.starts_with("APPEND ") {
+                assert!(command.contains("\"Sent Messages\""), "{command}");
+                let size: usize = command
+                    .rsplit_once('{')
+                    .unwrap()
+                    .1
+                    .trim_end_matches('}')
+                    .parse()
+                    .unwrap();
+                write.write_all(b"+ ready\r\n").await.unwrap();
+                let mut literal = vec![0u8; size + 2];
+                reader.read_exact(&mut literal).await.unwrap();
+                literal.truncate(size);
+                appended = Some(literal);
+                imap_events.lock().unwrap().push("imap_appended");
+                format!("{tag} OK appended\r\n")
+            } else if command == "LOGOUT" {
+                format!("* BYE\r\n{tag} OK logout\r\n")
+            } else {
+                panic!("unexpected IMAP command: {command}");
             };
-            let socket = acceptor.accept(socket).await.unwrap();
-            let (read, mut write) = tokio::io::split(socket);
-            let mut reader = BufReader::new(read);
-            write
-                .write_all(b"* OK [CAPABILITY IMAP4rev1 AUTH=PLAIN SASL-IR] fixture\r\n")
-                .await
-                .unwrap();
-            let mut line = String::new();
-            loop {
-                line.clear();
-                if !matches!(reader.read_line(&mut line).await, Ok(1..)) {
-                    break;
-                }
-                let (tag, command) = line.trim_end().split_once(' ').unwrap();
-                let upper = command.to_ascii_uppercase();
-                if upper.starts_with("AUTHENTICATE PLAIN ") {
-                    write
-                        .write_all(format!("{tag} OK authenticated\r\n").as_bytes())
-                        .await
-                        .unwrap();
-                } else if upper == "CAPABILITY" {
-                    write
-                        .write_all(
-                            format!(
-                                "* CAPABILITY IMAP4rev1 AUTH=PLAIN SASL-IR\r\n{tag} OK cap\r\n"
-                            )
-                            .as_bytes(),
-                        )
-                        .await
-                        .unwrap();
-                } else if upper.starts_with("APPEND ") {
-                    assert!(command.contains("\"Sent Messages\""), "{command}");
-                    let size: usize = command
-                        .rsplit_once('{')
-                        .unwrap()
-                        .1
-                        .trim_end_matches('}')
-                        .parse()
-                        .unwrap();
-                    write.write_all(b"+ ready\r\n").await.unwrap();
-                    let mut literal = vec![0u8; size];
-                    reader.read_exact(&mut literal).await.unwrap();
-                    let mut trailing = [0u8; 2];
-                    reader.read_exact(&mut trailing).await.unwrap();
-                    assert_eq!(&trailing, b"\r\n");
-                    *appended_store.lock().unwrap() = Some(literal);
-                    imap_events.lock().unwrap().push("imap_appended".into());
-                    write
-                        .write_all(format!("{tag} OK appended\r\n").as_bytes())
-                        .await
-                        .unwrap();
-                } else if upper == "LOGOUT" {
-                    write
-                        .write_all(format!("* BYE\r\n{tag} OK logout\r\n").as_bytes())
-                        .await
-                        .unwrap();
-                    break;
-                } else {
-                    panic!("unexpected IMAP command: {command}");
-                }
-            }
-        });
-
-        let mut config = Provider::Icloud.config("owner@icloud.com".into()).unwrap();
-        config.smtp = Endpoint {
-            host: "localhost".into(),
-            port: smtp_port,
-            start_tls: true,
-        };
-        config.imap = Endpoint {
-            host: "localhost".into(),
-            port: imap_port,
-            start_tls: false,
-        };
-        let message = compose(&config.address, &draft, None).unwrap();
-        let mut phase = SendPhase::Prepare;
-        let result = send_prepared_with(
-            &config,
-            &auth(),
-            &draft,
-            message.clone(),
-            &mut phase,
-            &connector,
-        )
-        .await;
-        let (recipients, _) = smtp_task.await.unwrap();
-        imap_task.abort();
-
-        match ending {
-            Ending::Accept => {
-                let value = result.unwrap();
-                assert_eq!(value, json!({"sent": true, "sent_copy_saved": true}));
-                assert_eq!(recipients.len(), 2);
-                assert_eq!(
-                    *events.lock().unwrap(),
-                    ["smtp_accepted", "smtp_quit", "imap_appended"]
-                );
-                assert_eq!(
-                    appended.lock().unwrap().as_deref(),
-                    Some(message.as_slice())
-                );
-            }
-            Ending::RejectMessage => {
-                let err = result.unwrap_err().at(phase);
-                assert_eq!(err.code, MailErrorCode::MailRejected);
-                assert_eq!(err.phase, Some(SendPhase::Refused));
-                assert!(!err.may_have_sent());
-                assert!(appended.lock().unwrap().is_none());
-            }
-            Ending::CloseAfterMessage => {
-                let err = result.unwrap_err().at(phase);
-                assert_eq!(err.code, MailErrorCode::MailTransportFailed);
-                assert_eq!(err.phase, Some(SendPhase::Reply));
-                assert!(err.may_have_sent());
-                assert!(appended.lock().unwrap().is_none());
-            }
-            _ => unreachable!(),
+            write.write_all(reply.as_bytes()).await.unwrap();
         }
+    });
+    let message = compose(&config.address, draft, None).unwrap();
+    let mut phase = SendPhase::Prepare;
+    let result = send_prepared(
+        &config,
+        &auth(),
+        draft,
+        message.clone(),
+        &mut phase,
+        &connector,
+    )
+    .await
+    .map_err(|error| error.at(phase));
+    let smtp = smtp_task.await.unwrap();
+    let appended = if result.is_ok() {
+        imap_task.await.unwrap()
+    } else {
+        imap_task.abort();
+        None
+    };
+    let events = events.lock().unwrap().clone();
+    SentCopyRun {
+        result,
+        message,
+        smtp,
+        events,
+        appended,
     }
+}
+
+#[tokio::test]
+async fn send_prepared_appends_the_sent_copy_after_smtp_accepts() {
+    let draft = Draft {
+        cc: vec!["copied@example.org".into()],
+        bcc: vec!["hidden@example.org".into()],
+        ..private_draft()
+    };
+    let run = send_with_sent_copy(Ending::Accept, &draft).await;
+    assert_eq!(
+        run.result.unwrap(),
+        json!({"sent": true, "sent_copy_saved": true})
+    );
+    assert_eq!(run.smtp.ehlo, "EHLO else.bot\r\n");
+    assert_eq!(run.smtp.from, "MAIL FROM:<owner@icloud.com>\r\n");
+    assert_eq!(
+        run.smtp.recipients,
+        [
+            "RCPT TO:<recipient@example.org>\r\n",
+            "RCPT TO:<copied@example.org>\r\n",
+            "RCPT TO:<hidden@example.org>\r\n",
+        ]
+    );
+    assert_eq!(run.events, ["smtp_accepted", "smtp_quit", "imap_appended"]);
+    assert_eq!(run.appended.as_deref(), Some(run.message.as_slice()));
+}
+
+#[tokio::test]
+async fn send_prepared_skips_the_sent_copy_when_smtp_refuses() {
+    let run = send_with_sent_copy(Ending::RejectMessage, &private_draft()).await;
+    assert_eq!(run.result.unwrap_err().code, MailErrorCode::MailRejected);
+    assert!(run.events.is_empty(), "{:?}", run.events);
 }

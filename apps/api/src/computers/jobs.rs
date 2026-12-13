@@ -23,7 +23,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{Acquire, ComputerError, ComputerManager, ExecOutput, Observed};
-use crate::db::computer_job_waits as job_waits;
+use crate::db::job_waits;
 use crate::db::task_secrets::{Env, redact};
 
 /// Running background jobs per bot.
@@ -343,11 +343,7 @@ pub struct CommandOutput {
 }
 
 fn tail(text: &str, max: usize) -> String {
-    let mut start = text.len().saturating_sub(max);
-    while !text.is_char_boundary(start) {
-        start += 1;
-    }
-    text[start..].to_owned()
+    text[text.ceil_char_boundary(text.len().saturating_sub(max))..].to_owned()
 }
 
 fn with_env(script: &str) -> String {

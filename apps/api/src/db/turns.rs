@@ -259,7 +259,7 @@ pub struct TurnRecord {
     pub mcp_waits: Vec<crate::db::mcp_waits::Pending>,
     /// The background computer jobs this turn waits on.
     #[sqlx(skip)]
-    pub computer_job_waits: Vec<crate::db::computer_job_waits::Pending>,
+    pub computer_job_waits: Vec<crate::db::job_waits::Pending>,
     /// The bot's requests that the owner take over its computer.
     #[sqlx(skip)]
     pub computer_handoffs: Vec<crate::db::computer_handoffs::Handoff>,
@@ -931,7 +931,7 @@ pub async fn attach_owner_requests(
     let mut drafts = crate::db::outgoing_drafts::for_turns(conn, &ids).await?;
     let mut delegations = crate::db::delegations::for_turns(conn, &ids).await?;
     let mut mcp_waits = crate::db::mcp_waits::pending_for_turns(conn, &ids).await?;
-    let mut job_waits = crate::db::computer_job_waits::pending_for_turns(conn, &ids).await?;
+    let mut job_waits = crate::db::job_waits::pending_for_turns(conn, &ids).await?;
     let mut skills = crate::db::skills::for_turns(conn, &ids).await?;
     let mut handoffs = crate::db::computer_handoffs::for_turns(conn, &ids).await?;
     let mut notices = crate::db::owner_notices::for_turns(conn, &ids).await?;
@@ -1331,10 +1331,7 @@ fn within_budget(newest_first: Vec<String>, budget: usize) -> Vec<String> {
             kept.push(text);
             continue;
         }
-        let mut start = text.len() - left;
-        while !text.is_char_boundary(start) {
-            start += 1;
-        }
+        let start = text.ceil_char_boundary(text.len() - left);
         if start < text.len() {
             kept.push(format!("…{}", &text[start..]));
         }
@@ -1503,7 +1500,7 @@ pub async fn input(pool: &SqlitePool, turn_id: Uuid) -> Result<TurnInput, sqlx::
         social_setups: crate::socials::store::setup_outcomes(&mut conn, turn_id).await?,
         mcp_waits: crate::db::mcp_waits::undelivered(&mut conn, turn_id).await?,
         mcp_waits_in_progress: crate::db::mcp_waits::in_progress(&mut conn, turn_id).await?,
-        computer_job_waits: crate::db::computer_job_waits::undelivered(&mut conn, turn_id).await?,
+        job_waits: crate::db::job_waits::undelivered(&mut conn, turn_id).await?,
         skill_installs: crate::db::skills::undelivered(&mut conn, turn_id).await?,
         computer_handoffs: crate::db::computer_handoffs::undelivered(&mut conn, turn_id).await?,
         computer_control: crate::db::computer_handoffs::latest_taken(&mut conn, turn.bot_id)

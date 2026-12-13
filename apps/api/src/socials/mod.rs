@@ -213,13 +213,36 @@ impl Manager {
         destination: &str,
     ) -> Result<String, Error> {
         let c = store::connection(&self.db, id).await?;
+        self.resolve_on(&c, bot, turn, destination).await
+    }
+    /// [`Self::resolve`] for a draft, which only a connection usable now
+    /// may send; a trigger may still name a chat on a paused one.
+    pub async fn resolve_usable(
+        self: &Arc<Self>,
+        id: Uuid,
+        bot: Uuid,
+        turn: Uuid,
+        destination: &str,
+    ) -> Result<String, Error> {
+        let c = store::connection(&self.db, id).await?;
+        c.state.usable(c.health)?;
+        self.resolve_on(&c, bot, turn, destination).await
+    }
+    async fn resolve_on(
+        self: &Arc<Self>,
+        c: &Connection,
+        bot: Uuid,
+        turn: Uuid,
+        destination: &str,
+    ) -> Result<String, Error> {
+        let id = c.id;
         let username = match providers::Named::parse(c.provider, destination)? {
             providers::Named::Id(id) => return Ok(id),
             providers::Named::Username(username) => username,
         };
         let access = store::authorize(
             &mut *self.db.acquire().await?,
-            &c,
+            c,
             bot,
             turn,
             None,

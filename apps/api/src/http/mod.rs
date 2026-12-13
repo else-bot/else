@@ -14,6 +14,7 @@ pub mod error;
 pub mod guest_tools;
 pub mod host_hook;
 mod host_job_tools;
+mod job_wait;
 mod mail_attachments;
 pub mod maintenance;
 pub mod mcp;

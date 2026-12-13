@@ -254,3 +254,27 @@ pub(super) fn now_unix() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host_jobs::files::Spec;
+
+    #[test]
+    fn a_job_asked_to_stop_before_its_supervisor_took_it_never_runs() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = JobDir::of(root.path(), Uuid::new_v4());
+        dir.create(&Spec {
+            command: "echo > ran".into(),
+            cwd: root.path().into(),
+            env: vec![],
+            deadline_unix: now_unix() + 60,
+        })
+        .unwrap();
+        dir.request_stop().unwrap();
+        let _claim = dir.claim().unwrap().expect("the late supervisor takes it");
+
+        assert_eq!(supervise(&dir), Exit::Cancelled);
+        assert!(!root.path().join("ran").exists(), "the command never ran");
+    }
+}

@@ -15,7 +15,8 @@ use uuid::Uuid;
 use super::AppState;
 use crate::app::outgoing::send::{self, Connected, SendError};
 use crate::app::outgoing::{
-    self, ApprovalSource, Channels, Content, Delivery, Email, MAX_DETAIL, Message, Platform, Status,
+    self, ApprovalSource, Channels, Content, Delivery, Email, MAX_DETAIL, Message, Platform, Route,
+    Status, github,
 };
 use crate::connectors::{
     store,
@@ -343,15 +344,8 @@ async fn social_destination(
         message.destination.as_mut(),
         &state.socials,
     ) {
-        let connection = crate::socials::store::connection(&state.db, account)
-            .await
-            .map_err(|e| Refusal::text(e.to_string()))?;
-        connection
-            .state
-            .usable(connection.health)
-            .map_err(|e| Refusal::text(e.to_string()))?;
         *destination = socials
-            .resolve(account, grant.bot_id, grant.turn_id, destination)
+            .resolve_usable(account, grant.bot_id, grant.turn_id, destination)
             .await
             .map_err(|e| Refusal::text(e.to_string()))?;
     }
@@ -469,21 +463,19 @@ async fn sender(state: &AppState, grant: &Grant, args: &Value) -> Result<Option<
 
 /// How to send an approved draft, for the tool result that approved it.
 fn send_next(row: &OutgoingDraft) -> String {
-    if row.content.account().is_some() {
-        format!(
+    match row.content.route() {
+        Route::Connected => format!(
             "Send exactly this {} with send_draft and this draft_id. It uses the connected \
              account and records the result; do not send with other tools or report_draft_send.",
             row.content.noun()
-        )
-    } else if let Some(steps) = row.content.send_steps(row.id) {
-        steps
-    } else {
-        format!(
+        ),
+        Route::GitHub(target) => github::steps(&target, row.id, row.content.files()),
+        Route::OwnTools => format!(
             "Send exactly this {} now, once: with a computer tool declared \
                  effect external and approved_draft set to this draft_id, or with your host \
                  tools after start_draft_send. Then call report_draft_send.",
             row.content.noun()
-        )
+        ),
     }
 }
 

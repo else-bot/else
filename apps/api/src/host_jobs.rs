@@ -30,6 +30,9 @@ use files::{Exit, JobDir, Observed, Spec};
 pub const MAX_JOBS: i64 = 4;
 pub const DEFAULT_DURATION: Duration = Duration::from_secs(60 * 60);
 pub const MAX_DURATION: Duration = Duration::from_secs(24 * 3600);
+/// The `host_jobs` table's limits, in UTF-8 bytes.
+pub const MAX_COMMAND_BYTES: usize = 8000;
+pub const MAX_PURPOSE_BYTES: usize = 800;
 /// Bytes of output a job's record and its tool results keep (the end).
 pub const TAIL_BYTES: usize = 4000;
 /// A job no supervisor took this long after it was recorded never started.
@@ -41,6 +44,9 @@ const CONFIRM_START: Duration = Duration::from_secs(3);
 const CONFIRM_CANCEL: Duration = Duration::from_secs(12);
 /// An ended job's directory, with its full output, is kept this long.
 const KEEP_LOGS: Duration = Duration::from_secs(7 * 24 * 3600);
+/// A directory no job owns, as one whose record was never written, is
+/// removed this long after it last changed.
+const KEEP_ORPHANS: Duration = Duration::from_secs(24 * 3600);
 const SWEEP_EVERY: Duration = Duration::from_secs(3600);
 
 #[derive(Debug, thiserror::Error)]
@@ -55,7 +61,8 @@ pub struct HostJobs {
     pool: SqlitePool,
     /// `<data dir>/host-jobs`.
     root: PathBuf,
-    host: crate::providers::host::Host,
+    /// Where each bot's project directory is.
+    bots_dir: PathBuf,
     launch: supervisor::Launch,
     kick: Notify,
 }
@@ -65,6 +72,7 @@ pub struct Start<'a> {
     pub turn_id: Uuid,
     pub command: &'a str,
     pub purpose: &'a str,
+    /// At most [`MAX_DURATION`]; a longer one is shortened to it.
     pub max_duration: Duration,
 }
 
@@ -74,6 +82,9 @@ pub enum Started {
     /// This command already runs for this bot; nothing new was started.
     Existing(JobState),
     TooMany,
+    /// The command is over [`MAX_COMMAND_BYTES`] or the purpose over
+    /// [`MAX_PURPOSE_BYTES`].
+    TooLong,
     /// The turn that asked is not running, or the bot is not active.
     Stopped,
     /// No supervisor could be started; the job is recorded `failed`.
@@ -110,24 +121,25 @@ impl HostJobs {
         Arc::new(Self {
             pool,
             root: data_dir.join("host-jobs"),
-            host: crate::providers::host::Host::new(data_dir, bots_dir),
+            bots_dir: bots_dir.to_owned(),
             launch,
             kick: Notify::new(),
         })
     }
 
-    /// What [`Self::start`] would return without starting anything: the
-    /// job already running `command`, or the job limit. `None` when a new
-    /// job may start, so the caller spends no approval on a refused start.
-    pub async fn occupied(
-        &self,
-        bot_id: Uuid,
-        command: &str,
-    ) -> Result<Option<Started>, HostJobError> {
+    /// What [`Self::start`] would return without starting anything: a
+    /// command or purpose too long, the job already running the command,
+    /// or the job limit. `None` when a new job may start, so the caller
+    /// spends no approval on a refused start.
+    pub async fn occupied(&self, start: &Start<'_>) -> Result<Option<Started>, HostJobError> {
+        if too_long(start) {
+            return Ok(Some(Started::TooLong));
+        }
         let mut conn = self.pool.acquire().await?;
-        Ok(match occupied(&mut conn, bot_id, command).await? {
-            Some(Reserved::Existing(id)) => self.job(bot_id, id).await?.map(Started::Existing),
-            Some(_) => Some(Started::TooMany),
+        let taken = occupied(&mut conn, start.bot_id, start.command).await?;
+        drop(conn);
+        Ok(match taken {
+            Some(taken) => Some(self.refused(start.bot_id, taken).await?),
             None => None,
         })
     }
@@ -137,30 +149,34 @@ impl HostJobs {
     /// time stays `starting` for the loop. The caller has passed the host
     /// gate for `command`.
     pub async fn start(&self, start: Start<'_>) -> Result<Started, HostJobError> {
+        if too_long(&start) {
+            return Ok(Started::TooLong);
+        }
         let duration = start.max_duration.min(MAX_DURATION);
         let id = match self.reserve(&start, duration).await? {
             Reserved::New(id) => id,
-            Reserved::Existing(id) => {
-                return Ok(match self.job(start.bot_id, id).await? {
-                    Some(job) => Started::Existing(job),
-                    None => Started::Stopped,
-                });
-            }
-            Reserved::TooMany => return Ok(Started::TooMany),
+            Reserved::Taken(taken) => return self.refused(start.bot_id, taken).await,
             Reserved::Stopped => return Ok(Started::Stopped),
         };
         let dir = JobDir::of(&self.root, id);
-        let spec = Spec {
-            command: start.command.to_owned(),
-            cwd: self.project(start.bot_id)?,
-            env: crate::providers::host::passed_env()
-                .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
-                .collect(),
-            deadline_unix: supervisor::now_unix() + duration.as_secs(),
-        };
-        let launched = match dir.create(&spec) {
-            Ok(()) => supervisor::launch(self.launch, id, &dir).await,
-            Err(err) => Err(format!("its directory could not be written: {err}")),
+        let launched = match self.project(start.bot_id) {
+            Ok(cwd) => {
+                let spec = Spec {
+                    command: start.command.to_owned(),
+                    cwd,
+                    env: crate::providers::host::passed_env()
+                        .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+                        .collect(),
+                    deadline_unix: supervisor::now_unix() + duration.as_secs(),
+                };
+                match dir.create(&spec) {
+                    Ok(()) => supervisor::launch(self.launch, id, &dir).await,
+                    Err(err) => Err(format!("its directory could not be written: {err}")),
+                }
+            }
+            Err(err) => Err(format!(
+                "its project directory could not be prepared: {err}"
+            )),
         };
         if let Err(error) = launched {
             self.end(id, End::StartFailed(error.clone()), "").await?;
@@ -179,6 +195,18 @@ impl HostJobs {
         })
     }
 
+    /// What a start refused for `taken` returns. A job deleted meanwhile
+    /// went with its bot.
+    async fn refused(&self, bot_id: Uuid, taken: Taken) -> Result<Started, HostJobError> {
+        Ok(match taken {
+            Taken::Existing(id) => match self.job(bot_id, id).await? {
+                Some(job) => Started::Existing(job),
+                None => Started::Stopped,
+            },
+            Taken::TooMany => Started::TooMany,
+        })
+    }
+
     /// A job of this bot, reconciled with its directory first.
     pub async fn job(&self, bot_id: Uuid, id: Uuid) -> Result<Option<JobState>, HostJobError> {
         if self.load(bot_id, id).await?.is_none() {
@@ -188,15 +216,18 @@ impl HostJobs {
         self.load(bot_id, id).await
     }
 
-    /// The bot's active jobs and those that ended in the last week, newest
-    /// first, at most 20.
+    /// The bot's active jobs and those that ended within [`KEEP_LOGS`],
+    /// newest first, at most 20.
     pub async fn list(&self, bot_id: Uuid) -> Result<Vec<JobState>, HostJobError> {
         Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "{SELECT_JOB} WHERE bot_id = ?1
-               AND (finished_at IS NULL OR finished_at > strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-7 days'))
+               AND (finished_at IS NULL
+                    OR finished_at > strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now',
+                                              printf('-%d seconds', ?2)))
              ORDER BY started_at DESC, id LIMIT 20"
         )))
         .bind(bot_id)
+        .bind(KEEP_LOGS.as_secs() as i64)
         .fetch_all(&self.pool)
         .await?)
     }
@@ -263,13 +294,11 @@ impl HostJobs {
 
     /// The bot's project directory, where its jobs run.
     pub fn project_path(&self, bot_id: Uuid) -> PathBuf {
-        self.host.project_path(bot_id)
+        self.bots_dir.join(bot_id.to_string())
     }
 
     fn project(&self, bot_id: Uuid) -> std::io::Result<PathBuf> {
-        let path = self.host.project_path(bot_id);
-        std::fs::create_dir_all(&path)?;
-        Ok(path)
+        crate::providers::host::project_dir(&self.bots_dir, bot_id)
     }
 
     async fn load(&self, bot_id: Uuid, id: Uuid) -> Result<Option<JobState>, HostJobError> {
@@ -296,7 +325,7 @@ impl HostJobs {
             return Ok(Reserved::Stopped);
         }
         if let Some(taken) = occupied(&mut tx, start.bot_id, start.command).await? {
-            return Ok(taken);
+            return Ok(Reserved::Taken(taken));
         }
         let id = Uuid::new_v4();
         sqlx::query(
@@ -341,12 +370,17 @@ impl HostJobs {
         match step(active, dir.observe()?, age) {
             Step::Nothing => {}
             Step::MarkRunning => {
-                sqlx::query(
+                let marked = sqlx::query(
                     "UPDATE host_jobs SET status = 'running' WHERE id = ?1 AND status = 'starting'",
                 )
                 .bind(id)
                 .execute(&self.pool)
                 .await?;
+                if marked.rows_affected() == 0 {
+                    // A cancel or an end won the row since it was read; the
+                    // next reconcile starts from that state.
+                    tracing::debug!(%id, "host job left starting before it was marked running");
+                }
             }
             Step::RefreshTail => self.refresh_tail(id, &dir.tail(TAIL_BYTES)).await?,
             Step::GiveUpStart => {
@@ -377,7 +411,7 @@ impl HostJobs {
         .execute(&mut *tx)
         .await?;
         if changed.rows_affected() == 1 {
-            crate::db::computer_job_waits::publish_progress(&mut tx, id).await?;
+            crate::db::job_waits::publish_progress(&mut tx, id).await?;
         }
         tx.commit().await
     }
@@ -386,6 +420,7 @@ impl HostJobs {
     /// transaction. A job already past the variant's sources is left as it
     /// is.
     async fn end(&self, id: Uuid, end: End, tail: &str) -> Result<(), sqlx::Error> {
+        let terminal = end.terminal();
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let ended = sqlx::query(
             "UPDATE host_jobs SET status = ?2, exit_code = ?3, error = ?4,
@@ -394,15 +429,15 @@ impl HostJobs {
              WHERE id = ?1 AND status IN (SELECT value FROM json_each(?6))",
         )
         .bind(id)
-        .bind(end.status())
-        .bind(end.exit_code())
-        .bind(end.error())
+        .bind(terminal.status)
+        .bind(terminal.exit_code)
+        .bind(terminal.error)
         .bind(tail)
-        .bind(end.sources())
+        .bind(sqlx::types::Json(terminal.from))
         .execute(&mut *tx)
         .await?;
         if ended.rows_affected() == 1 {
-            crate::db::computer_job_waits::publish_settled(&mut tx, id).await?;
+            crate::db::job_waits::publish_settled(&mut tx, id).await?;
         }
         tx.commit().await
     }
@@ -437,7 +472,7 @@ impl HostJobs {
                     .and_then(|m| m.modified())
                     .ok()
                     .and_then(|at| at.elapsed().ok())
-                    .is_some_and(|age| age >= Duration::from_secs(24 * 3600)),
+                    .is_some_and(|age| age >= KEEP_ORPHANS),
             };
             if remove {
                 JobDir::of(&self.root, id).remove()?;
@@ -447,11 +482,22 @@ impl HostJobs {
     }
 }
 
+/// Why a start takes no new slot.
+enum Taken {
+    /// This bot's active job with the same command.
+    Existing(Uuid),
+    /// The bot has [`MAX_JOBS`] active jobs.
+    TooMany,
+}
+
 enum Reserved {
     New(Uuid),
-    Existing(Uuid),
-    TooMany,
+    Taken(Taken),
     Stopped,
+}
+
+fn too_long(start: &Start<'_>) -> bool {
+    start.command.len() > MAX_COMMAND_BYTES || start.purpose.len() > MAX_PURPOSE_BYTES
 }
 
 /// Ask for jobs to stop: one, or with `job_id` `None` every active job of
@@ -474,13 +520,12 @@ pub async fn request_cancel<'c>(
     .await
 }
 
-/// The states a job is reconciled from.
 /// The running job of this bot with `command`, or the job limit.
 async fn occupied(
     conn: &mut sqlx::SqliteConnection,
     bot_id: Uuid,
     command: &str,
-) -> Result<Option<Reserved>, sqlx::Error> {
+) -> Result<Option<Taken>, sqlx::Error> {
     let existing: Option<Uuid> = sqlx::query_scalar(
         "SELECT id FROM host_jobs
          WHERE bot_id = ?1 AND command = ?2
@@ -491,7 +536,7 @@ async fn occupied(
     .fetch_optional(&mut *conn)
     .await?;
     if let Some(id) = existing {
-        return Ok(Some(Reserved::Existing(id)));
+        return Ok(Some(Taken::Existing(id)));
     }
     let active: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM host_jobs
@@ -500,9 +545,10 @@ async fn occupied(
     .bind(bot_id)
     .fetch_one(&mut *conn)
     .await?;
-    Ok((active >= MAX_JOBS).then_some(Reserved::TooMany))
+    Ok((active >= MAX_JOBS).then_some(Taken::TooMany))
 }
 
+/// The states a job is reconciled from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Active {
     Starting,
@@ -523,7 +569,6 @@ impl Active {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
 enum Step {
     Nothing,
     MarkRunning,
@@ -535,7 +580,6 @@ enum Step {
 }
 
 /// A job's terminal write: each variant names the states it may end from.
-#[derive(Debug, Clone, PartialEq, Eq)]
 enum End {
     /// The supervisor could not be launched. From `starting`.
     StartFailed(String),
@@ -549,55 +593,61 @@ enum End {
     Lost,
 }
 
+/// The row an [`End`] writes, and the states it may be written from.
+struct Terminal {
+    from: &'static [JobStatus],
+    status: JobStatus,
+    exit_code: Option<i32>,
+    error: Option<String>,
+}
+
+const STARTING: &[JobStatus] = &[JobStatus::Starting];
+const CANCELLING: &[JobStatus] = &[JobStatus::Cancelling];
+const ACTIVE: &[JobStatus] = &[
+    JobStatus::Starting,
+    JobStatus::Running,
+    JobStatus::Cancelling,
+];
+
 impl End {
-    fn sources(&self) -> &'static str {
-        match self {
-            Self::StartFailed(_) | Self::NeverStarted => r#"["starting"]"#,
-            Self::CancelledUnstarted => r#"["cancelling"]"#,
-            Self::Recorded(_) | Self::Lost => r#"["starting","running","cancelling"]"#,
-        }
-    }
-
-    fn status(&self) -> JobStatus {
-        match self {
-            Self::StartFailed(_) | Self::NeverStarted => JobStatus::Failed,
-            Self::Recorded(Exit::Exited { code: 0 }) => JobStatus::Completed,
-            Self::Recorded(Exit::Exited { .. } | Exit::Unstartable { .. }) => JobStatus::Failed,
-            Self::Recorded(Exit::Cancelled | Exit::Deadline) | Self::CancelledUnstarted => {
-                JobStatus::Cancelled
-            }
-            Self::Lost => JobStatus::Lost,
-        }
-    }
-
-    fn exit_code(&self) -> Option<i32> {
-        match self {
-            Self::Recorded(Exit::Exited { code }) => Some(*code),
-            Self::Recorded(Exit::Cancelled | Exit::Deadline) | Self::CancelledUnstarted => {
-                Some(130)
-            }
-            Self::StartFailed(_)
-            | Self::NeverStarted
-            | Self::Recorded(Exit::Unstartable { .. })
-            | Self::Lost => None,
-        }
-    }
-
-    fn error(&self) -> Option<String> {
-        match self {
-            Self::StartFailed(error) | Self::Recorded(Exit::Unstartable { error }) => {
-                Some(error.clone())
-            }
-            Self::NeverStarted => Some("it never started".into()),
-            Self::Recorded(Exit::Deadline) => Some("deadline exceeded".into()),
-            Self::Lost => Some(
-                "its supervisor is gone without a record (the machine may have restarted); \
-                 it may have finished or may still run"
-                    .into(),
+    fn terminal(self) -> Terminal {
+        let (from, status, exit_code, error) = match self {
+            Self::StartFailed(error) => (STARTING, JobStatus::Failed, None, Some(error)),
+            Self::NeverStarted => (
+                STARTING,
+                JobStatus::Failed,
+                None,
+                Some("it never started".into()),
             ),
-            Self::Recorded(Exit::Exited { .. } | Exit::Cancelled) | Self::CancelledUnstarted => {
-                None
-            }
+            Self::CancelledUnstarted => (CANCELLING, JobStatus::Cancelled, Some(130), None),
+            Self::Recorded(exit) => match exit {
+                Exit::Exited { code: 0 } => (ACTIVE, JobStatus::Completed, Some(0), None),
+                Exit::Exited { code } => (ACTIVE, JobStatus::Failed, Some(code), None),
+                Exit::Unstartable { error } => (ACTIVE, JobStatus::Failed, None, Some(error)),
+                Exit::Cancelled => (ACTIVE, JobStatus::Cancelled, Some(130), None),
+                Exit::Deadline => (
+                    ACTIVE,
+                    JobStatus::Cancelled,
+                    Some(130),
+                    Some("deadline exceeded".into()),
+                ),
+            },
+            Self::Lost => (
+                ACTIVE,
+                JobStatus::Lost,
+                None,
+                Some(
+                    "its supervisor is gone without a record (the machine may have restarted); \
+                     it may have finished or may still run"
+                        .into(),
+                ),
+            ),
+        };
+        Terminal {
+            from,
+            status,
+            exit_code,
+            error,
         }
     }
 }
@@ -615,82 +665,5 @@ fn step(status: Active, observed: Observed, age: Duration) -> Step {
         (Active::Starting, Observed::Unclaimed) => Step::GiveUpStart,
         (Active::Running, Observed::Unclaimed) => Step::End(End::Lost),
         (Active::Cancelling, Observed::Unclaimed) => Step::End(End::CancelledUnstarted),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_decision_table() {
-        let young = Duration::from_secs(5);
-        let old = Duration::from_secs(600);
-        let exited = Observed::Exited(Exit::Exited { code: 2 });
-        let cases = [
-            (
-                Active::Starting,
-                exited.clone(),
-                young,
-                Step::End(End::Recorded(Exit::Exited { code: 2 })),
-            ),
-            (
-                Active::Cancelling,
-                exited,
-                young,
-                Step::End(End::Recorded(Exit::Exited { code: 2 })),
-            ),
-            (
-                Active::Starting,
-                Observed::Supervised,
-                young,
-                Step::MarkRunning,
-            ),
-            (
-                Active::Running,
-                Observed::Supervised,
-                old,
-                Step::RefreshTail,
-            ),
-            (Active::Cancelling, Observed::Supervised, old, Step::Nothing),
-            (Active::Starting, Observed::Unclaimed, young, Step::Nothing),
-            (
-                Active::Starting,
-                Observed::Unclaimed,
-                old,
-                Step::GiveUpStart,
-            ),
-            (
-                Active::Running,
-                Observed::Unclaimed,
-                old,
-                Step::End(End::Lost),
-            ),
-            (
-                Active::Cancelling,
-                Observed::Unclaimed,
-                young,
-                Step::End(End::CancelledUnstarted),
-            ),
-            (
-                Active::Running,
-                Observed::Abandoned,
-                old,
-                Step::End(End::Lost),
-            ),
-            (
-                Active::Starting,
-                Observed::Abandoned,
-                young,
-                Step::End(End::Lost),
-            ),
-        ];
-        for (status, observed, age, expected) in cases {
-            assert_eq!(
-                step(status, observed.clone(), age),
-                expected,
-                "{status:?} {observed:?}"
-            );
-        }
     }
 }

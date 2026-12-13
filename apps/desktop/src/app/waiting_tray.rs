@@ -271,11 +271,7 @@ impl ElseApp {
         let id = wait.id();
         let expanded = self.tray(bot).is_some_and(|tray| tray.open.contains(&id));
         let title = wait.title();
-        let source = match wait {
-            Wait::Mcp(wait) => else_client::waits::source(wait),
-            Wait::Job(job) => else_client::waits::job_source(job).to_owned(),
-            Wait::Task(_) => String::new(),
-        };
+        let source = wait.source();
         let output = wait.output().map(str::to_owned);
         let elapsed = elapsed_since(wait.started_at(), Utc::now());
         let status = wait.status();
