@@ -1,7 +1,10 @@
 //! A bot's wait on one of its background jobs: in its computer
 //! (`computer_job` with `wait`) or on the owner's machine (`host_job` with
-//! `wait`). A wait's `job_id` names a row of the `waitable_jobs` view,
-//! which says where the job runs; the wait itself never depends on that.
+//! `wait`). A wait's `job_id` names a row of `guest_jobs` or `host_jobs`
+//! and the wait row stores no place: [`create`] looks the job up in the
+//! `waitable_jobs` view, which leaves out watcher checks, and reads go
+//! through the `job_waits` view, which takes the place from whichever
+//! table holds the job. The table keeps its `computer_job_waits` name.
 //!
 //! The attempt parks and its turn waits with no provider process. Whatever
 //! ends the job settles the wait and requeues the turn as a continuation

@@ -362,7 +362,7 @@ pub async fn end_all(
         return Ok(false);
     }
     crate::db::mcp_waits::withdraw_for_turn(conn, turn).await?;
-    crate::db::computer_job_waits::withdraw_for_turn(conn, turn).await?;
+    crate::db::job_waits::withdraw_for_turn(conn, turn).await?;
     Ok(true)
 }
 

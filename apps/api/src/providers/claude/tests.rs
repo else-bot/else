@@ -879,7 +879,7 @@ fn specialist_turn(session: Option<SessionState>) -> TurnInput {
         social_setups: Vec::new(),
         mcp_waits: Vec::new(),
         mcp_waits_in_progress: Vec::new(),
-        computer_job_waits: Vec::new(),
+        job_waits: Vec::new(),
         skill_installs: Vec::new(),
         computer_handoffs: Vec::new(),
         computer_control: None,

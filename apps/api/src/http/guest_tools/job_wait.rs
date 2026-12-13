@@ -55,7 +55,7 @@ pub(crate) async fn park_on_job<Look>(
 where
     Look: Future<Output = Result<Seen, Refusal>>,
 {
-    use crate::db::computer_job_waits::{self as waits, CreateError};
+    use crate::db::job_waits::{self as waits, CreateError};
     let refused = |error: CreateError| -> ToolResult {
         let code = match error {
             CreateError::AttemptParked => "ATTEMPT_PARKED",

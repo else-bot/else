@@ -231,8 +231,8 @@ async fn a_second_wait_is_refused_and_a_follow_up_continues_the_waiting_reply() 
     )
     .await;
     assert_eq!(parked.status, StatusCode::CONFLICT, "{}", parked.body);
-    use else_api::db::computer_job_waits::{CreateError, create};
     use else_api::db::holds::Created;
+    use else_api::db::job_waits::{CreateError, create};
     let id: Uuid = first["wait_id"].as_str().unwrap().parse().unwrap();
     assert_eq!(
         create(&app.db.pool, turn, 1, job).await,
@@ -468,7 +468,7 @@ async fn a_joined_reply_that_waits_again_on_its_job_keeps_the_one_wait() {
     .await;
     asked.ok();
     let question = asked.result["question_id"].as_str().unwrap().to_owned();
-    use else_api::db::computer_job_waits::{CreateError, create};
+    use else_api::db::job_waits::{CreateError, create};
     assert_eq!(
         create(&app.db.pool, turn, 2, crawl).await,
         Err(CreateError::AttemptParked),

@@ -23,7 +23,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{Acquire, ComputerError, ComputerManager, ExecOutput, Observed};
-use crate::db::computer_job_waits as job_waits;
+use crate::db::job_waits;
 use crate::db::task_secrets::{Env, redact};
 
 /// Running background jobs per bot.

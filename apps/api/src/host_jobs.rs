@@ -377,7 +377,7 @@ impl HostJobs {
         .execute(&mut *tx)
         .await?;
         if changed.rows_affected() == 1 {
-            crate::db::computer_job_waits::publish_progress(&mut tx, id).await?;
+            crate::db::job_waits::publish_progress(&mut tx, id).await?;
         }
         tx.commit().await
     }
@@ -402,7 +402,7 @@ impl HostJobs {
         .execute(&mut *tx)
         .await?;
         if ended.rows_affected() == 1 {
-            crate::db::computer_job_waits::publish_settled(&mut tx, id).await?;
+            crate::db::job_waits::publish_settled(&mut tx, id).await?;
         }
         tx.commit().await
     }

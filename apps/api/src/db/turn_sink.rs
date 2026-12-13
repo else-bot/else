@@ -120,7 +120,7 @@ impl SqliteSink {
                     ),
                     (
                         Hold::JobWait,
-                        input.computer_job_waits.iter().map(|o| o.id).collect(),
+                        input.job_waits.iter().map(|o| o.id).collect(),
                     ),
                     (
                         Hold::Skill,
