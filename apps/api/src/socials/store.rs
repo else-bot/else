@@ -981,13 +981,9 @@ pub async fn settle_setup(
             tracing::debug!(setup = %id, connection = %cid, "social setup refused: the connection is for another provider");
             Error::Forbidden
         })?;
-        match state {
-            ConnectionState::Active => {}
-            ConnectionState::Paused => {
-                move_state(&mut tx, cid, state, ConnectionState::Active).await?;
-                resumed = true;
-            }
-            ConnectionState::Removed => return Err(Error::NotFound),
+        if let Some(to) = state.transition(ConnectionState::Active)? {
+            move_state(&mut tx, cid, state, to).await?;
+            resumed = true;
         }
     }
     let next: Setup = sqlx::query_as(sqlx::AssertSqlSafe(format!(
