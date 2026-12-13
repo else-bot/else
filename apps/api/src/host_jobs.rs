@@ -125,9 +125,10 @@ impl HostJobs {
         command: &str,
     ) -> Result<Option<Started>, HostJobError> {
         let mut conn = self.pool.acquire().await?;
-        Ok(match occupied(&mut conn, bot_id, command).await? {
-            Some(Reserved::Existing(id)) => self.job(bot_id, id).await?.map(Started::Existing),
-            Some(_) => Some(Started::TooMany),
+        let taken = occupied(&mut conn, bot_id, command).await?;
+        drop(conn);
+        Ok(match taken {
+            Some(taken) => Some(self.refused(bot_id, taken).await?),
             None => None,
         })
     }
@@ -140,13 +141,7 @@ impl HostJobs {
         let duration = start.max_duration.min(MAX_DURATION);
         let id = match self.reserve(&start, duration).await? {
             Reserved::New(id) => id,
-            Reserved::Existing(id) => {
-                return Ok(match self.job(start.bot_id, id).await? {
-                    Some(job) => Started::Existing(job),
-                    None => Started::Stopped,
-                });
-            }
-            Reserved::TooMany => return Ok(Started::TooMany),
+            Reserved::Taken(taken) => return self.refused(start.bot_id, taken).await,
             Reserved::Stopped => return Ok(Started::Stopped),
         };
         let dir = JobDir::of(&self.root, id);
@@ -176,6 +171,18 @@ impl HostJobs {
         Ok(match self.load(start.bot_id, id).await? {
             Some(job) => Started::Job(job),
             None => Started::Stopped,
+        })
+    }
+
+    /// What a start refused for `taken` returns. A job deleted meanwhile
+    /// went with its bot.
+    async fn refused(&self, bot_id: Uuid, taken: Taken) -> Result<Started, HostJobError> {
+        Ok(match taken {
+            Taken::Existing(id) => match self.job(bot_id, id).await? {
+                Some(job) => Started::Existing(job),
+                None => Started::Stopped,
+            },
+            Taken::TooMany => Started::TooMany,
         })
     }
 
@@ -296,7 +303,7 @@ impl HostJobs {
             return Ok(Reserved::Stopped);
         }
         if let Some(taken) = occupied(&mut tx, start.bot_id, start.command).await? {
-            return Ok(taken);
+            return Ok(Reserved::Taken(taken));
         }
         let id = Uuid::new_v4();
         sqlx::query(
@@ -341,12 +348,17 @@ impl HostJobs {
         match step(active, dir.observe()?, age) {
             Step::Nothing => {}
             Step::MarkRunning => {
-                sqlx::query(
+                let marked = sqlx::query(
                     "UPDATE host_jobs SET status = 'running' WHERE id = ?1 AND status = 'starting'",
                 )
                 .bind(id)
                 .execute(&self.pool)
                 .await?;
+                if marked.rows_affected() == 0 {
+                    // A cancel or an end won the row since it was read; the
+                    // next reconcile starts from that state.
+                    tracing::debug!(%id, "host job left starting before it was marked running");
+                }
             }
             Step::RefreshTail => self.refresh_tail(id, &dir.tail(TAIL_BYTES)).await?,
             Step::GiveUpStart => {
@@ -448,10 +460,17 @@ impl HostJobs {
     }
 }
 
+/// Why a start takes no new slot.
+enum Taken {
+    /// This bot's active job with the same command.
+    Existing(Uuid),
+    /// The bot has [`MAX_JOBS`] active jobs.
+    TooMany,
+}
+
 enum Reserved {
     New(Uuid),
-    Existing(Uuid),
-    TooMany,
+    Taken(Taken),
     Stopped,
 }
 
@@ -475,13 +494,12 @@ pub async fn request_cancel<'c>(
     .await
 }
 
-/// The states a job is reconciled from.
 /// The running job of this bot with `command`, or the job limit.
 async fn occupied(
     conn: &mut sqlx::SqliteConnection,
     bot_id: Uuid,
     command: &str,
-) -> Result<Option<Reserved>, sqlx::Error> {
+) -> Result<Option<Taken>, sqlx::Error> {
     let existing: Option<Uuid> = sqlx::query_scalar(
         "SELECT id FROM host_jobs
          WHERE bot_id = ?1 AND command = ?2
@@ -492,7 +510,7 @@ async fn occupied(
     .fetch_optional(&mut *conn)
     .await?;
     if let Some(id) = existing {
-        return Ok(Some(Reserved::Existing(id)));
+        return Ok(Some(Taken::Existing(id)));
     }
     let active: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM host_jobs
@@ -501,9 +519,10 @@ async fn occupied(
     .bind(bot_id)
     .fetch_one(&mut *conn)
     .await?;
-    Ok((active >= MAX_JOBS).then_some(Reserved::TooMany))
+    Ok((active >= MAX_JOBS).then_some(Taken::TooMany))
 }
 
+/// The states a job is reconciled from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Active {
     Starting,
