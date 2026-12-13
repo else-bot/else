@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::AppState;
-use super::guest_tools::job_wait::{Seen, park_on_job};
+use super::job_wait::{Seen, park_on_job};
 use super::tool_result::{Done, Refusal, ToolResult};
 use crate::grants::Grant;
 use crate::host_jobs::{HostJobError, JobState, Started, TAIL_BYTES};
@@ -173,7 +173,10 @@ pub(super) async fn job(state: &AppState, grant: &Grant, args: &Value) -> ToolRe
     if args["wait"] == true {
         return park_on_job(state, grant, id, "host_job", || async {
             match state.host_jobs.job(grant.bot_id, id).await {
-                Ok(Some(job)) if job.status.is_ended() => Ok(Seen::Ended(job_json(&job))),
+                Ok(Some(job)) if job.status.is_ended() => Ok(Seen::Ended {
+                    status: job.status,
+                    result: job_json(&job),
+                }),
                 Ok(Some(_)) => Ok(Seen::Running),
                 Ok(None) => Ok(Seen::Missing),
                 Err(error) => Err(unavailable(error)),
