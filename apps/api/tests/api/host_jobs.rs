@@ -75,6 +75,20 @@ async fn ticked(app: &TestApp, bot: &str, job: Uuid) -> JobState {
         .unwrap()
 }
 
+/// The job once a supervisor has taken it or it ended.
+async fn taken(app: &TestApp, bot: &str, job: Uuid) -> JobState {
+    until("a supervisor to take the host job", async {
+        loop {
+            let state = app.state.host_jobs.job(bot_id(bot), job).await.unwrap();
+            if let Some(state) = state.filter(|s| s.status.as_str() != "starting") {
+                return state;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+}
+
 fn id(value: &Value) -> Uuid {
     value["job_id"].as_str().unwrap().parse().unwrap()
 }
@@ -146,7 +160,7 @@ async fn a_request_parked_on_a_host_job_continues_with_its_exit_code_and_output(
     )
     .await;
     let job = id(&started);
-    assert_eq!(started["status"], "running", "{started}");
+    assert_eq!(taken(app, &bot, job).await.status.as_str(), "running");
 
     let parked = tool(
         app,
