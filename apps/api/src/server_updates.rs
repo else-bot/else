@@ -59,7 +59,9 @@ pub(crate) struct Installation {
 impl Installation {
     pub(crate) fn discover(config: &Config) -> Self {
         let home = match (std::env::current_dir(), std::env::current_exe()) {
-            (Ok(cwd), Ok(exe)) => identify(config, &cwd, &exe),
+            (Ok(cwd), Ok(exe)) => {
+                identify(config, &cwd, &exe, std::env::var("HOME").ok().as_deref())
+            }
             _ => Err("its working directory or binary path is unreadable".into()),
         };
         Self {
@@ -197,8 +199,13 @@ impl Installation {
 }
 
 /// The installer's home when this process is that installer's server, or
-/// which check it failed.
-fn identify(config: &Config, cwd: &Path, exe: &Path) -> Result<PathBuf, String> {
+/// which check it failed. `user_home` expands `~` in `config/.env`.
+fn identify(
+    config: &Config,
+    cwd: &Path,
+    exe: &Path,
+    user_home: Option<&str>,
+) -> Result<PathBuf, String> {
     let canonical = |path: &Path| {
         path.canonicalize()
             .map_err(|_| format!("{} is missing", path.display()))
@@ -237,8 +244,8 @@ fn identify(config: &Config, cwd: &Path, exe: &Path) -> Result<PathBuf, String> 
         let (name, value) = item.map_err(|_| format!("{} is unreadable", settings.display()))?;
         source.entry(name).or_insert(value);
     }
-    if let Ok(user_home) = std::env::var("HOME") {
-        source.insert("HOME".into(), user_home);
+    if let Some(user_home) = user_home {
+        source.insert("HOME".into(), user_home.to_owned());
     }
     let (data_dir, owner_token_file) = crate::config::data_paths(&source)
         .map_err(|error| format!("{} is invalid: {error}", settings.display()))?;

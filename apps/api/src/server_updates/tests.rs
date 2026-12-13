@@ -111,12 +111,14 @@ impl Layout {
                 .map(Result::unwrap)
                 .collect();
         source.extend(environment.iter().map(|(k, v)| (k.to_string(), v.clone())));
-        source.insert("HOME".into(), self.root.path().display().to_string());
+        let user_home = self.root.path().display().to_string();
+        source.insert("HOME".into(), user_home.clone());
         let config = Config::load(&source).unwrap();
         identify(
             &config,
             &self.home().join("config"),
             &self.home().join("server-current/bin/else-api"),
+            Some(&user_home),
         )
     }
 
@@ -134,6 +136,17 @@ fn an_installer_server_is_updatable_on_the_data_directory_its_settings_name() {
 }
 
 #[test]
+fn settings_naming_the_data_directory_under_tilde_expand_to_the_given_home() {
+    let layout = Layout::new("data");
+    std::fs::write(
+        layout.home().join("config/.env"),
+        "ELSE_DATA_DIR='~/.else/data'\n",
+    )
+    .unwrap();
+    assert_eq!(layout.identify(), Ok(layout.home()));
+}
+
+#[test]
 fn a_server_the_installer_cannot_update_says_why() {
     let layout = Layout::new("data");
     let other = layout.root.path().join("else-api");
@@ -143,12 +156,20 @@ fn a_server_the_installer_cannot_update_says_why() {
         layout.home().join("data").display().to_string(),
     )]))
     .unwrap();
-    let refused = identify(&config, &layout.home().join("config"), &other).unwrap_err();
+    let user_home = layout.root.path().display().to_string();
+    let refused = identify(
+        &config,
+        &layout.home().join("config"),
+        &other,
+        Some(&user_home),
+    )
+    .unwrap_err();
     assert!(refused.contains("server-current/bin/else-api"), "{refused}");
     let refused = identify(
         &config,
         &layout.home(),
         &layout.home().join("server-current/bin/else-api"),
+        Some(&user_home),
     )
     .unwrap_err();
     assert!(refused.contains("config"), "{refused}");
