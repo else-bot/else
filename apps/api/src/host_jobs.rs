@@ -386,6 +386,7 @@ impl HostJobs {
     /// transaction. A job already past the variant's sources is left as it
     /// is.
     async fn end(&self, id: Uuid, end: End, tail: &str) -> Result<(), sqlx::Error> {
+        let terminal = end.terminal();
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let ended = sqlx::query(
             "UPDATE host_jobs SET status = ?2, exit_code = ?3, error = ?4,
@@ -394,11 +395,11 @@ impl HostJobs {
              WHERE id = ?1 AND status IN (SELECT value FROM json_each(?6))",
         )
         .bind(id)
-        .bind(end.status())
-        .bind(end.exit_code())
-        .bind(end.error())
+        .bind(terminal.status)
+        .bind(terminal.exit_code)
+        .bind(terminal.error)
         .bind(tail)
-        .bind(end.sources())
+        .bind(sqlx::types::Json(terminal.from))
         .execute(&mut *tx)
         .await?;
         if ended.rows_affected() == 1 {
@@ -549,55 +550,61 @@ enum End {
     Lost,
 }
 
+/// The row an [`End`] writes, and the states it may be written from.
+struct Terminal {
+    from: &'static [JobStatus],
+    status: JobStatus,
+    exit_code: Option<i32>,
+    error: Option<String>,
+}
+
+const STARTING: &[JobStatus] = &[JobStatus::Starting];
+const CANCELLING: &[JobStatus] = &[JobStatus::Cancelling];
+const ACTIVE: &[JobStatus] = &[
+    JobStatus::Starting,
+    JobStatus::Running,
+    JobStatus::Cancelling,
+];
+
 impl End {
-    fn sources(&self) -> &'static str {
-        match self {
-            Self::StartFailed(_) | Self::NeverStarted => r#"["starting"]"#,
-            Self::CancelledUnstarted => r#"["cancelling"]"#,
-            Self::Recorded(_) | Self::Lost => r#"["starting","running","cancelling"]"#,
-        }
-    }
-
-    fn status(&self) -> JobStatus {
-        match self {
-            Self::StartFailed(_) | Self::NeverStarted => JobStatus::Failed,
-            Self::Recorded(Exit::Exited { code: 0 }) => JobStatus::Completed,
-            Self::Recorded(Exit::Exited { .. } | Exit::Unstartable { .. }) => JobStatus::Failed,
-            Self::Recorded(Exit::Cancelled | Exit::Deadline) | Self::CancelledUnstarted => {
-                JobStatus::Cancelled
-            }
-            Self::Lost => JobStatus::Lost,
-        }
-    }
-
-    fn exit_code(&self) -> Option<i32> {
-        match self {
-            Self::Recorded(Exit::Exited { code }) => Some(*code),
-            Self::Recorded(Exit::Cancelled | Exit::Deadline) | Self::CancelledUnstarted => {
-                Some(130)
-            }
-            Self::StartFailed(_)
-            | Self::NeverStarted
-            | Self::Recorded(Exit::Unstartable { .. })
-            | Self::Lost => None,
-        }
-    }
-
-    fn error(&self) -> Option<String> {
-        match self {
-            Self::StartFailed(error) | Self::Recorded(Exit::Unstartable { error }) => {
-                Some(error.clone())
-            }
-            Self::NeverStarted => Some("it never started".into()),
-            Self::Recorded(Exit::Deadline) => Some("deadline exceeded".into()),
-            Self::Lost => Some(
-                "its supervisor is gone without a record (the machine may have restarted); \
-                 it may have finished or may still run"
-                    .into(),
+    fn terminal(self) -> Terminal {
+        let (from, status, exit_code, error) = match self {
+            Self::StartFailed(error) => (STARTING, JobStatus::Failed, None, Some(error)),
+            Self::NeverStarted => (
+                STARTING,
+                JobStatus::Failed,
+                None,
+                Some("it never started".into()),
             ),
-            Self::Recorded(Exit::Exited { .. } | Exit::Cancelled) | Self::CancelledUnstarted => {
-                None
-            }
+            Self::CancelledUnstarted => (CANCELLING, JobStatus::Cancelled, Some(130), None),
+            Self::Recorded(exit) => match exit {
+                Exit::Exited { code: 0 } => (ACTIVE, JobStatus::Completed, Some(0), None),
+                Exit::Exited { code } => (ACTIVE, JobStatus::Failed, Some(code), None),
+                Exit::Unstartable { error } => (ACTIVE, JobStatus::Failed, None, Some(error)),
+                Exit::Cancelled => (ACTIVE, JobStatus::Cancelled, Some(130), None),
+                Exit::Deadline => (
+                    ACTIVE,
+                    JobStatus::Cancelled,
+                    Some(130),
+                    Some("deadline exceeded".into()),
+                ),
+            },
+            Self::Lost => (
+                ACTIVE,
+                JobStatus::Lost,
+                None,
+                Some(
+                    "its supervisor is gone without a record (the machine may have restarted); \
+                     it may have finished or may still run"
+                        .into(),
+                ),
+            ),
+        };
+        Terminal {
+            from,
+            status,
+            exit_code,
+            error,
         }
     }
 }
