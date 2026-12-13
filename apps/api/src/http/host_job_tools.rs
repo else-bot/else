@@ -243,10 +243,11 @@ fn job_json(job: &JobState, asked: Asked) -> Value {
     value
 }
 
-/// What the bot should do next with a job in `status`, after `asked`.
+/// What the bot should do next with a job in `status`, after `asked`. A
+/// start that already ended says nothing about it running on.
 fn next(status: JobStatus, asked: Asked) -> Option<String> {
     let asked = match asked {
-        Asked::Start => Some(
+        Asked::Start if matches!(status, JobStatus::Starting | JobStatus::Running) => Some(
             "It keeps running after this attempt. To continue when it ends, call host_job with \
              this job_id and wait true. For more output than the tail, have the command tee \
              its output into your project.",
@@ -255,7 +256,7 @@ fn next(status: JobStatus, asked: Asked) -> Option<String> {
             "This exact command already runs as this job; no second one was started. Wait on \
              it with host_job.",
         ),
-        Asked::Read => None,
+        Asked::Start | Asked::Read => None,
     };
     let state = match status {
         JobStatus::Cancelling => {

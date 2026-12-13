@@ -159,17 +159,24 @@ impl HostJobs {
             Reserved::Stopped => return Ok(Started::Stopped),
         };
         let dir = JobDir::of(&self.root, id);
-        let spec = Spec {
-            command: start.command.to_owned(),
-            cwd: self.project(start.bot_id)?,
-            env: crate::providers::host::passed_env()
-                .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
-                .collect(),
-            deadline_unix: supervisor::now_unix() + duration.as_secs(),
-        };
-        let launched = match dir.create(&spec) {
-            Ok(()) => supervisor::launch(self.launch, id, &dir).await,
-            Err(err) => Err(format!("its directory could not be written: {err}")),
+        let launched = match self.project(start.bot_id) {
+            Ok(cwd) => {
+                let spec = Spec {
+                    command: start.command.to_owned(),
+                    cwd,
+                    env: crate::providers::host::passed_env()
+                        .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+                        .collect(),
+                    deadline_unix: supervisor::now_unix() + duration.as_secs(),
+                };
+                match dir.create(&spec) {
+                    Ok(()) => supervisor::launch(self.launch, id, &dir).await,
+                    Err(err) => Err(format!("its directory could not be written: {err}")),
+                }
+            }
+            Err(err) => Err(format!(
+                "its project directory could not be prepared: {err}"
+            )),
         };
         if let Err(error) = launched {
             self.end(id, End::StartFailed(error.clone()), "").await?;

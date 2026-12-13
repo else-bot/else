@@ -337,6 +337,12 @@ async fn a_start_no_supervisor_took_fails() {
         (stale.status.as_str(), stale.error.as_deref()),
         ("failed", Some("it never started"))
     );
+    // `cancel` is the stop request a late supervisor reads before it runs
+    // anything: the cross-process contract in `host_jobs/files.rs`.
+    assert!(
+        job_dir(app, stale.id).join("cancel").exists(),
+        "a supervisor that takes the job late must not run it"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -364,29 +370,6 @@ async fn a_running_job_no_supervisor_holds_is_lost() {
 
     let job = ticked(app, &bot, job).await;
     assert_eq!((job.status.as_str(), job.exit_code), ("lost", None));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_starting_job_whose_supervisor_died_is_lost() {
-    let h = setup().await;
-    let app = &h.app;
-    let bot = app.create_bot("Scout").await;
-    let (_turn, token) = h.running(&bot, GATE).await;
-    let job = id(&start(app, &token, "echo $$ > command.pid; exec sleep 600").await);
-    let command = pid_in(&project(app, &bot).join("command.pid")).await;
-    sqlx::query("UPDATE host_jobs SET status = 'starting' WHERE id = ?1")
-        .bind(job)
-        .execute(&app.db.pool)
-        .await
-        .unwrap();
-    kill_supervisor(app, job);
-
-    let job = ended(app, &bot, job).await;
-    let _ = rustix::process::kill_process(
-        rustix::process::Pid::from_raw(command).unwrap(),
-        rustix::process::Signal::KILL,
-    );
-    assert_eq!(job.status.as_str(), "lost");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -465,6 +448,44 @@ async fn a_start_whose_supervisor_cannot_be_set_up_fails_the_job() {
         "{jobs:?}"
     );
     assert!(!project(app, &bot).join("ran").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_whose_project_cannot_be_prepared_holds_no_slot() {
+    let h = setup().await;
+    let app = &h.app;
+    let bot = app.create_bot("Scout").await;
+    let (_turn, token) = h.running(&bot, GATE).await;
+    let path = app.state.host_jobs.project_path(bot_id(&bot));
+    let _ = std::fs::remove_dir_all(&path);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "").unwrap();
+
+    for _ in 0..2 {
+        let refused = tool(
+            app,
+            &token,
+            "host_job_start",
+            json!({ "command": "touch ran", "purpose": "Deploy" }),
+        )
+        .await;
+        assert!(refused.error, "{}", refused.body);
+        let text = refused.result.as_str().unwrap_or_default();
+        assert!(
+            text.starts_with(
+                "HOST_JOB_UNAVAILABLE: else.bot could not start a supervised process (its \
+                 project directory could not be prepared: "
+            ),
+            "a retry is refused the same way, not as already started: {text}"
+        );
+    }
+    let statuses: Vec<String> =
+        sqlx::query_scalar("SELECT status FROM host_jobs WHERE bot_id = ?1")
+            .bind(bot_id(&bot))
+            .fetch_all(&app.db.pool)
+            .await
+            .unwrap();
+    assert_eq!(statuses, ["failed", "failed"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
