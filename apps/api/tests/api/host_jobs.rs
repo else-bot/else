@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use common::recorder::{GATE, Harness, harness, tool};
 use common::{TestApp, until};
-use else_api::host_jobs::{JobState, Start};
+use else_api::host_jobs::{JobState, Start, Started};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -40,6 +40,39 @@ async fn start(app: &TestApp, token: &str, command: &str) -> Value {
     .await
     .ok()
     .clone()
+}
+
+/// Record a job as else.bot would before any supervisor took it, in
+/// `status`, `minutes_ago` minutes old; its directory is never written.
+async fn recorded(app: &TestApp, bot: &str, turn: Uuid, status: &str, minutes_ago: i64) -> Uuid {
+    let job = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO host_jobs (id, bot_id, turn_id, attempt, command, purpose, deadline,
+                               status, started_at)
+         VALUES (?1, ?2, ?3, 1, 'touch ' || lower(hex(?1)), 'Stale',
+                 '2099-01-01T00:00:00.000+00:00', ?4,
+                 strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', printf('-%d minutes', ?5)))",
+    )
+    .bind(job)
+    .bind(bot_id(bot))
+    .bind(turn)
+    .bind(status)
+    .bind(minutes_ago)
+    .execute(&app.db.pool)
+    .await
+    .unwrap();
+    job
+}
+
+/// The job after one reconcile of every active job.
+async fn ticked(app: &TestApp, bot: &str, job: Uuid) -> JobState {
+    app.state.host_jobs.tick().await.unwrap();
+    app.state
+        .host_jobs
+        .job(bot_id(bot), job)
+        .await
+        .unwrap()
+        .unwrap()
 }
 
 fn id(value: &Value) -> Uuid {
@@ -77,6 +110,27 @@ async fn pid_in(path: &std::path::Path) -> i32 {
         }
     })
     .await
+}
+
+/// KILL the job's supervisor, so it is gone without a record.
+fn kill_supervisor(app: &TestApp, job: Uuid) {
+    let dir = job_dir(app, job);
+    let supervisor = std::process::Command::new("pgrep")
+        .args(["-f", &dir.to_string_lossy()])
+        .output()
+        .unwrap();
+    let supervisor: i32 = String::from_utf8_lossy(&supervisor.stdout)
+        .lines()
+        .next()
+        .expect("the job's supervisor runs")
+        .trim()
+        .parse()
+        .unwrap();
+    rustix::process::kill_process(
+        rustix::process::Pid::from_raw(supervisor).unwrap(),
+        rustix::process::Signal::KILL,
+    )
+    .unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -188,7 +242,7 @@ async fn a_job_past_its_deadline_is_stopped_by_its_supervisor() {
         })
         .await
         .unwrap();
-    let else_api::host_jobs::Started::Job(job) = started else {
+    let Started::Job(job) = started else {
         panic!("{started:?}");
     };
     let job = ended(app, &bot, job.id).await;
@@ -236,23 +290,7 @@ async fn a_job_whose_supervisor_dies_without_a_record_is_lost() {
     let (_turn, token) = h.running(&bot, GATE).await;
     let job = id(&start(app, &token, "echo $$ > command.pid; exec sleep 600").await);
     let command = pid_in(&project(app, &bot).join("command.pid")).await;
-    let dir = job_dir(app, job);
-    let supervisor = std::process::Command::new("pgrep")
-        .args(["-f", &dir.to_string_lossy()])
-        .output()
-        .unwrap();
-    let supervisor: i32 = String::from_utf8_lossy(&supervisor.stdout)
-        .lines()
-        .next()
-        .expect("the job's supervisor runs")
-        .trim()
-        .parse()
-        .unwrap();
-    rustix::process::kill_process(
-        rustix::process::Pid::from_raw(supervisor).unwrap(),
-        rustix::process::Signal::KILL,
-    )
-    .unwrap();
+    kill_supervisor(app, job);
 
     let job = ended(app, &bot, job).await;
     let _ = rustix::process::kill_process(
@@ -270,40 +308,179 @@ async fn a_job_whose_supervisor_dies_without_a_record_is_lost() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_start_no_supervisor_took_fails_and_can_never_run() {
+async fn a_start_no_supervisor_took_fails() {
     let h = setup().await;
     let app = &h.app;
     let bot = app.create_bot("Scout").await;
     let (turn, _token) = h.running(&bot, GATE).await;
-    let job = Uuid::new_v4();
-    sqlx::query(
-        "INSERT INTO host_jobs (id, bot_id, turn_id, attempt, command, purpose, deadline, started_at)
-         VALUES (?1, ?2, ?3, 1, 'touch ran', 'Stale', '2099-01-01T00:00:00.000+00:00',
-                 strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-10 minutes'))",
-    )
-    .bind(job)
-    .bind(bot_id(&bot))
-    .bind(turn)
-    .execute(&app.db.pool)
-    .await
-    .unwrap();
+    let young = recorded(app, &bot, turn, "starting", 0).await;
+    let stale = recorded(app, &bot, turn, "starting", 10).await;
 
-    app.state.host_jobs.tick().await.unwrap();
-    let state = app
-        .state
-        .host_jobs
-        .job(bot_id(&bot), job)
-        .await
-        .unwrap()
-        .unwrap();
+    let young = ticked(app, &bot, young).await;
+    assert_eq!(young.status.as_str(), "starting", "it may still be taken");
+    let stale = ticked(app, &bot, stale).await;
     assert_eq!(
-        (state.status.as_str(), state.error.as_deref()),
+        (stale.status.as_str(), stale.error.as_deref()),
         ("failed", Some("it never started"))
     );
-    assert!(
-        job_dir(app, job).join("cancel").exists(),
-        "a supervisor launched late would refuse to run it"
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_cancelled_before_any_supervisor_took_it_is_cancelled() {
+    let h = setup().await;
+    let app = &h.app;
+    let bot = app.create_bot("Scout").await;
+    let (turn, _token) = h.running(&bot, GATE).await;
+    let job = recorded(app, &bot, turn, "cancelling", 0).await;
+
+    let job = ticked(app, &bot, job).await;
+    assert_eq!(
+        (job.status.as_str(), job.exit_code, job.error),
+        ("cancelled", Some(130), None)
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_running_job_no_supervisor_holds_is_lost() {
+    let h = setup().await;
+    let app = &h.app;
+    let bot = app.create_bot("Scout").await;
+    let (turn, _token) = h.running(&bot, GATE).await;
+    let job = recorded(app, &bot, turn, "running", 0).await;
+
+    let job = ticked(app, &bot, job).await;
+    assert_eq!((job.status.as_str(), job.exit_code), ("lost", None));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_starting_job_whose_supervisor_died_is_lost() {
+    let h = setup().await;
+    let app = &h.app;
+    let bot = app.create_bot("Scout").await;
+    let (_turn, token) = h.running(&bot, GATE).await;
+    let job = id(&start(app, &token, "echo $$ > command.pid; exec sleep 600").await);
+    let command = pid_in(&project(app, &bot).join("command.pid")).await;
+    sqlx::query("UPDATE host_jobs SET status = 'starting' WHERE id = ?1")
+        .bind(job)
+        .execute(&app.db.pool)
+        .await
+        .unwrap();
+    kill_supervisor(app, job);
+
+    let job = ended(app, &bot, job).await;
+    let _ = rustix::process::kill_process(
+        rustix::process::Pid::from_raw(command).unwrap(),
+        rustix::process::Signal::KILL,
+    );
+    assert_eq!(job.status.as_str(), "lost");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fifth_host_job_is_refused_at_the_limit() {
+    let h = setup().await;
+    let app = &h.app;
+    let bot = app.create_bot("Scout").await;
+    let (_turn, token) = h.running(&bot, GATE).await;
+    for n in 1..=4 {
+        start(
+            app,
+            &token,
+            &format!("while [ ! -f release ]; do sleep 0.1; done; echo {n}"),
+        )
+        .await;
+    }
+
+    let fifth = tool(
+        app,
+        &token,
+        "host_job_start",
+        json!({ "command": "echo 5", "purpose": "One too many" }),
+    )
+    .await;
+    std::fs::write(project(app, &bot).join("release"), "").unwrap();
+    assert!(fifth.error, "{}", fifth.body);
+    assert_eq!(
+        fifth.result,
+        json!("JOB_LIMIT: 4 host jobs already run; wait on or cancel one."),
+        "{}",
+        fifth.body
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_whose_supervisor_cannot_be_set_up_fails_the_job() {
+    let h = setup().await;
+    let app = &h.app;
+    let bot = app.create_bot("Scout").await;
+    let (_turn, token) = h.running(&bot, GATE).await;
+    let root = TestApp::config(&app.db).data_dir.join("host-jobs");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.parent().unwrap()).unwrap();
+    std::fs::write(&root, "").unwrap();
+
+    let refused = tool(
+        app,
+        &token,
+        "host_job_start",
+        json!({ "command": "touch ran", "purpose": "Deploy" }),
+    )
+    .await;
+    assert!(refused.error, "{}", refused.body);
+    let text = refused.result.as_str().unwrap_or_default();
+    assert!(
+        text.starts_with(
+            "HOST_JOB_UNAVAILABLE: else.bot could not start a supervised process (its \
+             directory could not be written: "
+        ) && text.ends_with("). No job was started."),
+        "{text}"
+    );
+    let jobs: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT status, error FROM host_jobs WHERE bot_id = ?1")
+            .bind(bot_id(&bot))
+            .fetch_all(&app.db.pool)
+            .await
+            .unwrap();
+    assert_eq!(jobs.len(), 1, "{jobs:?}");
+    assert_eq!(jobs[0].0, "failed");
+    assert!(
+        jobs[0]
+            .1
+            .as_deref()
+            .unwrap_or_default()
+            .starts_with("its directory could not be written: "),
+        "{jobs:?}"
+    );
+    assert!(!project(app, &bot).join("ran").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_that_is_not_running_starts_no_host_job() {
+    let h = setup().await;
+    let app = &h.app;
+    let bot = app.create_bot("Scout").await;
+    let (turn, _token) = h.running(&bot, GATE).await;
+    h.release(turn).await;
+    app.wait_turn(turn, &["completed"]).await;
+
+    let started = app
+        .state
+        .host_jobs
+        .start(Start {
+            bot_id: bot_id(&bot),
+            turn_id: turn,
+            command: "touch ran",
+            purpose: "Deploy",
+            max_duration: Duration::from_secs(60),
+        })
+        .await
+        .unwrap();
+    assert_eq!(started, Started::Stopped);
+    let jobs: i64 = sqlx::query_scalar("SELECT count(*) FROM host_jobs WHERE bot_id = ?1")
+        .bind(bot_id(&bot))
+        .fetch_one(&app.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(jobs, 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]

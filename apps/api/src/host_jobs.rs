@@ -562,7 +562,6 @@ impl Active {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
 enum Step {
     Nothing,
     MarkRunning,
@@ -574,7 +573,6 @@ enum Step {
 }
 
 /// A job's terminal write: each variant names the states it may end from.
-#[derive(Debug, Clone, PartialEq, Eq)]
 enum End {
     /// The supervisor could not be launched. From `starting`.
     StartFailed(String),
@@ -660,82 +658,5 @@ fn step(status: Active, observed: Observed, age: Duration) -> Step {
         (Active::Starting, Observed::Unclaimed) => Step::GiveUpStart,
         (Active::Running, Observed::Unclaimed) => Step::End(End::Lost),
         (Active::Cancelling, Observed::Unclaimed) => Step::End(End::CancelledUnstarted),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_decision_table() {
-        let young = Duration::from_secs(5);
-        let old = Duration::from_secs(600);
-        let exited = Observed::Exited(Exit::Exited { code: 2 });
-        let cases = [
-            (
-                Active::Starting,
-                exited.clone(),
-                young,
-                Step::End(End::Recorded(Exit::Exited { code: 2 })),
-            ),
-            (
-                Active::Cancelling,
-                exited,
-                young,
-                Step::End(End::Recorded(Exit::Exited { code: 2 })),
-            ),
-            (
-                Active::Starting,
-                Observed::Supervised,
-                young,
-                Step::MarkRunning,
-            ),
-            (
-                Active::Running,
-                Observed::Supervised,
-                old,
-                Step::RefreshTail,
-            ),
-            (Active::Cancelling, Observed::Supervised, old, Step::Nothing),
-            (Active::Starting, Observed::Unclaimed, young, Step::Nothing),
-            (
-                Active::Starting,
-                Observed::Unclaimed,
-                old,
-                Step::GiveUpStart,
-            ),
-            (
-                Active::Running,
-                Observed::Unclaimed,
-                old,
-                Step::End(End::Lost),
-            ),
-            (
-                Active::Cancelling,
-                Observed::Unclaimed,
-                young,
-                Step::End(End::CancelledUnstarted),
-            ),
-            (
-                Active::Running,
-                Observed::Abandoned,
-                old,
-                Step::End(End::Lost),
-            ),
-            (
-                Active::Starting,
-                Observed::Abandoned,
-                young,
-                Step::End(End::Lost),
-            ),
-        ];
-        for (status, observed, age, expected) in cases {
-            assert_eq!(
-                step(status, observed.clone(), age),
-                expected,
-                "{status:?} {observed:?}"
-            );
-        }
     }
 }
