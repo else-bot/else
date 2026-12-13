@@ -1,4 +1,5 @@
 use super::*;
+use send::smtp_failure;
 use session::Socket;
 use std::sync::Mutex;
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -1738,7 +1739,7 @@ async fn send_prepared_appends_sent_copy_only_after_smtp_accepts() {
         };
         let message = compose(&config.address, &draft, None).unwrap();
         let mut phase = SendPhase::Prepare;
-        let result = send_prepared_with(
+        let result = send_prepared(
             &config,
             &auth(),
             &draft,

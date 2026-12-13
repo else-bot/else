@@ -1,9 +1,11 @@
 mod mime;
+mod send;
 mod session;
 mod watch;
 
 use mime::{ThreadHeaders, addresses, compose, compose_forward, reply, smtp_address, thread};
-use session::{Imap, Smtp};
+use send::{send, send_prepared};
+use session::{Imap, Smtp, tls_connector};
 use watch::{scan, wait_for_mail};
 
 use std::borrow::Cow;
@@ -483,7 +485,7 @@ impl MailTransport for Pimalaya {
         cursor: &Cursor,
         stop: CancellationToken,
     ) -> Result<(), MailError> {
-        wait_for_mail(&config.imap, auth, cursor, stop, &session::tls_connector()?).await
+        wait_for_mail(&config.imap, auth, cursor, stop, &tls_connector()?).await
     }
 }
 
@@ -647,7 +649,7 @@ async fn execute(
                 .ok_or_else(|| MailError::new(MailErrorCode::InvalidEmailMessage))?;
             let draft = mime::forward(&parsed, to.clone(), body);
             let bytes = compose_forward(&config.address, &draft, &raw)?;
-            send_prepared(config, auth, &draft, bytes, phase).await
+            send_prepared(config, auth, &draft, bytes, phase, &tls_connector()?).await
         }
         MailCommand::CreateFolder { folder } => {
             client.create(mailbox(folder)?).await.map_err(failure)?;
@@ -832,107 +834,6 @@ fn nstring(value: &io_imap::types::core::NString<'_>) -> Option<String> {
             .collect()
     })
 }
-async fn send(
-    config: &MailConfig,
-    auth: &Auth,
-    draft: &Draft,
-    reply: Option<ThreadHeaders>,
-    phase: &mut SendPhase,
-) -> Result<Value, MailError> {
-    let message = compose(&config.address, draft, reply)?;
-    send_prepared(config, auth, draft, message, phase).await
-}
-
-async fn send_prepared(
-    config: &MailConfig,
-    auth: &Auth,
-    draft: &Draft,
-    message: Vec<u8>,
-    phase: &mut SendPhase,
-) -> Result<Value, MailError> {
-    send_prepared_with(
-        config,
-        auth,
-        draft,
-        message,
-        phase,
-        &session::tls_connector()?,
-    )
-    .await
-}
-
-async fn send_prepared_with(
-    config: &MailConfig,
-    auth: &Auth,
-    draft: &Draft,
-    message: Vec<u8>,
-    phase: &mut SendPhase,
-    connector: &TlsConnector,
-) -> Result<Value, MailError> {
-    let from = SmtpReversePath::SmtpMailbox(smtp_address(&config.address)?);
-    let recipients = draft
-        .to
-        .iter()
-        .chain(&draft.cc)
-        .chain(&draft.bcc)
-        .map(|a| smtp_address(a).map(SmtpForwardPath))
-        .collect::<Result<Vec<_>, _>>()?;
-    let recipient_count = recipients.len();
-    *phase = SendPhase::Connect;
-    let mut client = timeout(
-        COMMAND_TIMEOUT,
-        Smtp::connect(&config.smtp, auth, connector),
-    )
-    .await
-    .map_err(|_| MailError::new(MailErrorCode::MailTimeout))??;
-    client
-        .transmit(from, recipients, message.clone(), phase)
-        .await
-        .map_err(smtp_failure)?;
-    let _ = client.quit().await;
-    drop(client);
-    tracing::debug!(
-        bytes = message.len(),
-        attachments = draft.attachments.len(),
-        recipients = recipient_count,
-        "SMTP server accepted outgoing message"
-    );
-    let sent_copy_saved = if matches!(config.provider, Provider::Gmail | Provider::Microsoft) {
-        None
-    } else {
-        let saved = async {
-            let mut imap = timeout(
-                COMMAND_TIMEOUT,
-                Imap::connect(&config.imap, auth, connector),
-            )
-            .await
-            .map_err(|_| MailError::new(MailErrorCode::MailTimeout))??;
-            imap.append(
-                mailbox(&config.sent_folder)?,
-                &message,
-                ImapMessageAppendOptions {
-                    flags: vec![Flag::Seen],
-                    ..Default::default()
-                },
-            )
-            .await
-            .map_err(failure)?;
-            let _ = imap.logout().await;
-            Ok::<_, MailError>(())
-        }
-        .await;
-        if let Err(error) = &saved {
-            tracing::warn!(
-                code = error.code.as_str(),
-                reason = %error.reason(),
-                "saving Sent copy after SMTP acceptance failed"
-            );
-        }
-        Some(saved.is_ok())
-    };
-    Ok(json!({"sent":true, "sent_copy_saved":sent_copy_saved}))
-}
-
 /// Error text with no line breaks or control bytes, bounded. Only for
 /// errors that never quote a message: TLS and I/O.
 fn safe_text(error: &impl std::fmt::Display) -> String {
@@ -974,29 +875,6 @@ fn io_failure(error: io::Error) -> MailError {
         ),
     };
     MailError::new(code).cause(cause)
-}
-
-/// An SMTP failure. A refusal keeps only the server's reply code: its
-/// text can quote the message.
-fn smtp_failure(error: SmtpClientError) -> MailError {
-    use io_smtp::rfc5321::{mail::SmtpMailError, rcpt::SmtpRcptError};
-    let refused = |what: &str, code: u16| {
-        MailError::new(MailErrorCode::MailRejected)
-            .cause(format!("the mail server refused {what} with code {code}"))
-    };
-    match error {
-        SmtpClientError::Io(error) => io_failure(error),
-        SmtpClientError::Mail(SmtpMailError::Rejected { code, .. }) => refused("the sender", code),
-        SmtpClientError::Rcpt(SmtpRcptError::Rejected { code, .. }) => refused("a recipient", code),
-        SmtpClientError::Data(SmtpDataError::CommandRejected { code, .. }) => {
-            refused("to take the message", code)
-        }
-        SmtpClientError::Data(SmtpDataError::BodyRejected { code, .. }) => {
-            refused("the message", code)
-        }
-        _ => MailError::new(MailErrorCode::MailTransportFailed)
-            .cause("the mail server's reply was not understood"),
-    }
 }
 
 #[cfg(test)]

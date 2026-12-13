@@ -155,12 +155,17 @@ pub(super) struct Imap {
 }
 impl Imap {
     pub(super) async fn open(endpoint: &Endpoint, auth: &Auth) -> Result<Self, MailError> {
-        timeout(
-            COMMAND_TIMEOUT,
-            Self::connect(endpoint, auth, &tls_connector()?),
-        )
-        .await
-        .map_err(|_| MailError::new(MailErrorCode::MailTimeout))?
+        Self::open_with(endpoint, auth, &tls_connector()?).await
+    }
+    /// `connect`, bounded by `COMMAND_TIMEOUT`.
+    pub(super) async fn open_with(
+        endpoint: &Endpoint,
+        auth: &Auth,
+        connector: &TlsConnector,
+    ) -> Result<Self, MailError> {
+        timeout(COMMAND_TIMEOUT, Self::connect(endpoint, auth, connector))
+            .await
+            .map_err(|_| MailError::new(MailErrorCode::MailTimeout))?
     }
     pub(super) async fn connect(
         endpoint: &Endpoint,
@@ -275,12 +280,17 @@ pub(super) struct Smtp {
 }
 impl Smtp {
     pub(super) async fn open(endpoint: &Endpoint, auth: &Auth) -> Result<Self, MailError> {
-        timeout(
-            COMMAND_TIMEOUT,
-            Self::connect(endpoint, auth, &tls_connector()?),
-        )
-        .await
-        .map_err(|_| MailError::new(MailErrorCode::MailTimeout))?
+        Self::open_with(endpoint, auth, &tls_connector()?).await
+    }
+    /// `connect`, bounded by `COMMAND_TIMEOUT`.
+    pub(super) async fn open_with(
+        endpoint: &Endpoint,
+        auth: &Auth,
+        connector: &TlsConnector,
+    ) -> Result<Self, MailError> {
+        timeout(COMMAND_TIMEOUT, Self::connect(endpoint, auth, connector))
+            .await
+            .map_err(|_| MailError::new(MailErrorCode::MailTimeout))?
     }
     pub(super) async fn connect(
         endpoint: &Endpoint,
