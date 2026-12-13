@@ -50,7 +50,12 @@ where
         Err(err) => return refused(err.into()),
     };
     let ended = |status: JobStatus, mut result: Value| -> ToolResult {
-        result["next"] = json!("The job already ended; nothing waits. Continue with this result.");
+        const ENDED: &str = "The job already ended; nothing waits. Continue with this result.";
+        // The job's own hint, such as why a lost job needs checking, stays.
+        result["next"] = json!(match result["next"].as_str() {
+            Some(hint) => format!("{hint} {ENDED}"),
+            None => ENDED.to_owned(),
+        });
         let log = format!("{tool} wait {id}: already {status}");
         Ok(Done::json(result).logged(log))
     };

@@ -439,3 +439,46 @@ async fn the_owner_stopping_the_wait_cancels_the_host_job() {
     assert!(packet.contains("status=\"stopped\""), "{packet}");
     assert_eq!(ended(app, &bot, job).await.status.as_str(), "cancelled");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn waiting_on_a_lost_job_returns_it_with_the_check_its_effects_hint() {
+    let h = setup().await;
+    let app = &h.app;
+    let bot = app.create_bot("Scout").await;
+    let (turn, token) = h.running(&bot, GATE).await;
+    let job = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO host_jobs (id, bot_id, turn_id, attempt, command, purpose, deadline,
+                               status, finished_at)
+         VALUES (?1, ?2, ?3, 1, 'make deploy', 'Deploy', '2099-01-01T00:00:00.000+00:00',
+                 'lost', strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now'))",
+    )
+    .bind(job)
+    .bind(bot_id(&bot))
+    .bind(turn)
+    .execute(&app.db.pool)
+    .await
+    .unwrap();
+
+    let waited = tool(
+        app,
+        &token,
+        "host_job",
+        json!({ "job_id": job, "wait": true }),
+    )
+    .await
+    .ok()
+    .clone();
+    assert_eq!(
+        (&waited["status"], &waited["next"]),
+        (
+            &json!("lost"),
+            &json!(
+                "Its supervisor is gone without a record; the command may have finished or may \
+                 still run. Check its effects before you run it again. The job already ended; \
+                 nothing waits. Continue with this result."
+            )
+        ),
+        "{waited}"
+    );
+}
