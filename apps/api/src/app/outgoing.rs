@@ -327,13 +327,6 @@ impl Platform {
         }
     }
 
-    fn needs_destination(self) -> bool {
-        match self {
-            Self::X => false,
-            Self::Telegram | Self::Discord | Self::WhatsApp | Self::GitHub => true,
-        }
-    }
-
     /// The attachments one message accepts. X takes up to four pictures;
     /// Telegram photos and Discord uploads cap at 10 MB.
     pub fn file_rules(self) -> FileRules {
@@ -543,6 +536,17 @@ pub enum Content {
     Message(Message),
 }
 
+/// How an approved draft goes out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Route {
+    /// From its connected account, by `send_draft`.
+    Connected(Uuid),
+    /// From the bot's computer, which alone holds the GitHub sign-in.
+    GitHub(github::Target),
+    /// With the bot's own tools, then `report_draft_send`.
+    OwnTools,
+}
+
 /// The owner's text for a draft, as last shown to them; an omitted field
 /// keeps the saved text.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -637,17 +641,18 @@ impl Content {
         }
     }
 
-    /// How to send draft `id` when its channel needs more than sending its
-    /// text with the bot's own tools.
-    pub fn send_steps(&self, id: Uuid) -> Option<String> {
-        let Self::Message(message) = self else {
-            return None;
-        };
-        if message.platform != Platform::GitHub {
-            return None;
+    pub fn route(&self) -> Route {
+        if let Some(account) = self.account() {
+            return Route::Connected(account);
         }
-        let target = github::Target::parse(message.destination.as_deref()?)?;
-        Some(target.steps(id, &message.attachments))
+        match self {
+            Self::Message(message) if message.platform == Platform::GitHub => message
+                .destination
+                .as_deref()
+                .and_then(github::Target::parse)
+                .map_or(Route::OwnTools, Route::GitHub),
+            _ => Route::OwnTools,
+        }
     }
 
     /// The connected account an email goes from, if any.
@@ -937,16 +942,12 @@ impl Message {
             .and_then(|p| p.parse::<Platform>().ok())
             .ok_or("platform is x, telegram, discord, whatsapp or github")?;
         let destination = handle(args, "destination")?;
-        let github = match platform {
-            Platform::GitHub => Some(
-                destination
-                    .as_deref()
-                    .and_then(github::Target::parse)
-                    .ok_or(github::DESTINATION)?,
-            ),
-            _ => None,
-        };
-        if platform.needs_destination() && destination.is_none() {
+        // A GitHub post's target check names its destination.
+        let chat = matches!(
+            platform,
+            Platform::Telegram | Platform::Discord | Platform::WhatsApp
+        );
+        if chat && destination.is_none() {
             return Err("a social message needs its destination chat or channel");
         }
         let account_id = args
@@ -977,8 +978,8 @@ impl Message {
             return Err("a task needs the account it sends from: account or account_id");
         }
         let body = body(args["body"].as_str().ok_or("body is text")?)?;
-        if let Some(target) = github {
-            target.check(&body)?;
+        if platform == Platform::GitHub {
+            github::check(destination.as_deref(), &body)?;
         }
         Ok(Self {
             platform,
@@ -1314,7 +1315,7 @@ mod tests {
         assert_eq!(comment.platform, Platform::GitHub);
         assert_eq!(
             Message::parse(&json!({ "platform": "github", "body": "x" })),
-            Err(github::DESTINATION)
+            Err(github::Target::DESTINATION)
         );
         for (key, bad) in [
             ("destination", json!("else-bot")),

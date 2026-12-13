@@ -594,7 +594,7 @@ fn questions_block(input: &TurnInput) -> String {
 }
 
 fn drafts_block(input: &TurnInput) -> String {
-    use crate::app::outgoing::{Content, Status};
+    use crate::app::outgoing::{Content, Route, Status, github};
     if input.outgoing_drafts.is_empty() {
         return String::new();
     }
@@ -609,19 +609,18 @@ fn drafts_block(input: &TurnInput) -> String {
             Content::Email(_) => "draft_email",
             Content::Message(_) => "draft_message",
         };
-        let send = if note.content.account().is_some() {
-            format!(
+        let route = note.content.route();
+        let send = match &route {
+            Route::Connected(_) => format!(
                 "send it now with send_draft and draft_id \"{id}\"; else.bot sends exactly this \
                  email once from its connected account and records the result."
-            )
-        } else if let Some(steps) = note.content.send_steps(id) {
-            steps
-        } else {
-            format!(
+            ),
+            Route::GitHub(target) => github::steps(target, id, note.content.files()),
+            Route::OwnTools => format!(
                 "send exactly this {noun} now, once (a computer tool with effect external and \
                  approved_draft \"{id}\", or start_draft_send and then your host tools), then \
                  call report_draft_send."
-            )
+            ),
         };
         let next = match (note.status, note.decided, note.in_context) {
             (Status::Approved, true, _) => format!("The owner approved it on its card: {send}"),
@@ -629,7 +628,7 @@ fn drafts_block(input: &TurnInput) -> String {
                 "The owner discarded it on its card: do not send it.".to_owned()
             }
             (Status::Approved, _, _) => format!("Approved for this request: {send}"),
-            (Status::Sending, _, _) if note.content.account().is_some() => format!(
+            (Status::Sending, _, _) if matches!(route, Route::Connected(_)) => format!(
                 "Its send started: call send_draft with draft_id \"{id}\" to read the result; \
                  it never sends twice."
             ),
