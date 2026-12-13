@@ -218,6 +218,7 @@ async fn imap_fixture_serving(start_tls: bool, uid_next: u32, raw: Vec<u8>) -> I
                     format!("* 1 EXPUNGE\r\n{tag} OK expunged\r\n")
                 } else if upper == "IDLE" {
                     write.write_all(b"+ idling\r\n").await.unwrap();
+                    write.flush().await.unwrap();
                     if let Some(ready) = ready.take() {
                         let _ = ready.send(());
                     }
@@ -229,7 +230,10 @@ async fn imap_fixture_serving(start_tls: bool, uid_next: u32, raw: Vec<u8>) -> I
                     panic!("unexpected fixture command {command}")
                 }
             };
-            if write.write_all(response.as_bytes()).await.is_err() {
+            // rustls keeps what a full socket would not take until a flush,
+            // and the client reads a large literal while this waits for its
+            // next command.
+            if write.write_all(response.as_bytes()).await.is_err() || write.flush().await.is_err() {
                 break;
             }
         }
