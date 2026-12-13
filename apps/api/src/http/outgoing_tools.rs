@@ -344,15 +344,8 @@ async fn social_destination(
         message.destination.as_mut(),
         &state.socials,
     ) {
-        let connection = crate::socials::store::connection(&state.db, account)
-            .await
-            .map_err(|e| Refusal::text(e.to_string()))?;
-        connection
-            .state
-            .usable(connection.health)
-            .map_err(|e| Refusal::text(e.to_string()))?;
         *destination = socials
-            .resolve(account, grant.bot_id, grant.turn_id, destination)
+            .resolve_usable(account, grant.bot_id, grant.turn_id, destination)
             .await
             .map_err(|e| Refusal::text(e.to_string()))?;
     }
