@@ -11,6 +11,7 @@ import check from "../../assets/icons/check.svg";
 import chevronDown from "../../assets/icons/chevron-down.svg";
 import chevronUp from "../../assets/icons/chevron-up.svg";
 import ellipsis from "../../assets/icons/ellipsis.svg";
+import externalLink from "../../assets/icons/external-link.svg";
 import chevronLeft from "../../assets/icons/chevron-left.svg";
 import chevronRight from "../../assets/icons/chevron-right.svg";
 import clock from "../../assets/icons/clock.svg";
@@ -70,6 +71,8 @@ const ICONS = {
   "chevron-up": chevronUp,
   // A row's actions menu (Details: a routine's).
   ellipsis,
+  // A waiting job's link, such as its PR.
+  "external-link": externalLink,
   "chevron-left": chevronLeft,
   "chevron-right": chevronRight,
   clock,
