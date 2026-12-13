@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 
 use super::AppState;
 use super::auth::bearer;
-use crate::app::host_command::{self, Danger};
+use crate::app::host_command::{self, Danger, Flagged};
 use crate::db::owner_questions;
 
 pub async fn pre_tool_use(
@@ -123,12 +123,13 @@ async fn refusal(
     let Some(command) = command else {
         return Some("else.bot could not read this command, so it did not run.".into());
     };
-    host_command::classify(command, project.map(Path::new))?;
+    // Classify before resolving the grant: most commands are not flagged.
+    let flagged = host_command::classify(command, project.map(Path::new))?;
     let grant = match bearer(headers) {
         Some(token) => state.grants.resolve(token).await,
         None => None,
     };
-    gate(state, grant.as_ref(), command, project.map(Path::new)).await
+    blocked(state, grant.as_ref(), command, &flagged).await
 }
 
 /// Why `command` may not run on this machine for `grant`'s turn, or `None`
@@ -141,6 +142,17 @@ pub(crate) async fn gate(
     project: Option<&Path>,
 ) -> Option<String> {
     let flagged = host_command::classify(command, project)?;
+    blocked(state, grant, command, &flagged).await
+}
+
+/// Why the `flagged` `command` may not run for `grant`'s turn, or `None`
+/// when that turn spends an approval of exactly it.
+async fn blocked(
+    state: &AppState,
+    grant: Option<&crate::grants::Grant>,
+    command: &str,
+    flagged: &Flagged,
+) -> Option<String> {
     if let Some(grant) = grant
         && approved(state, grant.turn_id, command, flagged.danger).await
         && state.grants.holds(grant).await
