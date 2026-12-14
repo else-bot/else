@@ -24,7 +24,7 @@ the welcome card offers only the session's server.
 
 `nsh run` (what `scripts/dev.py desktop` uses) is the development session
 with hot reload. Only such a session can be driven with `nsh test --attach`
-(macOS and GPUI hosts, from the same machine); a packaged runner cannot. See
+(macOS and Linux, from the same machine); a packaged runner cannot. See
 [Drive a development session](#drive-a-development-session).
 
 ## macOS arm64
@@ -199,8 +199,12 @@ behavior.
 
 ## Drive a development session
 
-On macOS, `nsh test --attach` drives the window of a running `nsh run`
-session (not a packaged runner) with the same steps and queries as `nsh test`:
+On macOS and Linux, `nsh test --attach` drives the window of a running
+`nsh run` session (not a packaged runner) with the same steps and queries as
+`nsh test`. Run it in `apps/desktop` or name the entry
+(`nsh test apps/desktop/App.tsx --attach`); elsewhere it stops at once with
+`no App.tsx in <dir>`. `--attach=PORT` picks a session by port. `app.type`
+takes a selector and the text: `app.type("Name", "hello")`.
 
 ```sh
 export PATH=$HOME/.nsh-0.9.0/bin:$PATH
@@ -214,8 +218,9 @@ echo 'console.log(app.texts()); await app.press("Connect locally"); await app.sc
 `scripts/dev.py desktop --session NAME` starts that session with the right
 variables. `nsh run` opens a real window on this Mac, so use it only when you own
 the screen; agents verifying in the
-background use [Lume](lume.md). On Linux, `--attach` does not reach the GTK
-host: use the omabox or container drivers above.
+background use [Lume](lume.md). On Linux, run the session in an omabox and
+attach from inside it (`nsh run App.tsx --target linux`), or use the
+container drivers above.
 
 ## Real computers
 
