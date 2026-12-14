@@ -63,16 +63,7 @@ pub fn mcp_prefix() -> String {
 /// Whether `release` (`agy --version`, such as `1.5.26`) is at least
 /// [`MIN_VERSION`], ignoring a pre-release or build suffix.
 pub fn supported(release: &str) -> bool {
-    let numbers = |release: &str| {
-        let core = release
-            .trim()
-            .split(['-', '+', ' '])
-            .next()
-            .unwrap_or_default();
-        let parts: Result<Vec<u32>, _> = core.split('.').map(str::parse).collect();
-        parts.ok().filter(|parts| parts.len() == 3)
-    };
-    numbers(release).is_some_and(|parts| Some(parts) >= numbers(MIN_VERSION))
+    super::cli::version::at_least(release, MIN_VERSION)
 }
 
 /// Whether the CLI's output says it has no usable sign-in.
@@ -383,16 +374,6 @@ fn hooks_json() -> serde_json::Value {
             }],
         },
     })
-}
-
-/// Where every turn runs: a directory only else.bot writes. Antigravity
-/// runs hooks and loads agents, rules, and MCP servers from its workspace
-/// folders, and the bot's project is its computer's `~/work`, which a guest
-/// can write, so the project is never one of them; turns reach it by path.
-pub fn private_workspace(home: &Path) -> std::io::Result<PathBuf> {
-    let dir = home.join("workspace");
-    fs::create_dir_all(&dir)?;
-    Ok(dir)
 }
 
 /// Remove the turn's grant once its attempt has ended.

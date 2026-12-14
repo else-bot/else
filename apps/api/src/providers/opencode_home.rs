@@ -69,12 +69,7 @@ pub fn release(version: &str) -> &str {
 /// Whether `version` is at least [`MIN_VERSION`], ignoring a pre-release
 /// or build suffix.
 pub fn supported(version: &str) -> bool {
-    let numbers = |release: &str| {
-        let core = release.split(['-', '+']).next().unwrap_or_default();
-        let parts: Result<Vec<u32>, _> = core.split('.').map(str::parse).collect();
-        parts.ok().filter(|parts| parts.len() == 3)
-    };
-    numbers(release(version)).is_some_and(|parts| Some(parts) >= numbers(MIN_VERSION))
+    super::cli::version::at_least(release(version), MIN_VERSION)
 }
 
 /// Where a launch's OpenCode account comes from.
@@ -381,15 +376,6 @@ export default {{
 }};
 "#
     )
-}
-
-/// Where every turn runs: a directory only else.bot writes. The bot's
-/// project is its computer's `~/work`, which a guest can write, so it is
-/// never OpenCode's directory; turns reach it by path.
-pub fn private_workspace(home: &Path) -> std::io::Result<PathBuf> {
-    let dir = home.join("workspace");
-    fs::create_dir_all(&dir)?;
-    Ok(dir)
 }
 
 /// The OpenCode session behind else.bot's native session `id`, a UUID.

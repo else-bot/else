@@ -32,6 +32,16 @@ pub fn link_login(dir: &Path, name: &str, source: &Path) -> std::io::Result<()> 
     })
 }
 
+/// Where every turn of a CLI that loads hooks, rules, plugins or MCP
+/// servers from its workspace runs: a directory only else.bot writes. The
+/// bot's project is its computer's `~/work`, which a guest can write, so it
+/// is never the workspace; turns reach it by path.
+pub fn private_workspace(home: &Path) -> std::io::Result<std::path::PathBuf> {
+    let dir = home.join("workspace");
+    fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
 /// The host shell hook for `provider` on the same server as the MCP
 /// endpoint at `url`, naming the bot's project:
 /// `/hooks/v1/<provider>/pre-tool-use?project=<dir>`.

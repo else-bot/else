@@ -176,15 +176,6 @@ impl Adapter for OpenCodeCli {
     const PRODUCT: &'static str = "OpenCode";
     const PROMPT_VERSION: &'static str = PROMPT_VERSION;
 
-    fn tool_tag(&self, tools: ToolSet) -> &'static str {
-        match tools {
-            ToolSet::HostAndElsebot => "tools:host+elsebot-v1",
-            ToolSet::Host => "tools:host",
-            ToolSet::Elsebot => "tools:elsebot-v1",
-            ToolSet::None => "tools:none",
-        }
-    }
-
     /// A host sign-in too close to its end lists only the free models, so
     /// it fails the listing instead: the last full catalog stays, and the
     /// bot's turn names the sign-in step.
@@ -292,7 +283,7 @@ impl Stream for OpenCodeCli {
     }
 
     fn workspace(&self, dirs: &BotDirs, _: ToolSet) -> std::io::Result<PathBuf> {
-        opencode_home::private_workspace(&dirs.provider_home)
+        super::cli::files::private_workspace(&dirs.provider_home)
     }
 
     fn session_exists(&self, _: &Ready<Login>, dirs: &BotDirs, _: &Path, id: &str) -> bool {
@@ -322,13 +313,10 @@ impl Stream for OpenCodeCli {
         let session = opencode_home::session_id(turn.native_id())
             .ok_or("the native session ID is not a UUID")?;
         let project = dirs.project.to_string_lossy();
-        let instructions = format!(
-            "{}\n\nelse.bot's tools are the ones named {}*. End this attempt when one of them \
-             returns parked or pending; the app continues it after the outcome. Your shell and \
-             file tools start in a private scratch directory, where a message's attachments \
-             are; reach your project by its absolute path, {project}.",
-            prompt::instructions(input, &project),
-            opencode_home::mcp_prefix(),
+        let instructions = prompt::scratch_instructions(
+            input,
+            &project,
+            &format!("the ones named {}*", opencode_home::mcp_prefix()),
         );
         let gate = tool_url.and_then(|url| super::cli::files::hook_url(url, ID, &dirs.project));
         let host = match (tools.host(), &gate) {

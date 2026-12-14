@@ -2,6 +2,7 @@ use super::*;
 use crate::app::providers::{Availability, Profile, Provider};
 use crate::app::providers::{FailureCode, Origin};
 use crate::providers::cli::attempt::{Event, Protocol, StopCause, Violation};
+use crate::providers::cli::turn::ToolSet;
 use protocol::Terminal;
 use serde_json::{Value, json};
 use uuid::Uuid;

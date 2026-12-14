@@ -26,3 +26,4 @@ pub mod session;
 pub mod stream;
 pub mod stream_json;
 pub mod turn;
+pub mod version;

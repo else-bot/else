@@ -183,15 +183,6 @@ impl Adapter for AntigravityCli {
     const PRODUCT: &'static str = "Antigravity CLI";
     const PROMPT_VERSION: &'static str = PROMPT_VERSION;
 
-    fn tool_tag(&self, tools: ToolSet) -> &'static str {
-        match tools {
-            ToolSet::HostAndElsebot => "tools:host+elsebot-v1",
-            ToolSet::Host => "tools:host",
-            ToolSet::Elsebot => "tools:elsebot-v1",
-            ToolSet::None => "tools:none",
-        }
-    }
-
     async fn try_gateway(&self, ready: &Ready<Login>, model: &str) -> Result<(), String> {
         ready
             .login
@@ -315,7 +306,7 @@ impl Stream for AntigravityCli {
     }
 
     fn workspace(&self, dirs: &BotDirs, _: ToolSet) -> std::io::Result<PathBuf> {
-        antigravity_home::private_workspace(&dirs.provider_home)
+        super::cli::files::private_workspace(&dirs.provider_home)
     }
 
     fn session_exists(&self, _: &Ready<Login>, dirs: &BotDirs, _: &Path, id: &str) -> bool {
@@ -350,13 +341,10 @@ impl Stream for AntigravityCli {
             None
         };
         let project = dirs.project.to_string_lossy();
-        let instructions = format!(
-            "{}\n\nelse.bot's tools are on the MCP server named {}. End this attempt when one of \
-             them returns parked or pending; the app continues it after the outcome. Your shell \
-             and file tools start in a private scratch directory, where a message's attachments \
-             are; reach your project by its absolute path, {project}.",
-            prompt::instructions(input, &project),
-            crate::app::tools::SERVER_NAME,
+        let instructions = prompt::scratch_instructions(
+            input,
+            &project,
+            &format!("on the MCP server named {}", crate::app::tools::SERVER_NAME),
         );
         // Built before the grant is written, so dropping it on any later
         // failure removes the grant again.

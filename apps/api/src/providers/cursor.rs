@@ -269,15 +269,6 @@ impl Adapter for CursorCli {
         cursor_home::signed_out(ready.login.file.as_deref()).then(|| cursor_home::SIGNED_OUT.into())
     }
 
-    fn tool_tag(&self, tools: ToolSet) -> &'static str {
-        match tools {
-            ToolSet::HostAndElsebot => "tools:host+elsebot-v1",
-            ToolSet::Host => "tools:host",
-            ToolSet::Elsebot => "tools:elsebot-v1",
-            ToolSet::None => "tools:none",
-        }
-    }
-
     async fn list_models(&self, ready: &Ready<Login>) -> Result<Vec<Listed>, String> {
         // Listing runs no agent, so it reads the host login where it is.
         let mut env = vec![("NO_COLOR".to_owned(), "1".to_owned())];
