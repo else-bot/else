@@ -297,3 +297,77 @@ async fn antigravity_approves_a_delete_only_in_the_directory_it_named() {
     );
     assert_eq!(ask(elsewhere.clone()).await["decision"], "allow");
 }
+
+async fn opencode_hook(
+    app: &TestApp,
+    token: Option<&str>,
+    command: &str,
+    workdir: Option<&str>,
+) -> Value {
+    let reply = app
+        .call(
+            "POST",
+            "/hooks/v1/opencode/pre-tool-use?project=/srv/bots/dev/project",
+            Some(json!({ "command": command, "workdir": workdir })),
+            token,
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    reply.body
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn opencode_runs_a_delete_once_per_approval_of_the_directory_it_names() {
+    let h = harness(TestApp::builder()).await;
+    let app = &h.app;
+    let main = app.main_bot().await;
+    let (_, token) = h
+        .running(&main, &format!("{GATE} Delete build in /home/me"))
+        .await;
+    let allow = json!({ "decision": "allow" });
+    assert_eq!(
+        opencode_hook(
+            app,
+            Some(&token),
+            "rm -rf build",
+            Some("/srv/bots/dev/project/app")
+        )
+        .await,
+        allow
+    );
+    let outside = opencode_hook(app, Some(&token), "rm -rf build", Some("/home/me")).await;
+    assert_eq!(outside["decision"], "deny", "{outside}");
+    assert!(
+        outside["reason"]
+            .as_str()
+            .unwrap()
+            .contains("```\ncd /home/me && rm -rf build\n```"),
+        "the card must name the directory: {outside}"
+    );
+    let ran = tool(
+        app,
+        &token,
+        "ask_permission",
+        json!({
+            "kind": "destructive", "action": "cd /home/me && rm -rf build",
+            "authorization": "Delete build in /home/me"
+        }),
+    )
+    .await
+    .result;
+    assert_eq!(ran["status"], "approved", "{ran}");
+    assert_eq!(
+        opencode_hook(app, Some(&token), "rm -rf build", Some("/home/me")).await,
+        allow
+    );
+    assert_eq!(
+        opencode_hook(app, Some(&token), "rm -rf build", Some("/home/me")).await["decision"],
+        "deny",
+        "one approval runs the command once"
+    );
+    assert_eq!(
+        opencode_hook(app, None, "mkfs.ext4 /dev/sdb", None).await["decision"],
+        "deny",
+        "no grant approves nothing"
+    );
+}

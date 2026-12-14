@@ -1,0 +1,2 @@
+{"type":"step_start","timestamp":1797226585040,"sessionID":"ses_d8cf2a593ffei1uY22edqxKTgK","part":{"id":"prt_2730d5bd00017HfVUpv5tBrvAf","sessionID":"ses_d8cf2a593ffei1uY22edqxKTgK","messageID":"msg_2730d5bba001ifufE3YZ9HrUtY","type":"step-start"}}
+{"type":"error","timestamp":1797226585051,"sessionID":"ses_d8cf2a593ffei1uY22edqxKTgK","error":{"type":"provider.auth","message":"fake 401","status":401,"response":{"body":"{\"error\": {\"message\": \"fake 401\", \"type\": \"server_error\"}}"}}}

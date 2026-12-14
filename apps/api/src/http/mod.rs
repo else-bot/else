@@ -208,6 +208,10 @@ pub fn router(config: &Config, state: Arc<AppState>) -> Router {
             "/hooks/v1/antigravity/pre-tool-use",
             axum::routing::post(host_hook::antigravity_pre_tool_use),
         )
+        .route(
+            "/hooks/v1/opencode/pre-tool-use",
+            axum::routing::post(host_hook::opencode_pre_tool_use),
+        )
         .nest("/v1", v1)
         .nest(
             "/tools/v1",

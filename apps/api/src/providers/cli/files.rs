@@ -31,3 +31,18 @@ pub fn link_login(dir: &Path, name: &str, source: &Path) -> std::io::Result<()> 
         let _ = fs::remove_file(&temp);
     })
 }
+
+/// The host shell hook for `provider` on the same server as the MCP
+/// endpoint at `url`, naming the bot's project:
+/// `/hooks/v1/<provider>/pre-tool-use?project=<dir>`.
+pub fn hook_url(url: &str, provider: &str, project: &Path) -> Option<String> {
+    const PATH: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+        .remove(b'/')
+        .remove(b'-')
+        .remove(b'_')
+        .remove(b'.');
+    let project = project.to_string_lossy();
+    let project = percent_encoding::utf8_percent_encode(&project, PATH);
+    url.strip_suffix("/tools/v1/mcp")
+        .map(|base| format!("{base}/hooks/v1/{provider}/pre-tool-use?project={project}"))
+}

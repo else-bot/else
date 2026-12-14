@@ -49,13 +49,15 @@ pub const DEFINITIONS: &[&Definition] = &[
     &super::grok::DEFINITION,
     &super::cursor::DEFINITION,
     &super::antigravity::DEFINITION,
+    &super::opencode::DEFINITION,
 ];
 
 pub fn find(id: &str) -> Option<&'static Definition> {
     DEFINITIONS.iter().copied().find(|d| d.id == id)
 }
 
-/// Provider IDs as prose: `codex, claude, grok, cursor, or antigravity`.
+/// Provider IDs as prose: `codex, claude, grok, cursor, antigravity, or
+/// opencode`.
 pub fn id_list() -> String {
     match DEFINITIONS.split_last() {
         Some((last, [])) => last.id.to_owned(),
@@ -178,6 +180,9 @@ mod tests {
         ids.sort();
         ids.dedup();
         assert_eq!(ids.len(), DEFINITIONS.len());
-        assert_eq!(id_list(), "codex, claude, grok, cursor, or antigravity");
+        assert_eq!(
+            id_list(),
+            "codex, claude, grok, cursor, antigravity, or opencode"
+        );
     }
 }

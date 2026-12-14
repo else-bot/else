@@ -50,6 +50,7 @@ mod memory;
 mod memory_summary;
 mod memory_tree;
 mod onboarding;
+mod opencode_cli;
 mod outgoing_drafts;
 mod owner_notices;
 mod owner_questions;

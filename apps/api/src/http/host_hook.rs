@@ -11,7 +11,8 @@
 //!
 //! Managed Claude Code settings that disable non-managed hooks also disable
 //! this one; such a host is prompt-only, like Codex, Cursor and Grok.
-//! Antigravity's command hook posts to its own route in its own format.
+//! Antigravity's command hook and OpenCode's gate plugin post to their own
+//! routes in their own formats.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -47,10 +48,7 @@ pub async fn pre_tool_use(
 /// The same gate for Antigravity's `run_command`, in its hook format:
 /// `POST /hooks/v1/antigravity/pre-tool-use?project=<dir>`. Antigravity
 /// runs command hooks, so the bot's hook script posts the event here and
-/// denies on its own when the API does not answer. A command runs in the
-/// tool's `Cwd`, or else in else.bot's private directory for the bot. A
-/// `Cwd` is checked, and approved, as part of the command, `cd <dir> &&
-/// <command>`, so an approval covers the one directory it names.
+/// denies on its own when the API does not answer.
 pub async fn antigravity_pre_tool_use(
     State(state): State<Arc<AppState>>,
     Query(at): Query<Project>,
@@ -58,33 +56,71 @@ pub async fn antigravity_pre_tool_use(
     Json(event): Json<Value>,
 ) -> Json<Value> {
     let args = &event["toolCall"]["args"];
-    let project = at
-        .project
-        .as_deref()
-        .or(event["cwd"].as_str())
-        .map(resolved);
-    let command =
-        args["CommandLine"]
-            .as_str()
-            .map(|command| match args["Cwd"].as_str().map(resolved) {
-                Some(dir) => format!("cd {} && {command}", shell_word(&dir.to_string_lossy())),
-                None => command.to_owned(),
-            });
-    let checked = command.as_deref();
-    match refusal(
-        &state,
-        &headers,
-        checked,
+    let project = at.project.as_deref().or(event["cwd"].as_str());
+    Json(
+        in_directory(
+            &state,
+            &headers,
+            project,
+            args["CommandLine"].as_str(),
+            args["Cwd"].as_str(),
+        )
+        .await,
+    )
+}
+
+/// The same gate for OpenCode's `shell`: `POST
+/// /hooks/v1/opencode/pre-tool-use?project=<dir>` with the call's
+/// `command` and `workdir`. The bot's gate plugin posts it and refuses the
+/// command unless the API allows it.
+pub async fn opencode_pre_tool_use(
+    State(state): State<Arc<AppState>>,
+    Query(at): Query<Project>,
+    headers: HeaderMap,
+    Json(event): Json<Value>,
+) -> Json<Value> {
+    Json(
+        in_directory(
+            &state,
+            &headers,
+            at.project.as_deref(),
+            event["command"].as_str(),
+            event["workdir"].as_str(),
+        )
+        .await,
+    )
+}
+
+/// The decision on `command` run in `dir`, or else in else.bot's private
+/// directory for the bot, as `{"decision": "allow"}` or a deny with its
+/// reason. A `dir` is checked, and approved, as part of the command, `cd
+/// <dir> && <command>`, so an approval covers the one directory it names.
+async fn in_directory(
+    state: &AppState,
+    headers: &HeaderMap,
+    project: Option<&str>,
+    command: Option<&str>,
+    dir: Option<&str>,
+) -> Value {
+    let project = project.map(resolved);
+    let checked = command.map(|command| match dir.map(resolved) {
+        Some(dir) => format!("cd {} && {command}", shell_word(&dir.to_string_lossy())),
+        None => command.to_owned(),
+    });
+    let refused = refusal(
+        state,
+        headers,
+        checked.as_deref(),
         project.as_deref().and_then(Path::to_str),
     )
-    .await
-    {
-        None => Json(json!({ "decision": "allow" })),
-        Some(reason) => match checked.filter(|c| *c != args["CommandLine"]) {
-            Some(named) => Json(json!({ "decision": "deny", "reason": format!(
+    .await;
+    match refused {
+        None => json!({ "decision": "allow" }),
+        Some(reason) => match checked.filter(|c| Some(c.as_str()) != command) {
+            Some(named) => json!({ "decision": "deny", "reason": format!(
                 "{reason} Name its directory: ask with exactly\n```\n{named}\n```"
-            ) })),
-            None => Json(json!({ "decision": "deny", "reason": reason })),
+            ) }),
+            None => json!({ "decision": "deny", "reason": reason }),
         },
     }
 }
@@ -105,8 +141,8 @@ fn shell_word(word: &str) -> String {
     }
 }
 
-/// The bot's project, which the hook names because Antigravity runs in a
-/// private directory: a command the tool runs elsewhere is checked as
+/// The bot's project, which the hook names because Antigravity and
+/// OpenCode run in a private directory: a command the tool runs elsewhere is checked as
 /// outside it.
 #[derive(serde::Deserialize)]
 pub struct Project {

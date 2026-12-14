@@ -91,7 +91,7 @@ The Rust layer's tests run in `crates/native` (`cargo test`).
 For a test server, run `scripts/dev.py api --session mobile` from the
 repository root. Point the real provider CLIs at missing paths
 (`ELSE_CODEX_BIN=/nonexistent/codex`, and the same for `CLAUDE`, `GROK`,
-`CURSOR`, `ANTIGRAVITY`), so only the synthetic provider answers. In the simulator, connect
+`CURSOR`, `ANTIGRAVITY`, `OPENCODE`), so only the synthetic provider answers. In the simulator, connect
 to the printed `http://127.0.0.1:PORT` with `.else-dev/mobile/data/owner-token`.
 
 ## Layout

@@ -18,7 +18,7 @@ use serde_json::json;
 use zeroize::Zeroizing;
 
 use super::access::Gateway;
-use super::cli::files::{GRANT_ENV, replace_private};
+use super::cli::files::{GRANT_ENV, hook_url, replace_private};
 use super::host::BotDirs;
 use crate::app::tools::{SERVER_NAME, TOOL_NAMES};
 
@@ -225,7 +225,7 @@ pub fn prepare(dirs: &BotDirs, launch: &Launch<'_>) -> std::io::Result<()> {
     let gate = launch
         .tools
         .filter(|_| launch.host_tools)
-        .and_then(|(url, _)| hook_url(url, launch.project));
+        .and_then(|(url, _)| hook_url(url, super::antigravity::ID, launch.project));
     let hooks = match &gate {
         Some(url) => {
             replace_private(&config, GATE_SCRIPT, gate_script(url).as_bytes())?;
@@ -318,20 +318,6 @@ fn mcp_server(url: &str, grant: &str) -> serde_json::Value {
         "headers": { "Authorization": format!("Bearer {grant}") },
         "tools": tools,
     })
-}
-
-/// The host shell hook on the same server as the MCP endpoint at `url`,
-/// naming the bot's project.
-fn hook_url(url: &str, project: &Path) -> Option<String> {
-    const PATH: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
-        .remove(b'/')
-        .remove(b'-')
-        .remove(b'_')
-        .remove(b'.');
-    let project = project.to_string_lossy();
-    let project = percent_encoding::utf8_percent_encode(&project, PATH);
-    url.strip_suffix("/tools/v1/mcp")
-        .map(|base| format!("{base}/hooks/v1/antigravity/pre-tool-use?project={project}"))
 }
 
 pub const GATE_SCRIPT: &str = "else-host-gate.sh";
