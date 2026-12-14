@@ -1,8 +1,8 @@
 use super::*;
 use crate::app::providers::{Availability, FailureCode, Profile, Provider, TurnOutcome, Usage};
 use crate::providers::cli::attempt::{Event, Protocol, StopCause, Violation};
+use crate::providers::cli::stream::Exit;
 use opencode_home::HostTools;
-use protocol::Terminal;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -39,11 +39,11 @@ fn key() -> Account {
 }
 
 fn exit(code: i32) -> Message {
-    Message::Exit {
+    Message::Exit(Exit {
         code: Some(code),
         signal: None,
         stderr: String::new(),
-    }
+    })
 }
 
 /// Feed a recorded stream and then the CLI's `exit` to a tracker: every
@@ -53,7 +53,7 @@ fn replay(
     recorded: &str,
     exit: Message,
     stopping: Option<StopCause>,
-) -> Result<(Vec<Event<Terminal>>, TurnOutcome), Violation> {
+) -> Result<(Vec<Event<Exit>>, TurnOutcome), Violation> {
     let mut seen = Vec::new();
     let mut accepted = false;
     let messages = lines(recorded).into_iter().map(Message::Event);
@@ -69,7 +69,7 @@ fn replay(
     unreachable!("the exit is always last");
 }
 
-fn text(events: &[Event<Terminal>]) -> String {
+fn text(events: &[Event<Exit>]) -> String {
     events
         .iter()
         .filter_map(|e| match e {
@@ -222,11 +222,11 @@ fn a_stop_the_cli_confirmed_by_exiting_is_an_interruption() {
         interrupted(Some(StopCause::Owner), exit(130)),
         TurnOutcome::Interrupted
     );
-    let signaled = Message::Exit {
+    let signaled = Message::Exit(Exit {
         code: None,
         signal: Some(2),
         stderr: String::new(),
-    };
+    });
     assert_eq!(
         interrupted(Some(StopCause::Parked), signaled),
         TurnOutcome::Interrupted
@@ -320,11 +320,11 @@ fn errors_fail_the_turn_with_what_the_owner_can_do() {
 #[test]
 fn a_crash_fails_the_turn_with_its_stderr() {
     let mut t = tracker(INTERRUPTED, ToolSet::HostAndElsebot, key());
-    let crash = Message::Exit {
+    let crash = Message::Exit(Exit {
         code: Some(3),
         signal: None,
         stderr: "INFO starting server\npanic: database is locked\n".into(),
-    };
+    });
     assert_eq!(
         replay(&mut t, INTERRUPTED, crash, None).unwrap().1,
         TurnOutcome::failed(
@@ -333,11 +333,11 @@ fn a_crash_fails_the_turn_with_its_stderr() {
         )
     );
     let mut hung = tracker(INTERRUPTED, ToolSet::HostAndElsebot, key());
-    let unknown = Message::Exit {
+    let unknown = Message::Exit(Exit {
         code: None,
         signal: None,
         stderr: String::new(),
-    };
+    });
     assert_eq!(
         replay(&mut hung, INTERRUPTED, unknown, None).unwrap().1,
         TurnOutcome::Uncertain {

@@ -200,36 +200,22 @@ impl Opens for Tracker {
 }
 
 /// The attempt, ending with how the CLI exited: OpenCode writes no result.
-struct Running<'a> {
-    attempt: &'a mut StreamAttempt,
-    exited: bool,
-}
+/// The exit is the terminal, so the runner reads no further.
+struct Running<'a>(&'a mut StreamAttempt);
 
 #[async_trait]
 impl Channel for Running<'_> {
     type Message = Message;
 
     async fn next(&mut self) -> Result<Option<Message>, String> {
-        use std::os::unix::process::ExitStatusExt;
-        if self.exited {
-            return Ok(None);
-        }
-        if let Some(event) = self.attempt.next().await? {
-            return Ok(Some(Message::Event(event)));
-        }
-        // Marked only once the exit is read: the runner may drop this
-        // future for a timer and read again.
-        let (status, stderr) = self.attempt.exited().await;
-        self.exited = true;
-        Ok(Some(Message::Exit {
-            code: status.and_then(|s| s.code()),
-            signal: status.and_then(|s| s.signal()),
-            stderr,
+        Ok(Some(match self.0.next().await? {
+            Some(event) => Message::Event(event),
+            None => Message::Exit(self.0.exited().await),
         }))
     }
 
     async fn interrupt(&mut self) {
-        self.attempt.interrupt().await;
+        self.0.interrupt().await;
     }
 }
 
@@ -332,10 +318,7 @@ impl Stream for OpenCodeCli {
         sink: &dyn TurnSink,
         stop: &Stop,
     ) -> Ended {
-        let mut running = Running {
-            attempt,
-            exited: false,
-        };
+        let mut running = Running(attempt);
         attempt::drive(&mut running, protocol, turn, sink, stop, DEFINITION.label).await
     }
 }

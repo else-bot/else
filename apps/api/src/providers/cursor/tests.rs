@@ -839,10 +839,12 @@ fn a_parked_elsebot_result_parks_the_turn() {
 #[test]
 fn an_exit_after_a_stop_interrupts_and_other_exits_name_their_cause() {
     let t = tracker(false);
-    let exit = |code: Option<i32>, stderr: &str| Terminal::Exit {
-        code,
-        signal: None,
-        stderr: stderr.into(),
+    let exit = |code: Option<i32>, stderr: &str| {
+        Terminal::Exit(crate::providers::cli::stream::Exit {
+            code,
+            signal: None,
+            stderr: stderr.into(),
+        })
     };
     assert_eq!(
         t.outcome(exit(Some(130), ""), Some(StopCause::Owner), true),

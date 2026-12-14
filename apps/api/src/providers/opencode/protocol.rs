@@ -13,6 +13,7 @@ use crate::app::providers::{FailureCode, TurnOutcome, Usage};
 use crate::app::tools::TOOL_NAMES;
 use crate::providers::cli::attempt::{Event, Protocol, StopCause, Violation};
 use crate::providers::cli::json::Fields;
+use crate::providers::cli::stream::Exit;
 use crate::providers::cli::turn::ToolSet;
 
 const FIELDS: Fields = Fields("OpenCode");
@@ -21,28 +22,12 @@ const FIELDS: Fields = Fields("OpenCode");
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Message {
     Event(Value),
-    /// The CLI's exit code, or the signal that ended it, and the tail of
-    /// its stderr. Neither is known when it did not exit in time.
-    Exit {
-        code: Option<i32>,
-        signal: Option<i32>,
-        stderr: String,
-    },
+    Exit(Exit),
 }
 
-/// How the CLI exited.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Terminal {
-    pub code: Option<i32>,
-    pub signal: Option<i32>,
-    pub stderr: String,
-}
-
-impl Terminal {
-    /// Whether it ended on the SIGINT the attempt sends.
-    fn stopped(&self) -> bool {
-        self.signal == Some(2) || self.code == Some(130)
-    }
+/// Whether the CLI ended on the SIGINT the attempt sends.
+fn stopped(exit: &Exit) -> bool {
+    exit.signal == Some(2) || exit.code == Some(130)
 }
 
 /// The error event a run ends with.
@@ -101,7 +86,7 @@ impl Tracker {
         )))
     }
 
-    fn on_tool(&self, part: &Value) -> Result<Option<Event<Terminal>>, Violation> {
+    fn on_tool(&self, part: &Value) -> Result<Option<Event<Exit>>, Violation> {
         let name = FIELDS.required(&part["tool"], "tool call")?;
         let state = &part["state"];
         // A call to a tool the turn was not offered never ran; OpenCode
@@ -124,7 +109,7 @@ impl Tracker {
         Ok(parked.then_some(Event::Parked))
     }
 
-    fn on_event(&mut self, event: &Value) -> Result<Vec<Event<Terminal>>, Violation> {
+    fn on_event(&mut self, event: &Value) -> Result<Vec<Event<Exit>>, Violation> {
         let kind = FIELDS.required(&event["type"], "event")?;
         let session = FIELDS.text(&event["sessionID"], "session ID")?;
         if kind == "error" {
@@ -238,32 +223,19 @@ fn usage(tokens: &Value) -> Option<Usage> {
 
 impl Protocol for Tracker {
     type Message = Message;
-    type Terminal = Terminal;
+    type Terminal = Exit;
 
-    fn on(&mut self, message: &Message) -> Result<Vec<Event<Terminal>>, Violation> {
+    fn on(&mut self, message: &Message) -> Result<Vec<Event<Exit>>, Violation> {
         match message {
             Message::Event(event) => self.on_event(event),
-            Message::Exit {
-                code,
-                signal,
-                stderr,
-            } => Ok(vec![Event::Finished(Terminal {
-                code: *code,
-                signal: *signal,
-                stderr: stderr.clone(),
-            })]),
+            Message::Exit(exit) => Ok(vec![Event::Finished(exit.clone())]),
         }
     }
 
-    fn outcome(
-        &self,
-        terminal: Terminal,
-        stopping: Option<StopCause>,
-        accepted: bool,
-    ) -> TurnOutcome {
+    fn outcome(&self, terminal: Exit, stopping: Option<StopCause>, accepted: bool) -> TurnOutcome {
         // A stop the CLI confirmed by exiting on its signal ends the turn
         // wherever it was.
-        if stopping.is_some() && terminal.stopped() {
+        if stopping.is_some() && stopped(&terminal) {
             return TurnOutcome::Interrupted;
         }
         if let Some(failure) = &self.failure {

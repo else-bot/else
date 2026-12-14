@@ -36,6 +36,15 @@ pub enum Prompt {
     Refused,
 }
 
+/// How a CLI exited: its exit code, or the signal that ended it, and the
+/// tail of its stderr. Neither is known when it did not exit in time.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Exit {
+    pub code: Option<i32>,
+    pub signal: Option<i32>,
+    pub stderr: String,
+}
+
 pub struct StreamAttempt {
     scope: Scope,
     stdin: Option<ChildStdin>,
@@ -133,14 +142,18 @@ impl StreamAttempt {
     }
 
     /// How the CLI exited after its output ended, for a CLI that reports
-    /// errors and interruptions only by exiting, and its stderr's tail.
-    /// The status is `None` when it has not exited within [`PIPE_TIMEOUT`].
-    pub async fn exited(&mut self) -> (Option<std::process::ExitStatus>, String) {
+    /// errors and interruptions only by exiting.
+    pub async fn exited(&mut self) -> Exit {
+        use std::os::unix::process::ExitStatusExt;
         let status = tokio::time::timeout(PIPE_TIMEOUT, self.scope.child().wait())
             .await
             .ok()
             .and_then(Result::ok);
-        (status, self.stderr.tail().await)
+        Exit {
+            code: status.and_then(|s| s.code()),
+            signal: status.and_then(|s| s.signal()),
+            stderr: self.stderr.tail().await,
+        }
     }
 
     pub async fn conclude(self, ended: Ended, sink: &dyn TurnSink) -> TurnOutcome {

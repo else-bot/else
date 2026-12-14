@@ -200,7 +200,6 @@ impl Channel for Running<'_> {
     type Message = Message;
 
     async fn next(&mut self) -> Result<Option<Message>, String> {
-        use std::os::unix::process::ExitStatusExt;
         loop {
             let next = match &self.phase {
                 Phase::Exited => return Ok(None),
@@ -227,7 +226,7 @@ impl Channel for Running<'_> {
                 Some(event) => return Ok(Some(Message::Event(event))),
                 None => {
                     let exited = self.attempt.exited();
-                    let (status, stderr) = match &self.phase {
+                    let exit = match &self.phase {
                         Phase::Settling(_, deadline) | Phase::Refused(deadline) => {
                             tokio::time::timeout_at(*deadline, exited)
                                 .await
@@ -235,17 +234,12 @@ impl Channel for Running<'_> {
                         }
                         _ => exited.await,
                     };
-                    let code = status.and_then(|s| s.code());
                     return Ok(Some(match self.exit() {
                         Some(event) => Message::Result {
                             event,
-                            exit_code: code,
+                            exit_code: exit.code,
                         },
-                        None => Message::Exit {
-                            code,
-                            signal: status.and_then(|s| s.signal()),
-                            stderr,
-                        },
+                        None => Message::Exit(exit),
                     }));
                 }
             }
