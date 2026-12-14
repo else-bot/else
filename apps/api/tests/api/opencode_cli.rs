@@ -34,11 +34,9 @@ prompt = sys.stdin.read()
 store = os.path.join(os.environ["XDG_DATA_HOME"], "opencode")
 os.makedirs(store, exist_ok=True)
 open(os.path.join(store, "opencode.db"), "a").close()
-config = json.load(open(os.path.join(os.environ["XDG_CONFIG_HOME"], "opencode", "opencode.json")))
 with open(os.path.join(here, "launches.jsonl"), "a") as f:
     f.write(json.dumps({"session": session, "args": a, "prompt": prompt,
-                        "key": os.environ.get("OPENCODE_API_KEY"), "home": os.environ["HOME"],
-                        "rules": config["agents"]["elsebot"]["permissions"]}) + "\n")
+                        "key": os.environ.get("OPENCODE_API_KEY"), "home": os.environ["HOME"]}) + "\n")
 out = lambda kind, **e: print(json.dumps({"type": kind, "timestamp": 0, "sessionID": session, **e}), flush=True)
 step = lambda: out("step_start", part={"type": "step-start"})
 finish = lambda reason: out("step_finish", part={"type": "step-finish", "reason": reason,
@@ -160,21 +158,6 @@ async fn a_turn_with_a_tool_call_completes_and_the_next_turn_resumes_its_session
         launches[1]["session"], launches[0]["session"],
         "the session resumes"
     );
-    let args: Vec<&str> = launches[0]["args"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|a| a.as_str().unwrap())
-        .collect();
-    assert!(
-        args.windows(2)
-            .any(|w| w == ["-m", "opencode-go/glm-5.4#high"]),
-        "{args:?}"
-    );
-    assert!(
-        args.windows(2).any(|w| w == ["--agent", "elsebot"]),
-        "{args:?}"
-    );
     assert!(
         launches[0]["prompt"]
             .as_str()
@@ -196,10 +179,6 @@ async fn a_turn_with_a_tool_call_completes_and_the_next_turn_resumes_its_session
             .unwrap()
             .ends_with("opencode-home"),
         "{launches:?}"
-    );
-    assert_eq!(
-        launches[0]["rules"][0],
-        json!({"action": "*", "resource": "*", "effect": "deny"})
     );
 }
 

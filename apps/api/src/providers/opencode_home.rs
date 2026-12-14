@@ -351,12 +351,12 @@ fn settings(home: &Path, launch: &Launch<'_>) -> Value {
     config
 }
 
-/// The host shell gate: OpenCode runs every shell command through
-/// `execute.before`, which posts the exact command and its absolute
-/// directory, a relative one taken from the run's own, to else.bot and throws, so the command does not run, unless else.bot
-/// answered HTTP 200 with an allow. Its `evaluate` hook turns the shell's
-/// `ask` into an allow, so a plugin that failed to load leaves the shell
-/// refused.
+/// The host shell gate. OpenCode runs every shell command through
+/// `execute.before`, which posts the exact command and its directory
+/// (made absolute against the run's own) to else.bot. Unless else.bot
+/// answers HTTP 200 with an allow, it throws and the command does not run.
+/// Its `evaluate` hook turns the shell's `ask` into an allow, so a plugin
+/// that failed to load leaves the shell refused.
 fn gate_plugin(url: &str) -> String {
     let url = serde_json::to_string(url).expect("a URL serializes");
     format!(

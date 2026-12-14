@@ -142,8 +142,8 @@ fn shell_word(word: &str) -> String {
 }
 
 /// The bot's project, which the hook names because Antigravity and
-/// OpenCode run in a private directory: a command the tool runs elsewhere is checked as
-/// outside it.
+/// OpenCode run in a private directory: a command the tool runs elsewhere
+/// is checked as outside it.
 #[derive(serde::Deserialize)]
 pub struct Project {
     project: Option<String>,

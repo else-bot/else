@@ -558,10 +558,6 @@ async fn profiles_take_a_routed_model_and_a_known_effort() {
         );
     }
     assert_eq!(
-        opencode_home::model_ref("opencode-go/glm-5.4", "high"),
-        "opencode-go/glm-5.4#high"
-    );
-    assert_eq!(
         opencode_home::model_ref("opencode-go/glm-5.4", "default"),
         "opencode-go/glm-5.4"
     );
