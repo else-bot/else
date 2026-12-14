@@ -126,7 +126,7 @@ async fn account(ready: &Ready<Login>) -> Account {
         Login::Host => {
             let program = match ready.program.current().await {
                 Ok(program) => program,
-                Err(_) => return Account::None,
+                Err(err) => return Account::Unreadable(err),
             };
             let run = Run {
                 timeout: super::models::ASK_TIMEOUT,
@@ -140,7 +140,7 @@ async fn account(ready: &Ready<Login>) -> Account {
                 }
                 Err(err) => {
                     tracing::warn!(%err, "could not read the host's OpenCode sign-in");
-                    Account::None
+                    Account::Unreadable(format!("`opencode auth export` failed: {err}"))
                 }
             }
         }
@@ -177,13 +177,13 @@ impl Adapter for OpenCodeCli {
     const PRODUCT: &'static str = "OpenCode";
     const PROMPT_VERSION: &'static str = PROMPT_VERSION;
 
-    /// A host sign-in too close to its end lists only the free models, so
-    /// it fails the listing instead: the last full catalog stays, and the
-    /// bot's turn names the sign-in step.
+    /// A host sign-in that cannot be lent now lists only the free models,
+    /// so it fails the listing instead: the last full catalog stays, and
+    /// the bot's turn names the sign-in step.
     async fn list_models(&self, ready: &Ready<Login>) -> Result<Vec<Listed>, String> {
         let account = account(ready).await;
-        if let (Account::Expired(_), Some(missing)) = (&account, account.missing()) {
-            return Err(missing);
+        if let Some(lapsed) = account.lapsed() {
+            return Err(lapsed);
         }
         listing(ready, &account).await
     }
@@ -251,9 +251,11 @@ impl Stream for OpenCodeCli {
         } = start;
         // Messages name attachments relative to where the tools start; the
         // copy in the project is the guest's to change.
-        super::attachments::stage(workspace, &input.files)
-            .await
-            .map_err(|err| format!("The attached files could not be prepared: {err}"))?;
+        let (staged, account) = tokio::join!(
+            super::attachments::stage(workspace, &input.files),
+            account(ready),
+        );
+        staged.map_err(|err| format!("The attached files could not be prepared: {err}"))?;
         let home = &dirs.provider_home;
         let session = opencode_home::session_id(turn.native_id())
             .ok_or("the native session ID is not a UUID")?;
@@ -278,7 +280,6 @@ impl Stream for OpenCodeCli {
             },
         )
         .map_err(|e| e.to_string())?;
-        let account = account(ready).await;
         let args = [
             "run",
             "--standalone",

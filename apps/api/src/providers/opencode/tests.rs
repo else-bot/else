@@ -389,7 +389,8 @@ fn only_the_hosts_opencode_account_is_lent_and_only_while_it_outlives_a_turn() {
     );
     assert_eq!(
         opencode_home::exported_account(b"Error: no server", now),
-        Account::None
+        Account::Unreadable("`opencode auth export` printed no credential list".into()),
+        "an unreadable export is not a sign-out"
     );
 }
 
@@ -499,6 +500,29 @@ async fn a_sign_in_too_close_to_its_end_keeps_the_last_catalog_and_names_the_ste
                 .into()
         )
     );
+}
+
+#[tokio::test]
+async fn an_unreadable_sign_in_keeps_the_last_catalog_and_says_why() {
+    let root = tempfile::tempdir().unwrap();
+    let host = Host::new(&root.path().join("data"), &root.path().join("bots"));
+    let opencode = fake(
+        root.path(),
+        "opencode",
+        "[ \"$1\" = --version ] && { echo 'opencode v2.5.1'; exit 0; }\n\
+         [ \"$1\" = auth ] && { echo 'database is locked' >&2; exit 1; }\n\
+         echo 'opencode/big-pickle'\n",
+    );
+    let provider = OpenCode::detect(Some(host), Some(opencode), Login::Host).await;
+    assert_eq!(provider.availability(), Availability::Available);
+    let Err(why) = provider.list_models().await else {
+        panic!("an unreadable sign-in keeps the last catalog");
+    };
+    assert!(
+        why.starts_with("else.bot could not read OpenCode's sign-in on this server (`opencode auth export` failed"),
+        "{why}"
+    );
+    assert!(!why.contains("isn't signed in"), "{why}");
 }
 
 #[test]

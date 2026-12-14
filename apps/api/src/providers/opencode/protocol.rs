@@ -167,42 +167,60 @@ impl Tracker {
 
     fn failed(&self, failure: &Failure) -> TurnOutcome {
         let Failure { kind, message } = failure;
-        let unrouted =
-            kind == "provider.no-route" || message.starts_with("Invalid model reference");
-        if unrouted && message.starts_with("Variant unavailable") {
-            return TurnOutcome::failed(
+        let model = &self.model;
+        let failed =
+            |code| TurnOutcome::failed(code, format!("OpenCode failed ({kind}): {message}"));
+        match (failure.cause(), self.account.missing()) {
+            (Cause::Variant, _) => TurnOutcome::failed(
+                FailureCode::InvalidProfile,
+                format!("OpenCode has no such reasoning effort for {model}: {message}"),
+            ),
+            (Cause::Unrouted | Cause::Auth, Some(missing)) => {
+                TurnOutcome::failed(FailureCode::ProviderUnavailable, missing)
+            }
+            (Cause::Unrouted, None) => TurnOutcome::failed(
                 FailureCode::InvalidProfile,
                 format!(
-                    "OpenCode has no such reasoning effort for {}: {message}",
-                    self.model
+                    "OpenCode cannot run {model}: {message} Pick a model from `opencode models`."
                 ),
-            );
+            ),
+            (Cause::Auth, None) => failed(FailureCode::ProviderUnavailable),
+            (Cause::Limited, _) => failed(FailureCode::ProviderRefused),
+            (Cause::Other, _) => failed(FailureCode::ProviderFailed),
         }
-        if (unrouted || kind == "provider.auth")
-            && let Some(missing) = self.account.missing()
-        {
-            return TurnOutcome::failed(FailureCode::ProviderUnavailable, missing);
-        }
-        if unrouted {
-            return TurnOutcome::failed(
-                FailureCode::InvalidProfile,
-                format!(
-                    "OpenCode cannot run {}: {message} Pick a model from `opencode models`.",
-                    self.model
-                ),
-            );
-        }
-        let code = match kind.as_str() {
+    }
+}
+
+/// Why a run failed, as far as else.bot acts on it.
+enum Cause {
+    /// The model has no such variant (reasoning effort).
+    Variant,
+    /// No provider routes the model, often for want of a sign-in.
+    Unrouted,
+    /// The provider refused the account.
+    Auth,
+    /// A usage, rate or content limit.
+    Limited,
+    Other,
+}
+
+impl Failure {
+    fn cause(&self) -> Cause {
+        match self.kind.as_str() {
+            "provider.no-route" if self.message.starts_with("Variant unavailable") => {
+                Cause::Variant
+            }
+            "provider.no-route" => Cause::Unrouted,
+            _ if self.message.starts_with("Invalid model reference") => Cause::Unrouted,
+            "provider.auth" => Cause::Auth,
             "provider.free-limit"
             | "provider.go-limit"
             | "provider.rate-limit"
             | "provider.quota"
             | "provider.budget-limit"
-            | "provider.content-filter" => FailureCode::ProviderRefused,
-            "provider.auth" => FailureCode::ProviderUnavailable,
-            _ => FailureCode::ProviderFailed,
-        };
-        TurnOutcome::failed(code, format!("OpenCode failed ({kind}): {message}"))
+            | "provider.content-filter" => Cause::Limited,
+            _ => Cause::Other,
+        }
     }
 }
 

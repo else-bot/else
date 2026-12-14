@@ -120,6 +120,9 @@ pub enum Account {
     /// The host's sign-in expired at this time; OpenCode renews it the
     /// next time the owner uses it.
     Expired(chrono::DateTime<chrono::Utc>),
+    /// The host's sign-in could not be read, for this reason: only free
+    /// models run, and the owner may well be signed in.
+    Unreadable(String),
     /// No sign-in: only free models run.
     None,
 }
@@ -129,6 +132,7 @@ impl std::fmt::Debug for Account {
         match self {
             Self::Key(_) => f.write_str("Key"),
             Self::Expired(at) => write!(f, "Expired({at})"),
+            Self::Unreadable(why) => write!(f, "Unreadable({why})"),
             Self::None => f.write_str("None"),
         }
     }
@@ -139,13 +143,27 @@ impl Account {
     pub fn missing(&self) -> Option<String> {
         match self {
             Self::Key(_) => None,
+            Self::None => Some(SIGNED_OUT.into()),
+            Self::Expired(_) | Self::Unreadable(_) => self.lapsed(),
+        }
+    }
+
+    /// Why a sign-in the host may have cannot be lent now. Its catalog
+    /// would shrink to the free models, so the last full one stays.
+    pub fn lapsed(&self) -> Option<String> {
+        match self {
             Self::Expired(at) => Some(format!(
                 "OpenCode's sign-in on this server ends at {} UTC, too soon to lend to a bot. Use \
                  OpenCode there once so it renews the sign-in, or set OPENCODE_API_KEY for \
                  else.bot.",
                 at.format("%Y-%m-%d %H:%M")
             )),
-            Self::None => Some(SIGNED_OUT.into()),
+            Self::Unreadable(why) => Some(format!(
+                "else.bot could not read OpenCode's sign-in on this server ({why}), so only its \
+                 free models run. Check that `opencode auth export` works there, or set \
+                 OPENCODE_API_KEY for else.bot."
+            )),
+            Self::Key(_) | Self::None => None,
         }
     }
 }
@@ -159,7 +177,7 @@ const VALID_FOR: chrono::Duration = chrono::Duration::minutes(35);
 /// credentials are not lent to bots.
 pub fn exported_account(printed: &[u8], now: chrono::DateTime<chrono::Utc>) -> Account {
     let Ok(Value::Array(credentials)) = serde_json::from_slice::<Value>(printed) else {
-        return Account::None;
+        return Account::Unreadable("`opencode auth export` printed no credential list".into());
     };
     let Some(value) = credentials
         .iter()
