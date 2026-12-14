@@ -331,16 +331,20 @@ fn is_date(part: &str) -> bool {
 }
 
 /// "gpt-6.1-sol" -> "GPT 6.1 Sol", "claude-fable-5-2" -> "Claude Fable 5.2",
-/// and a routed ID names its route: "opencode-go/glm-5.3" -> "GLM 5.3
-/// (OpenCode Go)".
+/// and a routed ID names its route after the model, one title per segment:
+/// "opencode-go/glm-5.3" -> "GLM 5.3 (OpenCode Go)".
 pub fn label(id: &str) -> String {
     match id.rsplit_once('/') {
         Some((route, model)) if !route.is_empty() && !model.is_empty() => {
-            format!("{} ({})", titled(model), titled(route))
+            let route: Vec<String> = route.split('/').map(titled).collect();
+            format!("{} ({})", titled(model), route.join(" / "))
         }
         _ => titled(id),
     }
 }
+
+/// Words a label spells their own way.
+const SPELLED: &[(&str, &str)] = &[("gpt", "GPT"), ("glm", "GLM"), ("opencode", "OpenCode")];
 
 fn titled(id: &str) -> String {
     let parts: Vec<&str> = id.split('-').collect();
@@ -358,9 +362,9 @@ fn titled(id: &str) -> String {
                 last.push('.');
                 last.push_str(part);
             }
-            _ if *part == "gpt" => words.push("GPT".to_owned()),
-            _ if *part == "glm" => words.push("GLM".to_owned()),
-            _ if *part == "opencode" => words.push("OpenCode".to_owned()),
+            _ if let Some((_, spelled)) = SPELLED.iter().find(|(word, _)| word == part) => {
+                words.push((*spelled).to_owned());
+            }
             _ => {
                 let mut chars = part.chars();
                 words.push(match chars.next() {
@@ -768,7 +772,7 @@ mod tests {
         assert_eq!(label("opencode/big-pickle"), "Big Pickle (OpenCode)");
         assert_eq!(
             label("openrouter/anthropic/claude-sonnet-5-5"),
-            "Claude Sonnet 5.5 (Openrouter/anthropic)"
+            "Claude Sonnet 5.5 (Openrouter / Anthropic)"
         );
     }
 
