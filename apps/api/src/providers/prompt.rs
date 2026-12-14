@@ -30,7 +30,7 @@ pub(super) use blocks::{
     computer_control_block, in_progress_block, mcp_waits_in_progress_block, mcps_block,
     permissions_block, registry_block, skills_block,
 };
-pub use instructions::instructions;
+pub use instructions::{instructions, scratch_instructions};
 pub use memory::{MEMORY_RECEIPT, memory_for};
 use mode::TurnMode;
 pub use mode::fingerprint_tag;

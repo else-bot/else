@@ -330,8 +330,23 @@ fn is_date(part: &str) -> bool {
     part.len() == 8 && part.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// "gpt-6.1-sol" -> "GPT 6.1 Sol", "claude-fable-5-2" -> "Claude Fable 5.2".
+/// "gpt-6.1-sol" -> "GPT 6.1 Sol", "claude-fable-5-2" -> "Claude Fable 5.2",
+/// and a routed ID names its route after the model, one title per segment:
+/// "opencode-go/glm-5.3" -> "GLM 5.3 (OpenCode Go)".
 pub fn label(id: &str) -> String {
+    match id.rsplit_once('/') {
+        Some((route, model)) if !route.is_empty() && !model.is_empty() => {
+            let route: Vec<String> = route.split('/').map(titled).collect();
+            format!("{} ({})", titled(model), route.join(" / "))
+        }
+        _ => titled(id),
+    }
+}
+
+/// Words a label spells their own way.
+const SPELLED: &[(&str, &str)] = &[("gpt", "GPT"), ("glm", "GLM"), ("opencode", "OpenCode")];
+
+fn titled(id: &str) -> String {
     let parts: Vec<&str> = id.split('-').collect();
     let parts = match parts.split_last() {
         Some((last, rest)) if is_date(last) && !rest.is_empty() => rest,
@@ -347,7 +362,9 @@ pub fn label(id: &str) -> String {
                 last.push('.');
                 last.push_str(part);
             }
-            _ if *part == "gpt" => words.push("GPT".to_owned()),
+            _ if let Some((_, spelled)) = SPELLED.iter().find(|(word, _)| word == part) => {
+                words.push((*spelled).to_owned());
+            }
             _ => {
                 let mut chars = part.chars();
                 words.push(match chars.next() {
@@ -751,6 +768,12 @@ mod tests {
         assert_eq!(label("claude-haiku-4-5-20251001"), "Claude Haiku 4.5");
         assert_eq!(label("gpt-6.1-sol"), "GPT 6.1 Sol");
         assert_eq!(label("grok-4.7-build-fast"), "Grok 4.7 Build Fast");
+        assert_eq!(label("opencode-go/glm-5.3"), "GLM 5.3 (OpenCode Go)");
+        assert_eq!(label("opencode/big-pickle"), "Big Pickle (OpenCode)");
+        assert_eq!(
+            label("openrouter/anthropic/claude-sonnet-5-5"),
+            "Claude Sonnet 5.5 (Openrouter / Anthropic)"
+        );
     }
 
     #[test]

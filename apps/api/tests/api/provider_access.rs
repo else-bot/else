@@ -101,6 +101,7 @@ async fn fixture() -> Fixture {
         ("ELSE_GROK_BIN".into(), path("missing/grok")),
         ("ELSE_CURSOR_BIN".into(), path("missing/cursor-agent")),
         ("ELSE_ANTIGRAVITY_BIN".into(), path("missing/agy")),
+        ("ELSE_OPENCODE_BIN".into(), path("missing/opencode")),
     ])))
     .unwrap();
     let key = Arc::new(SecretKey::parse(common::SECRET_KEY).unwrap());
@@ -169,7 +170,17 @@ async fn each_provider_switches_between_its_login_and_a_gateway_on_its_own() {
         .iter()
         .map(|p| p["provider"].as_str().unwrap())
         .collect();
-    assert_eq!(ids, ["codex", "claude", "grok", "cursor", "antigravity"]);
+    assert_eq!(
+        ids,
+        [
+            "codex",
+            "claude",
+            "grok",
+            "cursor",
+            "antigravity",
+            "opencode"
+        ]
+    );
     for id in ids {
         assert_eq!(card(&list.body, id)["mode"], "direct", "{id}");
         assert_eq!(card(&list.body, id)["revision"], 0, "{id}");

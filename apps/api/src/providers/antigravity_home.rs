@@ -18,7 +18,7 @@ use serde_json::json;
 use zeroize::Zeroizing;
 
 use super::access::Gateway;
-use super::cli::files::{GRANT_ENV, replace_private};
+use super::cli::files::{GRANT_ENV, hook_url, replace_private};
 use super::host::BotDirs;
 use crate::app::tools::{SERVER_NAME, TOOL_NAMES};
 
@@ -63,16 +63,7 @@ pub fn mcp_prefix() -> String {
 /// Whether `release` (`agy --version`, such as `1.5.26`) is at least
 /// [`MIN_VERSION`], ignoring a pre-release or build suffix.
 pub fn supported(release: &str) -> bool {
-    let numbers = |release: &str| {
-        let core = release
-            .trim()
-            .split(['-', '+', ' '])
-            .next()
-            .unwrap_or_default();
-        let parts: Result<Vec<u32>, _> = core.split('.').map(str::parse).collect();
-        parts.ok().filter(|parts| parts.len() == 3)
-    };
-    numbers(release).is_some_and(|parts| Some(parts) >= numbers(MIN_VERSION))
+    super::cli::version::at_least(release, MIN_VERSION)
 }
 
 /// Whether the CLI's output says it has no usable sign-in.
@@ -225,7 +216,7 @@ pub fn prepare(dirs: &BotDirs, launch: &Launch<'_>) -> std::io::Result<()> {
     let gate = launch
         .tools
         .filter(|_| launch.host_tools)
-        .and_then(|(url, _)| hook_url(url, launch.project));
+        .and_then(|(url, _)| hook_url(url, super::antigravity::ID, launch.project));
     let hooks = match &gate {
         Some(url) => {
             replace_private(&config, GATE_SCRIPT, gate_script(url).as_bytes())?;
@@ -320,20 +311,6 @@ fn mcp_server(url: &str, grant: &str) -> serde_json::Value {
     })
 }
 
-/// The host shell hook on the same server as the MCP endpoint at `url`,
-/// naming the bot's project.
-fn hook_url(url: &str, project: &Path) -> Option<String> {
-    const PATH: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
-        .remove(b'/')
-        .remove(b'-')
-        .remove(b'_')
-        .remove(b'.');
-    let project = project.to_string_lossy();
-    let project = percent_encoding::utf8_percent_encode(&project, PATH);
-    url.strip_suffix("/tools/v1/mcp")
-        .map(|base| format!("{base}/hooks/v1/antigravity/pre-tool-use?project={project}"))
-}
-
 pub const GATE_SCRIPT: &str = "else-host-gate.sh";
 
 /// Antigravity runs `PreToolUse` hooks as commands and lets a command
@@ -399,16 +376,6 @@ fn hooks_json() -> serde_json::Value {
     })
 }
 
-/// Where every turn runs: a directory only else.bot writes. Antigravity
-/// runs hooks and loads agents, rules, and MCP servers from its workspace
-/// folders, and the bot's project is its computer's `~/work`, which a guest
-/// can write, so the project is never one of them; turns reach it by path.
-pub fn private_workspace(home: &Path) -> std::io::Result<PathBuf> {
-    let dir = home.join("workspace");
-    fs::create_dir_all(&dir)?;
-    Ok(dir)
-}
-
 /// Remove the turn's grant once its attempt has ended.
 pub fn forget_grant(home: &Path) -> std::io::Result<()> {
     replace_private(
@@ -421,25 +388,11 @@ pub fn forget_grant(home: &Path) -> std::io::Result<()> {
 /// The Antigravity conversation behind else.bot's native session `id`:
 /// the CLI chooses its own conversation IDs, so each session's is kept in
 /// `sessions/<id>` once the CLI reports it.
-fn session_file(home: &Path, id: &str) -> Option<PathBuf> {
-    uuid::Uuid::parse_str(id).ok()?;
-    Some(home.join("sessions").join(id))
-}
-
 pub fn conversation(home: &Path, id: &str) -> Option<String> {
-    let text = fs::read_to_string(session_file(home, id)?).ok()?;
+    let text = super::cli::recorded::recorded(home, id)?;
     let conversation = text.trim();
     uuid::Uuid::parse_str(conversation).ok()?;
     Some(conversation.to_owned())
-}
-
-/// Record that native session `id` is Antigravity's `conversation`.
-pub fn remember(home: &Path, id: &str, conversation: &str) -> std::io::Result<()> {
-    let file = session_file(home, id).ok_or_else(|| std::io::Error::other("bad session ID"))?;
-    uuid::Uuid::parse_str(conversation).map_err(std::io::Error::other)?;
-    let dir = file.parent().expect("a session file has a directory");
-    fs::create_dir_all(dir)?;
-    replace_private(dir, id, conversation.as_bytes())
 }
 
 /// Whether native session `id` names a conversation the bot's CLI still

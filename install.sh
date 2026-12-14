@@ -970,7 +970,7 @@ ensure_bots_dir() {
 }
 
 refresh_provider_paths() {
-	local codex claude grok cursor agy
+	local codex claude grok cursor agy opencode
 	codex="$(command -v codex 2>/dev/null || true)"
 	claude="$(command -v claude 2>/dev/null || true)"
 	if [ -n "$codex" ]; then config_set ELSE_CODEX_BIN "$codex"; fi
@@ -981,6 +981,8 @@ refresh_provider_paths() {
 	if [ -n "$cursor" ]; then config_set ELSE_CURSOR_BIN "$cursor"; fi
 	agy="$(command -v agy 2>/dev/null || true)"
 	if [ -n "$agy" ]; then config_set ELSE_ANTIGRAVITY_BIN "$agy"; fi
+	opencode="$(command -v opencode 2>/dev/null || true)"
+	if [ -n "$opencode" ]; then config_set ELSE_OPENCODE_BIN "$opencode"; fi
 }
 
 # msb records a released maintenance lease with no holder and an expiry equal
@@ -1278,6 +1280,11 @@ check_providers() {
 		ok "agy $(agy --version 2>/dev/null)"
 	else
 		info "Antigravity CLI not found (optional). Install it from https://antigravity.google, then run agy once to sign in."
+	fi
+	if have opencode; then
+		ok "$(opencode --version 2>/dev/null)"
+	else
+		info "OpenCode CLI not found (optional). Install it from https://opencode.ai, then run opencode auth login."
 	fi
 }
 

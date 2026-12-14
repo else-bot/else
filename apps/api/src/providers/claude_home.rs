@@ -28,12 +28,7 @@ pub const MIN_VERSION: &str = "2.1.295";
 /// Whether `claude --version` (`2.1.336 (Claude Code)`) reports at least
 /// [`MIN_VERSION`].
 pub fn supported(version: &str) -> bool {
-    let numbers = |release: &str| {
-        let core = release.split(['-', '+', ' ']).next().unwrap_or_default();
-        let parts: Result<Vec<u32>, _> = core.split('.').map(str::parse).collect();
-        parts.ok().filter(|parts| parts.len() == 3)
-    };
-    numbers(version.trim()).is_some_and(|parts| Some(parts) >= numbers(MIN_VERSION))
+    super::cli::version::at_least(version, MIN_VERSION)
 }
 pub const MCP_FILE: &str = "elsebot-mcp.json";
 

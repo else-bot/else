@@ -158,7 +158,14 @@ pub trait Adapter: Send + Sync + Sized + 'static {
 
     /// The fingerprint's tool tag. Keep each value byte for byte, or
     /// every native session is rebuilt once.
-    fn tool_tag(&self, tools: ToolSet) -> &'static str;
+    fn tool_tag(&self, tools: ToolSet) -> &'static str {
+        match tools {
+            ToolSet::HostAndElsebot => "tools:host+elsebot-v1",
+            ToolSet::Host => "tools:host",
+            ToolSet::Elsebot => "tools:elsebot-v1",
+            ToolSet::None => "tools:none",
+        }
+    }
 
     async fn list_models(&self, ready: &Ready<Self::Login>) -> Result<Vec<Listed>, String>;
 

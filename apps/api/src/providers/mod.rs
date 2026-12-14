@@ -20,6 +20,8 @@ pub mod grok;
 pub mod grok_home;
 pub mod host;
 pub mod models;
+pub mod opencode;
+pub mod opencode_home;
 pub mod output_files;
 pub mod prompt;
 pub mod synthetic;
@@ -197,6 +199,7 @@ mod registration_tests {
             ("ELSE_GROK_BIN", path("missing/grok")),
             ("ELSE_CURSOR_BIN", path("missing/cursor-agent")),
             ("ELSE_ANTIGRAVITY_BIN", path("missing/agy")),
+            ("ELSE_OPENCODE_BIN", path("missing/opencode")),
             ("ELSE_SYNTHETIC_PROVIDER", "true".into()),
         ]))
         .unwrap();
@@ -206,7 +209,14 @@ mod registration_tests {
         let mut expected: Vec<&str> = definitions::DEFINITIONS.iter().map(|d| d.id).collect();
         assert_eq!(
             expected,
-            ["codex", "claude", "grok", "cursor", "antigravity"]
+            [
+                "codex",
+                "claude",
+                "grok",
+                "cursor",
+                "antigravity",
+                "opencode"
+            ]
         );
         expected.push(synthetic::ID);
         assert_eq!(ids, expected);
@@ -277,6 +287,7 @@ mod registration_tests {
             ("ELSE_GROK_BIN", path("missing/grok")),
             ("ELSE_CURSOR_BIN", path("cursor-agent")),
             ("ELSE_ANTIGRAVITY_BIN", path("missing/agy")),
+            ("ELSE_OPENCODE_BIN", path("missing/opencode")),
         ]))
         .unwrap();
         build(&config, None).await;

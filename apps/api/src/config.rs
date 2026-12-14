@@ -71,6 +71,8 @@ pub struct Config {
     pub cursor_bin: Option<PathBuf>,
     /// Antigravity CLI path (`ELSE_ANTIGRAVITY_BIN`); otherwise `agy` on `PATH`.
     pub antigravity_bin: Option<PathBuf>,
+    /// OpenCode CLI path (`ELSE_OPENCODE_BIN`); otherwise `opencode` on `PATH`.
+    pub opencode_bin: Option<PathBuf>,
     /// Explicit `msb` path; otherwise `PATH` or `~/.microsandbox/bin`.
     pub msb_bin: Option<PathBuf>,
     pub computers: crate::computers::ComputerConfig,
@@ -180,6 +182,10 @@ impl Config {
         };
         let antigravity_bin = match source.get("ELSE_ANTIGRAVITY_BIN") {
             Some(path) => Some(resolve("ELSE_ANTIGRAVITY_BIN", path)?),
+            None => None,
+        };
+        let opencode_bin = match source.get("ELSE_OPENCODE_BIN") {
+            Some(path) => Some(resolve("ELSE_OPENCODE_BIN", path)?),
             None => None,
         };
         let msb_bin = match source.get("ELSE_MSB_BIN") {
@@ -326,6 +332,7 @@ impl Config {
             grok_bin,
             cursor_bin,
             antigravity_bin,
+            opencode_bin,
             backup,
             s3,
             github_oauth,

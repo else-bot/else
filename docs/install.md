@@ -47,6 +47,7 @@ Bots run on a provider CLI installed on the server. Install at least one and sig
 | Grok Build | `grok login` |
 | [Cursor CLI](https://cursor.com/cli) | `cursor-agent login` |
 | [Antigravity CLI](https://antigravity.google) | Run `agy` and finish sign-in |
+| [OpenCode](https://opencode.ai) | `opencode auth login` |
 
 The installer checks for these CLIs but does not install them. Provider CLIs run as your user and can read your host files. Bot computers are isolated VMs.
 
@@ -69,6 +70,16 @@ The CLI keeps your Google sign-in in the system keyring. On a server without a k
 Each bot runs the CLI with its own home directory, so your Antigravity settings, rules, skills, plugins, hooks and MCP servers never load into a bot. Every turn starts in a private directory, and the bot reaches its project by path, so hooks, agents, rules and MCP servers in the project's `.agents` folder never load either. Shell commands in your Antigravity turns see the bot's home as `~`, not yours.
 
 Turns you start get else.bot's tools plus the shell and file tools. Turns started by an incoming event get only else.bot's tools. Any other tool call fails the turn, and subagents, the browser, web search and scheduling are never offered. A shell command that formats a disk or deletes a folder outside the project runs only after you approve it on a card, which needs `curl` on the server. The CLI takes no messages mid-turn, so a message you send while a turn runs is delivered when that turn ends.
+
+### OpenCode
+
+Install OpenCode from [opencode.ai](https://opencode.ai), then run `opencode auth login` and sign in to your OpenCode account (Zen or Go). else.bot needs version 2.5.1 or newer and finds `opencode` on `PATH`. Set `ELSE_OPENCODE_BIN` to use another copy, and run `opencode upgrade` to upgrade. Without a sign-in, bots can run only OpenCode's free models.
+
+At each turn, else.bot reads your OpenCode sign-in and gives the bot only its access token, never the refresh token. Your own OpenCode renews the sign-in when you use it. A bot cannot renew it, so it can never sign your OpenCode out. Within about half an hour of the sign-in's end, bots run only free models until you use OpenCode on the server once, which renews it. On a server where nobody uses OpenCode, run else.bot with `OPENCODE_API_KEY` set to an OpenCode API key instead. Provider keys you added inside OpenCode, such as an Anthropic key, are not passed to bots.
+
+Each bot runs OpenCode with its own home directory and its own session store, so your OpenCode settings, agents, plugins, MCP servers, sessions and saved permissions never load into a bot. Your background OpenCode service never sees a bot's sessions either. Every turn starts in a private directory, and the bot reaches its project by path, so `AGENTS.md`, `opencode.json` and plugins in the project never load. Shell commands in your OpenCode turns see the bot's home as `~`, not yours.
+
+Turns you start get else.bot's tools plus the shell and OpenCode's file tools: read, edit, write, patch, glob and grep, and a tool that removes git worktrees of the bot's private directory. Turns started by an incoming event get only else.bot's tools. Any other tool call fails the turn, and subagents, web search, web fetch and skills are never offered. A shell command that formats a disk or deletes a folder outside the project runs only after you approve it on a card. If else.bot cannot be reached, the command does not run. Models list as `provider/model`, such as `opencode-go/glm-5.4`. A reasoning effort other than default runs the model's variant of that name, and a model without that variant fails the turn and names the effort. The CLI takes no messages mid-turn, so a message you send while a turn runs is delivered when that turn ends.
 
 ## Open the app
 

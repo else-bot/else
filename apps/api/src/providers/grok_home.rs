@@ -41,12 +41,7 @@ pub fn release(version: &str) -> &str {
 /// Whether `release` is at least [`MIN_VERSION`], ignoring a pre-release
 /// or build suffix such as `-alpha.2`.
 pub fn supported(release: &str) -> bool {
-    let numbers = |release: &str| {
-        let core = release.split(['-', '+']).next().unwrap_or_default();
-        let parts: Result<Vec<u32>, _> = core.split('.').map(str::parse).collect();
-        parts.ok().filter(|parts| parts.len() == 3)
-    };
-    numbers(release).is_some_and(|parts| Some(parts) >= numbers(MIN_VERSION))
+    super::cli::version::at_least(release, MIN_VERSION)
 }
 
 /// What a launch's Grok signs in with: the host's Grok home, which holds

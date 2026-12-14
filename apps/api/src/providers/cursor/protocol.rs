@@ -20,6 +20,7 @@ use crate::app::tools::{SERVER_NAME, TOOL_NAMES};
 use crate::providers::cli::attempt::{Event, Protocol, StopCause, Violation};
 use crate::providers::cli::json::Fields;
 use crate::providers::cli::process::last_lines;
+use crate::providers::cli::stream::Exit;
 use crate::providers::cli::turn::ToolSet;
 
 const FIELDS: Fields = Fields("Cursor");
@@ -76,13 +77,8 @@ pub enum Message {
         event: Value,
         exit_code: Option<i32>,
     },
-    /// The CLI exited without a result: its exit code, or the signal that
-    /// ended it, and the tail of its stderr.
-    Exit {
-        code: Option<i32>,
-        signal: Option<i32>,
-        stderr: String,
-    },
+    /// The CLI exited without a result.
+    Exit(Exit),
 }
 
 /// How the CLI's turn ended.
@@ -92,13 +88,8 @@ pub enum Terminal {
         success: bool,
         text: String,
     },
-    /// The CLI exited without a result: its exit code, or the signal that
-    /// ended it, and the tail of its stderr.
-    Exit {
-        code: Option<i32>,
-        signal: Option<i32>,
-        stderr: String,
-    },
+    /// The CLI exited without a result.
+    Exit(Exit),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -253,17 +244,9 @@ impl Protocol for Tracker {
         let (event, exit_code) = match message {
             Message::Event(event) => (event, None),
             Message::Result { event, exit_code } => (event, *exit_code),
-            Message::Exit {
-                code,
-                signal,
-                stderr,
-            } => {
+            Message::Exit(exit) => {
                 let mut events = self.release("exit");
-                events.push(Event::Finished(Terminal::Exit {
-                    code: *code,
-                    signal: *signal,
-                    stderr: stderr.clone(),
-                }));
+                events.push(Event::Finished(Terminal::Exit(exit.clone())));
                 return Ok(events);
             }
         };
@@ -349,35 +332,37 @@ impl Protocol for Tracker {
                 FailureCode::ProviderFailed,
                 format!("Cursor failed: {text}"),
             ),
-            Terminal::Exit {
+            Terminal::Exit(Exit {
                 code,
                 signal,
                 stderr,
-            } if stopping.is_some() && cancelled(code, signal, &stderr) => TurnOutcome::Interrupted,
-            Terminal::Exit {
+            }) if stopping.is_some() && cancelled(code, signal, &stderr) => {
+                TurnOutcome::Interrupted
+            }
+            Terminal::Exit(Exit {
                 code: Some(code), ..
-            } if self.acted => TurnOutcome::Uncertain {
+            }) if self.acted => TurnOutcome::Uncertain {
                 message: format!("Cursor CLI exited with {code} partway through the turn."),
             },
-            Terminal::Exit { stderr, .. } if super::cursor_home::refused_login(&stderr) => {
+            Terminal::Exit(Exit { stderr, .. }) if super::cursor_home::refused_login(&stderr) => {
                 TurnOutcome::failed(
                     FailureCode::ProviderUnavailable,
                     super::cursor_home::SIGNED_OUT,
                 )
             }
-            Terminal::Exit { stderr, .. } if usage_limit(&stderr) => TurnOutcome::failed(
+            Terminal::Exit(Exit { stderr, .. }) if usage_limit(&stderr) => TurnOutcome::failed(
                 FailureCode::ProviderUnavailable,
                 format!("Cursor's usage limit is reached: {}", last_line(&stderr)),
             ),
-            Terminal::Exit {
+            Terminal::Exit(Exit {
                 code: Some(code),
                 stderr,
                 ..
-            } if code != 0 => TurnOutcome::failed(
+            }) if code != 0 => TurnOutcome::failed(
                 FailureCode::ProviderFailed,
                 format!("Cursor CLI exited with {code}: {}", last_line(&stderr)),
             ),
-            Terminal::Exit { code, signal, .. } => TurnOutcome::Uncertain {
+            Terminal::Exit(Exit { code, signal, .. }) => TurnOutcome::Uncertain {
                 message: format!(
                     "Cursor CLI ended without a result ({}).",
                     match (code, signal) {

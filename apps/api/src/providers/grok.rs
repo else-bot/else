@@ -22,7 +22,7 @@ use super::access::Route;
 use super::cli::attempt::Ended;
 use super::cli::session::PreparedTurn;
 use super::cli::stream::{Prompt, StreamAttempt};
-use super::cli::turn::{self, Adapter, Cli, Delivery, Launch, Ready, Start, Stream, ToolSet};
+use super::cli::turn::{self, Adapter, Cli, Delivery, Launch, Ready, Start, Stream};
 use super::definitions::Definition;
 use super::grok_home::Login;
 use super::host::{BotDirs, Host, Run};
@@ -201,15 +201,6 @@ impl Adapter for GrokCli {
 
     fn unavailable(&self, ready: &Ready<Login>) -> Option<String> {
         ready.login.signed_out().then(|| SIGNED_OUT.into())
-    }
-
-    fn tool_tag(&self, tools: ToolSet) -> &'static str {
-        match tools {
-            ToolSet::HostAndElsebot => "tools:host+elsebot-v1",
-            ToolSet::Host => "tools:host",
-            ToolSet::Elsebot => "tools:elsebot-v1",
-            ToolSet::None => "tools:none",
-        }
     }
 
     async fn try_gateway(&self, ready: &Ready<Login>, model: &str) -> Result<(), String> {

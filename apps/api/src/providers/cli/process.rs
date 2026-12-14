@@ -128,6 +128,7 @@ const SECRET_ENV: &[&str] = &[
     "XAI_API_KEY",
     "AGY_LLM_GATEWAY_API_KEY",
     "GEMINI_API_KEY",
+    "OPENCODE_API_KEY",
 ];
 
 /// The credential values a launch env carries, hidden from everything the
