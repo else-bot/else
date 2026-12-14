@@ -1,6 +1,7 @@
 use super::*;
 use crate::app::providers::{Availability, Profile, Provider};
-use crate::providers::cli::attempt::Event;
+use crate::providers::cli::attempt::{Event, Protocol, StopCause, Violation};
+use protocol::Terminal;
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -648,36 +649,13 @@ fn a_stop_the_cli_confirmed_is_an_interruption_before_the_prompt_was_acknowledge
 }
 
 #[test]
-fn a_session_whose_conversation_could_not_be_recorded_is_not_resumed() {
-    let root = tempfile::tempdir().unwrap();
-    let native = Uuid::new_v4().to_string();
-    let session = |home: PathBuf| Session {
-        tracker: Tracker::new(MODEL, None, ToolSet::Elsebot),
-        home,
-        native_id: native.clone(),
-        recorded: Recorded::Pending,
-    };
-    let init = lines(MCP_CALL).remove(0);
-    let mut saved = session(root.path().to_owned());
-    saved.on(&init).unwrap();
-    assert!(saved.resumable(&TurnOutcome::Completed));
-    assert!(antigravity_home::conversation(root.path(), &native).is_some());
-
-    let blocked = root.path().join("blocked");
-    std::fs::write(&blocked, "a file where the home should be").unwrap();
-    let mut unsaved = session(blocked);
-    unsaved.on(&init).unwrap();
-    assert!(!unsaved.resumable(&TurnOutcome::Completed));
-}
-
-#[test]
 fn sessions_resume_only_a_recorded_conversation_the_cli_still_holds() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path();
     let native = Uuid::new_v4().to_string();
     let conversation = Uuid::new_v4().to_string();
     assert!(!antigravity_home::session_exists(home, &native));
-    antigravity_home::remember(home, &native, &conversation).unwrap();
+    crate::providers::cli::recorded::record(home, &native, &conversation).unwrap();
     assert_eq!(
         antigravity_home::conversation(home, &native),
         Some(conversation.clone())
@@ -691,7 +669,6 @@ fn sessions_resume_only_a_recorded_conversation_the_cli_still_holds() {
     std::fs::write(db.join(format!("{conversation}.db")), "").unwrap();
     assert!(antigravity_home::session_exists(home, &native));
     assert!(!antigravity_home::session_exists(home, "../../escape"));
-    assert!(antigravity_home::remember(home, &native, "../not-a-uuid").is_err());
 }
 
 #[tokio::test]
@@ -825,12 +802,11 @@ fn a_dropped_turn_leaves_no_grant_and_attachments_resolve_from_the_workspace() {
     )
     .unwrap();
     assert!(files(&dirs.provider_home).contains("grant-to-forget"));
-    drop(Session {
-        tracker: Tracker::new(MODEL, None, ToolSet::Elsebot),
-        home: dirs.provider_home.clone(),
-        native_id: Uuid::new_v4().to_string(),
-        recorded: Recorded::Pending,
-    });
+    drop(Session::new(
+        Tracker::new(MODEL, None, ToolSet::Elsebot),
+        &dirs.provider_home,
+        &Uuid::new_v4().to_string(),
+    ));
     assert!(!files(&dirs.provider_home).contains("grant-to-forget"));
 }
 

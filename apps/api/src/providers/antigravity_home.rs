@@ -388,25 +388,11 @@ pub fn forget_grant(home: &Path) -> std::io::Result<()> {
 /// The Antigravity conversation behind else.bot's native session `id`:
 /// the CLI chooses its own conversation IDs, so each session's is kept in
 /// `sessions/<id>` once the CLI reports it.
-fn session_file(home: &Path, id: &str) -> Option<PathBuf> {
-    uuid::Uuid::parse_str(id).ok()?;
-    Some(home.join("sessions").join(id))
-}
-
 pub fn conversation(home: &Path, id: &str) -> Option<String> {
-    let text = fs::read_to_string(session_file(home, id)?).ok()?;
+    let text = super::cli::recorded::recorded(home, id)?;
     let conversation = text.trim();
     uuid::Uuid::parse_str(conversation).ok()?;
     Some(conversation.to_owned())
-}
-
-/// Record that native session `id` is Antigravity's `conversation`.
-pub fn remember(home: &Path, id: &str, conversation: &str) -> std::io::Result<()> {
-    let file = session_file(home, id).ok_or_else(|| std::io::Error::other("bad session ID"))?;
-    uuid::Uuid::parse_str(conversation).map_err(std::io::Error::other)?;
-    let dir = file.parent().expect("a session file has a directory");
-    fs::create_dir_all(dir)?;
-    replace_private(dir, id, conversation.as_bytes())
 }
 
 /// Whether native session `id` names a conversation the bot's CLI still

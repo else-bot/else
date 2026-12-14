@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use async_trait::async_trait;
 
 use super::cli::attempt::{self, Channel, Ended};
+use super::cli::recorded::{Opens, Recording};
 use super::cli::session::PreparedTurn;
 use super::cli::stream::{Prompt, StreamAttempt};
 use super::cli::turn::{self, Adapter, Cli, Delivery, Launch, Ready, Start, Stream, ToolSet};
@@ -188,55 +189,13 @@ impl Adapter for OpenCodeCli {
     }
 }
 
-/// A turn's tracker, and where the session it opens is recorded.
-pub struct Session {
-    tracker: Tracker,
-    home: PathBuf,
-    native_id: String,
-    recorded: Recorded,
-}
+/// A turn's tracker, recording that OpenCode opened the session.
+pub type Session = Recording<Tracker>;
 
-/// Whether the session OpenCode opened is recorded for the next turn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Recorded {
-    Pending,
-    Saved,
-    /// The record could not be written, so the session cannot resume.
-    Failed,
-}
-
-impl attempt::Protocol for Session {
-    type Message = Message;
-    type Terminal = protocol::Terminal;
-
-    fn on(
-        &mut self,
-        message: &Message,
-    ) -> Result<Vec<attempt::Event<protocol::Terminal>>, attempt::Violation> {
-        let events = self.tracker.on(message)?;
-        if self.recorded == Recorded::Pending && self.tracker.opened() {
-            self.recorded = match opencode_home::remember(&self.home, &self.native_id) {
-                Ok(()) => Recorded::Saved,
-                Err(err) => {
-                    tracing::warn!(%err, "could not record the OpenCode session");
-                    Recorded::Failed
-                }
-            };
-        }
-        Ok(events)
-    }
-
-    fn outcome(
-        &self,
-        terminal: protocol::Terminal,
-        stopping: Option<attempt::StopCause>,
-        accepted: bool,
-    ) -> crate::app::providers::TurnOutcome {
-        self.tracker.outcome(terminal, stopping, accepted)
-    }
-
-    fn resumable(&self, outcome: &crate::app::providers::TurnOutcome) -> bool {
-        self.recorded == Recorded::Saved && self.tracker.resumable(outcome)
+impl Opens for Tracker {
+    /// else.bot names the session, so the record is only a marker.
+    fn opened(&self) -> Option<&str> {
+        self.opened().then_some("")
     }
 }
 
@@ -356,12 +315,11 @@ impl Stream for OpenCodeCli {
             args,
             env: opencode_home::env(home, &account),
             delivery: Delivery::Stdin(turn.packet.clone()),
-            protocol: Session {
-                tracker: Tracker::new(&profile.model, &session, tools, account),
-                home: home.clone(),
-                native_id: turn.native_id().to_owned(),
-                recorded: Recorded::Pending,
-            },
+            protocol: Recording::new(
+                Tracker::new(&profile.model, &session, tools, account),
+                home,
+                turn.native_id(),
+            ),
         })
     }
 

@@ -21,7 +21,8 @@ use serde_json::json;
 
 use super::access::Route;
 use super::antigravity_home::{self, Login, SIGNED_OUT};
-use super::cli::attempt::{Ended, Protocol, StopCause, Violation};
+use super::cli::attempt::Ended;
+use super::cli::recorded::{Opens, Recording};
 use super::cli::session::PreparedTurn;
 use super::cli::stream::{Prompt, StreamAttempt};
 use super::cli::turn::{self, Adapter, Cli, Delivery, Launch, Ready, Start, Stream, ToolSet};
@@ -30,7 +31,7 @@ use super::host::{BotDirs, Context, Host, Run};
 use super::models::Listed;
 use super::prompt;
 use crate::app::providers::{FailureCode, Stop, TurnInput, TurnOutcome, TurnSink};
-use protocol::{Terminal, Tracker};
+use protocol::Tracker;
 
 pub const ID: &str = "antigravity";
 const PROMPT_VERSION: &str = "else-antigravity-v1";
@@ -232,68 +233,21 @@ impl Adapter for AntigravityCli {
     }
 }
 
-/// A turn's tracker, and where the conversation it opens is recorded.
-pub struct Session {
-    tracker: Tracker,
-    home: PathBuf,
-    native_id: String,
-    recorded: Recorded,
-}
+/// A turn's tracker, recording the conversation Antigravity opens.
+pub type Session = Recording<Tracker>;
 
-/// Whether the conversation the CLI opened is recorded for the next turn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Recorded {
-    Pending,
-    Saved,
-    /// The record could not be written, so the session cannot resume.
-    Failed,
-}
+impl Opens for Tracker {
+    /// Only a UUID is recorded, so a resume never passes the CLI a path.
+    fn opened(&self) -> Option<&str> {
+        self.conversation()
+            .filter(|conversation| uuid::Uuid::parse_str(conversation).is_ok())
+    }
 
-/// The turn's grant leaves the bot's MCP config however the turn ends,
-/// including a launch that never started or a turn that was dropped.
-impl Drop for Session {
-    fn drop(&mut self) {
-        if let Err(err) = antigravity_home::forget_grant(&self.home) {
+    /// The turn's grant leaves the bot's MCP config however the turn ends.
+    fn release(&mut self, home: &Path) {
+        if let Err(err) = antigravity_home::forget_grant(home) {
             tracing::warn!(%err, "could not remove the turn's grant from Antigravity's MCP config");
         }
-    }
-}
-
-impl Protocol for Session {
-    type Message = serde_json::Value;
-    type Terminal = Terminal;
-
-    fn on(
-        &mut self,
-        event: &serde_json::Value,
-    ) -> Result<Vec<super::cli::attempt::Event<Terminal>>, Violation> {
-        let events = self.tracker.on(event)?;
-        if self.recorded == Recorded::Pending
-            && let Some(conversation) = self.tracker.conversation()
-        {
-            self.recorded =
-                match antigravity_home::remember(&self.home, &self.native_id, conversation) {
-                    Ok(()) => Recorded::Saved,
-                    Err(err) => {
-                        tracing::warn!(%err, "could not record the Antigravity conversation");
-                        Recorded::Failed
-                    }
-                };
-        }
-        Ok(events)
-    }
-
-    fn outcome(
-        &self,
-        terminal: Terminal,
-        stopping: Option<StopCause>,
-        accepted: bool,
-    ) -> TurnOutcome {
-        self.tracker.outcome(terminal, stopping, accepted)
-    }
-
-    fn resumable(&self, outcome: &TurnOutcome) -> bool {
-        self.recorded == Recorded::Saved && self.tracker.resumable(outcome)
     }
 }
 
@@ -348,12 +302,11 @@ impl Stream for AntigravityCli {
         );
         // Built before the grant is written, so dropping it on any later
         // failure removes the grant again.
-        let session = Session {
-            tracker: Tracker::new(&profile.model, resume.as_deref(), tools),
-            home: home.clone(),
-            native_id: turn.native_id().to_owned(),
-            recorded: Recorded::Pending,
-        };
+        let session = Recording::new(
+            Tracker::new(&profile.model, resume.as_deref(), tools),
+            home,
+            turn.native_id(),
+        );
         let grant = input.tool_grant.as_deref();
         antigravity_home::prepare(
             dirs,

@@ -22,6 +22,7 @@ pub mod files;
 pub mod json;
 pub mod lines;
 pub mod process;
+pub mod recorded;
 pub mod session;
 pub mod stream;
 pub mod stream_json;

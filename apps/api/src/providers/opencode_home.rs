@@ -384,23 +384,12 @@ pub fn session_id(id: &str) -> Option<String> {
     Some(format!("ses_elsebot_{}", id.simple()))
 }
 
-fn opened_file(home: &Path, id: &str) -> Option<PathBuf> {
-    session_id(id)?;
-    Some(home.join("sessions").join(id))
-}
-
-/// Record that OpenCode opened native session `id`.
-pub fn remember(home: &Path, id: &str) -> std::io::Result<()> {
-    let file = opened_file(home, id).ok_or_else(|| std::io::Error::other("bad session ID"))?;
-    let dir = file.parent().expect("a session file has a directory");
-    fs::create_dir_all(dir)?;
-    replace_private(dir, id, b"")
-}
-
-/// Whether native session `id` was opened in the store the bot's CLI still
-/// holds.
+/// Whether OpenCode opened native session `id` in the store the bot's CLI
+/// still holds. The record matters even though else.bot names the session:
+/// a turn that never reached OpenCode, or a store that was recreated,
+/// leaves nothing to resume.
 pub fn session_exists(home: &Path, id: &str) -> bool {
-    opened_file(home, id).is_some_and(|file| file.is_file())
+    super::cli::recorded::recorded(home, id).is_some()
         && home.join(".local/share/opencode/opencode.db").is_file()
 }
 

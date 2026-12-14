@@ -669,7 +669,7 @@ fn sessions_resume_only_one_opencode_opened_in_a_store_the_bot_still_holds() {
         Some("ses_elsebot_00000000000000000000000000000abc")
     );
     assert!(!opencode_home::session_exists(home, &native));
-    opencode_home::remember(home, &native).unwrap();
+    crate::providers::cli::recorded::record(home, &native, "").unwrap();
     assert!(
         !opencode_home::session_exists(home, &native),
         "the bot's OpenCode store is gone"
@@ -679,29 +679,6 @@ fn sessions_resume_only_one_opencode_opened_in_a_store_the_bot_still_holds() {
     std::fs::write(db.join("opencode.db"), "").unwrap();
     assert!(opencode_home::session_exists(home, &native));
     assert!(!opencode_home::session_exists(home, "../../escape"));
-    assert!(opencode_home::remember(home, "../not-a-uuid").is_err());
-}
-
-#[test]
-fn a_session_whose_opening_could_not_be_recorded_is_not_resumed() {
-    let root = tempfile::tempdir().unwrap();
-    let native = Uuid::new_v4().to_string();
-    let session = |home: PathBuf| Session {
-        tracker: tracker(MCP_AND_SHELL, ToolSet::HostAndElsebot, key()),
-        home,
-        native_id: native.clone(),
-        recorded: Recorded::Pending,
-    };
-    let first = Message::Event(lines(MCP_AND_SHELL).remove(0));
-    let mut saved = session(root.path().to_owned());
-    saved.on(&first).unwrap();
-    assert!(saved.resumable(&TurnOutcome::Completed));
-
-    let blocked = root.path().join("blocked");
-    std::fs::write(&blocked, "a file where the home should be").unwrap();
-    let mut unsaved = session(blocked);
-    unsaved.on(&first).unwrap();
-    assert!(!unsaved.resumable(&TurnOutcome::Completed));
 }
 
 pub(crate) fn pinned_fingerprints() -> Vec<(String, &'static str, String)> {
