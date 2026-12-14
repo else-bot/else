@@ -1,6 +1,7 @@
 use super::*;
 use crate::app::providers::{Availability, FailureCode, Profile, Provider, TurnOutcome, Usage};
 use crate::providers::cli::attempt::{Event, Protocol, StopCause, Violation};
+use opencode_home::HostTools;
 use protocol::Terminal;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -144,14 +145,25 @@ fn events_outside_the_turns_policy_end_the_attempt() {
         )
     };
     let mut t = Tracker::new(MODEL, session, ToolSet::HostAndElsebot, key());
+    for allowed in ["patch", "opencode_worktree_remove"] {
+        assert_eq!(
+            t.on(&tool(allowed)).map(|_| ()),
+            Ok(()),
+            "{allowed} rides on edit"
+        );
+    }
+    let missing = Message::Event(json!({"type": "tool_use", "sessionID": session, "part": {
+        "type": "tool", "tool": "todowrite", "state": {"status": "error", "input": {},
+        "error": "No tool named \"todowrite\" is currently available"}}}));
+    assert_eq!(
+        t.on(&missing),
+        Ok(vec![]),
+        "a call that never ran lets the model recover"
+    );
     for (message, violation) in [
         (
             tool("websearch"),
             "OpenCode called a tool else.bot does not allow: websearch",
-        ),
-        (
-            tool("opencode_worktree_remove"),
-            "OpenCode called a tool else.bot does not allow: opencode_worktree_remove",
         ),
         (
             tool("elsebot_not_a_tool"),
@@ -212,7 +224,7 @@ fn a_stop_the_cli_confirmed_by_exiting_is_an_interruption() {
     );
     let signaled = Message::Exit {
         code: None,
-        signal: Some(15),
+        signal: Some(2),
         stderr: String::new(),
     };
     assert_eq!(
@@ -237,7 +249,12 @@ fn errors_fail_the_turn_with_what_the_owner_can_do() {
     };
     assert_eq!(
         outcome(SIGNED_OUT_RUN, Account::None),
-        TurnOutcome::failed(FailureCode::ProviderUnavailable, opencode_home::SIGNED_OUT)
+        TurnOutcome::failed(
+            FailureCode::ProviderUnavailable,
+            "OpenCode isn't signed in on this server, so only its free models run. Run `opencode \
+             auth login` there, set OPENCODE_API_KEY for else.bot, or switch this bot to a free \
+             model."
+        )
     );
     let expired = chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap();
     let TurnOutcome::Failed { code, message } = outcome(AUTH_REFUSED, Account::Expired(expired))
@@ -245,7 +262,10 @@ fn errors_fail_the_turn_with_what_the_owner_can_do() {
         panic!("an expired sign-in fails");
     };
     assert_eq!(code, FailureCode::ProviderUnavailable);
-    assert!(message.contains("expired on 2027-01-15"), "{message}");
+    assert!(
+        message.contains("ends at 2027-01-15 08:00 UTC"),
+        "{message}"
+    );
     assert_eq!(
         outcome(SIGNED_OUT_RUN, key()),
         TurnOutcome::failed(
@@ -303,7 +323,7 @@ fn a_crash_fails_the_turn_with_its_stderr() {
     let crash = Message::Exit {
         code: Some(3),
         signal: None,
-        stderr: "panic: database is locked\n".into(),
+        stderr: "INFO starting server\npanic: database is locked\n".into(),
     };
     assert_eq!(
         replay(&mut t, INTERRUPTED, crash, None).unwrap().1,
@@ -311,6 +331,19 @@ fn a_crash_fails_the_turn_with_its_stderr() {
             FailureCode::ProviderFailed,
             "OpenCode exited with code 3 mid-turn. panic: database is locked"
         )
+    );
+    let mut hung = tracker(INTERRUPTED, ToolSet::HostAndElsebot, key());
+    let unknown = Message::Exit {
+        code: None,
+        signal: None,
+        stderr: String::new(),
+    };
+    assert_eq!(
+        replay(&mut hung, INTERRUPTED, unknown, None).unwrap().1,
+        TurnOutcome::Uncertain {
+            message: "OpenCode closed its output mid-turn but did not exit.".into()
+        },
+        "an exit never seen is not a failure"
     );
     let mut silent = Tracker::new(MODEL, "ses_elsebot_x", ToolSet::Elsebot, key());
     assert_eq!(
@@ -440,6 +473,34 @@ async fn listing_runs_with_the_hosts_account_and_never_quotes_its_key() {
     assert!(!why.contains("zen-secret"), "{why}");
 }
 
+#[tokio::test]
+async fn a_sign_in_too_close_to_its_end_keeps_the_last_catalog_and_names_the_step() {
+    let root = tempfile::tempdir().unwrap();
+    let host = Host::new(&root.path().join("data"), &root.path().join("bots"));
+    let opencode = fake(
+        root.path(),
+        "opencode",
+        "[ \"$1\" = --version ] && { echo 'opencode v2.5.1'; exit 0; }\n\
+         [ \"$1\" = auth ] && { echo '[{\"integrationID\":\"opencode\",\"active\":true,\"value\":{\"type\":\"oauth\",\"access\":\"a\",\"expires\":1000}}]'; exit 0; }\n\
+         echo 'opencode/big-pickle'\n",
+    );
+    let provider = OpenCode::detect(Some(host), Some(opencode), Login::Host).await;
+    assert_eq!(
+        provider.availability(),
+        Availability::Available,
+        "free models still run"
+    );
+    assert_eq!(
+        provider.list_models().await,
+        Err(
+            "OpenCode's sign-in on this server ends at 1970-01-01 00:00 UTC, too soon to lend to \
+             a bot. Use OpenCode there once so it renews the sign-in, or set OPENCODE_API_KEY \
+             for else.bot."
+                .into()
+        )
+    );
+}
+
 #[test]
 fn opencode_models_lists_each_routed_model_once() {
     let listed = opencode_home::listed_models(
@@ -507,13 +568,12 @@ fn a_bot_home_allows_only_the_turns_tools_and_gates_the_shell() {
     let home = root.path();
     let tools = "http://127.0.0.1:7878/tools/v1/mcp";
     let hook = "http://127.0.0.1:7878/hooks/v1/opencode/pre-tool-use?project=/srv/p";
-    let launch = |tools, host_tools, gate| opencode_home::Launch {
+    let launch = |tools, host| opencode_home::Launch {
         instructions: "Be helpful.",
         tools,
-        host_tools,
-        gate,
+        host,
     };
-    opencode_home::prepare(home, &launch(Some(tools), true, Some(hook))).unwrap();
+    opencode_home::prepare(home, &launch(Some(tools), HostTools::Gated(hook))).unwrap();
     let gated = config(home);
     let owned = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
         pairs
@@ -527,7 +587,6 @@ fn a_bot_home_allows_only_the_turns_tools_and_gates_the_shell() {
             ("*", "deny"),
             ("read", "allow"),
             ("edit", "allow"),
-            ("write", "allow"),
             ("glob", "allow"),
             ("grep", "allow"),
             ("external_directory", "allow"),
@@ -558,7 +617,7 @@ fn a_bot_home_allows_only_the_turns_tools_and_gates_the_shell() {
         "Be helpful."
     );
 
-    opencode_home::prepare(home, &launch(Some(tools), false, None)).unwrap();
+    opencode_home::prepare(home, &launch(Some(tools), HostTools::None)).unwrap();
     let event = config(home);
     assert_eq!(
         rules(&event),
@@ -567,7 +626,7 @@ fn a_bot_home_allows_only_the_turns_tools_and_gates_the_shell() {
     assert_eq!(event["plugins"], json!([]));
     assert!(!plugin.exists(), "a turn without the shell has no gate");
 
-    opencode_home::prepare(home, &launch(None, true, None)).unwrap();
+    opencode_home::prepare(home, &launch(None, HostTools::Ungated)).unwrap();
     let ungated = config(home);
     assert!(ungated["mcp"].is_null());
     assert!(

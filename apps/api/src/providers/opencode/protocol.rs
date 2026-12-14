@@ -39,9 +39,9 @@ pub struct Terminal {
 }
 
 impl Terminal {
-    /// Whether it ended on the SIGINT or SIGTERM the attempt sends.
+    /// Whether it ended on the SIGINT the attempt sends.
     fn stopped(&self) -> bool {
-        matches!(self.signal, Some(2 | 15)) || matches!(self.code, Some(130 | 143))
+        self.signal == Some(2) || self.code == Some(130)
     }
 }
 
@@ -103,8 +103,17 @@ impl Tracker {
 
     fn on_tool(&self, part: &Value) -> Result<Option<Event<Terminal>>, Violation> {
         let name = FIELDS.required(&part["tool"], "tool call")?;
-        let tool = self.tool(name)?;
         let state = &part["state"];
+        // A call to a tool the turn was not offered never ran; OpenCode
+        // tells the model so, and it may recover.
+        if FIELDS
+            .text(&state["error"], "tool error")?
+            .is_some_and(|error| error.starts_with("No tool named "))
+            && state["status"] == "error"
+        {
+            return Ok(None);
+        }
+        let tool = self.tool(name)?;
         let parked = match (FIELDS.required(&state["status"], "tool call")?, tool) {
             ("completed", Some(tool)) => {
                 let output = FIELDS.text(&state["output"], "tool output")?;
@@ -260,27 +269,28 @@ impl Protocol for Tracker {
         if let Some(failure) = &self.failure {
             return self.failed(failure);
         }
-        let stderr = terminal.stderr.trim();
-        match terminal.code {
-            Some(0) if accepted => TurnOutcome::Completed,
-            Some(0) => TurnOutcome::failed(
+        // The last line says why; the rest is the CLI's log.
+        let why = terminal.stderr.trim().lines().last().unwrap_or_default();
+        match (terminal.code, terminal.signal) {
+            (Some(0), _) if accepted => TurnOutcome::Completed,
+            (Some(0), _) => TurnOutcome::failed(
                 FailureCode::ProviderFailed,
-                format!("OpenCode exited without running the turn. {stderr}"),
+                format!("OpenCode exited without running the turn. {why}"),
             ),
             _ if !accepted => TurnOutcome::failed(
                 FailureCode::ProviderFailed,
-                format!("OpenCode stopped before running the turn. {stderr}"),
+                format!("OpenCode stopped before running the turn. {why}"),
             ),
-            code => TurnOutcome::failed(
+            (None, None) => TurnOutcome::Uncertain {
+                message: "OpenCode closed its output mid-turn but did not exit.".into(),
+            },
+            (Some(code), _) => TurnOutcome::failed(
                 FailureCode::ProviderFailed,
-                format!(
-                    "OpenCode exited with {} mid-turn. {stderr}",
-                    match (code, terminal.signal) {
-                        (Some(code), _) => format!("code {code}"),
-                        (None, Some(signal)) => format!("signal {signal}"),
-                        (None, None) => "no status".into(),
-                    }
-                ),
+                format!("OpenCode exited with code {code} mid-turn. {why}"),
+            ),
+            (None, Some(signal)) => TurnOutcome::failed(
+                FailureCode::ProviderFailed,
+                format!("OpenCode was killed by signal {signal} mid-turn. {why}"),
             ),
         }
     }

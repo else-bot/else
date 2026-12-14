@@ -334,7 +334,7 @@ fn is_date(part: &str) -> bool {
 /// and a routed ID names its route: "opencode-go/glm-5.3" -> "GLM 5.3
 /// (OpenCode Go)".
 pub fn label(id: &str) -> String {
-    match id.split_once('/') {
+    match id.rsplit_once('/') {
         Some((route, model)) if !route.is_empty() && !model.is_empty() => {
             format!("{} ({})", titled(model), titled(route))
         }
@@ -767,8 +767,8 @@ mod tests {
         assert_eq!(label("opencode-go/glm-5.3"), "GLM 5.3 (OpenCode Go)");
         assert_eq!(label("opencode/big-pickle"), "Big Pickle (OpenCode)");
         assert_eq!(
-            label("anthropic/claude-sonnet-5-5"),
-            "Claude Sonnet 5.5 (Anthropic)"
+            label("openrouter/anthropic/claude-sonnet-5-5"),
+            "Claude Sonnet 5.5 (Openrouter/anthropic)"
         );
     }
 

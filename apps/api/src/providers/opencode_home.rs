@@ -38,9 +38,22 @@ pub const SIGNED_OUT: &str = "OpenCode isn't signed in on this server, so only i
                               run. Run `opencode auth login` there, set OPENCODE_API_KEY for \
                               else.bot, or switch this bot to a free model.";
 
-/// The built-in tools a turn with the host tools gets, which are also their
-/// permission actions.
-pub const HOST_TOOLS: &[&str] = &["read", "edit", "write", "glob", "grep", "shell"];
+/// The permission actions of the host's file tools. `edit` also covers
+/// `write`, `patch`, which OpenCode offers GPT models instead of `edit`
+/// and `write`, and `opencode_worktree_remove`, which removes only
+/// worktrees of the workspace's own repository.
+const FILE_ACTIONS: &[&str] = &["read", "edit", "glob", "grep"];
+/// The built-in tools a turn with the host tools may call.
+pub const HOST_TOOLS: &[&str] = &[
+    "read",
+    "edit",
+    "write",
+    "patch",
+    "glob",
+    "grep",
+    "shell",
+    "opencode_worktree_remove",
+];
 /// How a reported tool name spells an else.bot tool: `elsebot_<tool>`.
 pub fn mcp_prefix() -> String {
     format!("{SERVER_NAME}_")
@@ -132,9 +145,10 @@ impl Account {
         match self {
             Self::Key(_) => None,
             Self::Expired(at) => Some(format!(
-                "OpenCode's sign-in on this server expired on {}. Use OpenCode there once so it \
-                 renews the sign-in, or set OPENCODE_API_KEY for else.bot.",
-                at.format("%Y-%m-%d")
+                "OpenCode's sign-in on this server ends at {} UTC, too soon to lend to a bot. Use \
+                 OpenCode there once so it renews the sign-in, or set OPENCODE_API_KEY for \
+                 else.bot.",
+                at.format("%Y-%m-%d %H:%M")
             )),
             Self::None => Some(SIGNED_OUT.into()),
         }
@@ -206,15 +220,24 @@ fn config_dir(home: &Path) -> PathBuf {
 
 /// What one launch writes into the bot's home.
 pub struct Launch<'a> {
-    /// The turn's system prompt, which replaces OpenCode's own.
+    /// The turn's system prompt, in place of OpenCode's own; OpenCode
+    /// still adds its notes on the model and environment.
     pub instructions: &'a str,
     /// else.bot's MCP endpoint, when its tools are offered. The grant
     /// reaches it from the launch's environment.
     pub tools: Option<&'a str>,
-    pub host_tools: bool,
-    /// The host shell hook's URL, when the turn has the host's shell and
-    /// else.bot's tools.
-    pub gate: Option<&'a str>,
+    pub host: HostTools<'a>,
+}
+
+/// The host's shell and file tools a launch gets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostTools<'a> {
+    None,
+    /// With no else.bot grant to check commands against, the shell runs
+    /// as it does on Codex.
+    Ungated,
+    /// Every shell command first asks the host shell hook at this URL.
+    Gated(&'a str),
 }
 
 pub const SYSTEM_FILE: &str = "system.md";
@@ -227,21 +250,20 @@ pub fn prepare(home: &Path, launch: &Launch<'_>) -> std::io::Result<()> {
     fs::create_dir_all(&config)?;
     replace_private(home, SYSTEM_FILE, launch.instructions.as_bytes())?;
     let plugin = home.join(GATE_PLUGIN);
-    match launch.gate.filter(|_| launch.host_tools) {
-        Some(url) => {
+    match launch.host {
+        HostTools::Gated(url) => {
             fs::create_dir_all(&plugin)?;
             replace_private(&plugin, "server.js", gate_plugin(url).as_bytes())?;
         }
-        None => match fs::remove_dir_all(&plugin) {
+        HostTools::None | HostTools::Ungated => match fs::remove_dir_all(&plugin) {
             Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err),
             _ => {}
         },
     }
-    let gated = launch.gate.is_some() && launch.host_tools;
     replace_private(
         &config,
         "opencode.json",
-        &serde_json::to_vec_pretty(&settings(home, launch, gated))?,
+        &serde_json::to_vec_pretty(&settings(home, launch))?,
     )
 }
 
@@ -254,8 +276,7 @@ pub fn prepare_scratch(home: &Path) -> std::io::Result<()> {
         &Launch {
             instructions: "Reply briefly.",
             tools: None,
-            host_tools: false,
-            gate: None,
+            host: HostTools::None,
         },
     )
 }
@@ -267,18 +288,23 @@ fn rule(action: &str, effect: &str) -> Value {
 /// The global configuration. OpenCode drops a malformed agent silently, so
 /// every launch names the agent with `--agent`: a dropped agent fails the
 /// run instead of falling back to OpenCode's default agent.
-fn settings(home: &Path, launch: &Launch<'_>, gated: bool) -> Value {
+fn settings(home: &Path, launch: &Launch<'_>) -> Value {
     // The last matching rule wins.
     let mut permissions = vec![rule("*", "deny")];
-    if launch.host_tools {
-        for tool in HOST_TOOLS.iter().filter(|t| **t != "shell") {
-            permissions.push(rule(tool, "allow"));
+    let shell = match launch.host {
+        HostTools::None => None,
+        HostTools::Ungated => Some("allow"),
+        // A run cannot ask, so `ask` refuses unless the gate's plugin
+        // loaded and allows it: the gate fails closed.
+        HostTools::Gated(_) => Some("ask"),
+    };
+    if let Some(shell) = shell {
+        for action in FILE_ACTIONS {
+            permissions.push(rule(action, "allow"));
         }
         // The project is reached by path from the private workspace.
         permissions.push(rule("external_directory", "allow"));
-        // A run cannot ask, so `ask` refuses unless the gate's plugin
-        // loaded and allows it: the gate fails closed.
-        permissions.push(rule("shell", if gated { "ask" } else { "allow" }));
+        permissions.push(rule("shell", shell));
     }
     if launch.tools.is_some() {
         permissions.push(rule(&format!("{}*", mcp_prefix()), "allow"));
@@ -306,15 +332,15 @@ fn settings(home: &Path, launch: &Launch<'_>, gated: bool) -> Value {
             "codemode": false,
         } } });
     }
-    if gated {
+    if let HostTools::Gated(_) = launch.host {
         config["plugins"] = json!([home.join(GATE_PLUGIN)]);
     }
     config
 }
 
 /// The host shell gate: OpenCode runs every shell command through
-/// `execute.before`, which posts the exact command and its directory to
-/// else.bot and throws, so the command does not run, unless else.bot
+/// `execute.before`, which posts the exact command and its absolute
+/// directory, a relative one taken from the run's own, to else.bot and throws, so the command does not run, unless else.bot
 /// answered HTTP 200 with an allow. Its `evaluate` hook turns the shell's
 /// `ask` into an allow, so a plugin that failed to load leaves the shell
 /// refused.
@@ -323,6 +349,8 @@ fn gate_plugin(url: &str) -> String {
     format!(
         r#"const url = {url};
 const unchecked = "else.bot could not check this command, so it did not run.";
+const absolute = (dir) =>
+  typeof dir !== "string" || dir.startsWith("/") ? dir ?? null : process.cwd() + "/" + dir;
 export default {{
   id: "elsebot-host-gate",
   setup(api) {{
@@ -339,7 +367,7 @@ export default {{
             "content-type": "application/json",
             authorization: "Bearer " + (process.env.{GRANT_ENV} ?? ""),
           }},
-          body: JSON.stringify({{ command: call.input?.command, workdir: call.input?.workdir ?? null }}),
+          body: JSON.stringify({{ command: call.input?.command, workdir: absolute(call.input?.workdir) }}),
           signal: AbortSignal.timeout(25000),
         }});
         if (response.status === 200) decision = await response.json();

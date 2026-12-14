@@ -23,7 +23,7 @@ use super::cli::turn::{self, Adapter, Cli, Delivery, Launch, Ready, Start, Strea
 use super::definitions::Definition;
 use super::host::{BotDirs, Context, Host, Run};
 use super::models::Listed;
-use super::opencode_home::{self, Account, Login};
+use super::opencode_home::{self, Account, HostTools, Login};
 use super::prompt;
 use crate::app::providers::{Stop, TurnSink};
 use protocol::{Message, Tracker};
@@ -111,7 +111,8 @@ async fn ready(
         version,
         login,
     };
-    listing(&ready).await?;
+    let account = account(&ready).await;
+    listing(&ready, &account).await?;
     Ok(ready)
 }
 
@@ -129,7 +130,7 @@ async fn account(ready: &Ready<Login>) -> Account {
             let run = Run {
                 timeout: super::models::ASK_TIMEOUT,
                 limit: 1 << 20,
-                ..Run::new(&program, &["auth", "export", "--standalone"])
+                ..Run::new(&program, &["auth", "export", "opencode", "--standalone"])
             };
             match ready.host.run(&run).await {
                 Ok(printed) => {
@@ -145,14 +146,13 @@ async fn account(ready: &Ready<Login>) -> Account {
     }
 }
 
-/// The models the login runs, or why the CLI cannot list them.
-async fn listing(ready: &Ready<Login>) -> Result<Vec<Listed>, String> {
+/// The models `account` runs, or why the CLI cannot list them.
+async fn listing(ready: &Ready<Login>, account: &Account) -> Result<Vec<Listed>, String> {
     let home = ready.host.gateway_run(ID).map_err(|e| e.to_string())?;
     opencode_home::prepare_scratch(home.path()).map_err(|e| e.to_string())?;
-    let account = account(ready).await;
     let run = Run {
         timeout: super::models::ASK_TIMEOUT,
-        env: opencode_home::env(home.path(), &account),
+        env: opencode_home::env(home.path(), account),
         context: Context::Isolated(home.path().join("workspace")),
         ..Run::new(&ready.program.current().await?, &["models", "--standalone"])
     };
@@ -185,8 +185,15 @@ impl Adapter for OpenCodeCli {
         }
     }
 
+    /// A host sign-in too close to its end lists only the free models, so
+    /// it fails the listing instead: the last full catalog stays, and the
+    /// bot's turn names the sign-in step.
     async fn list_models(&self, ready: &Ready<Login>) -> Result<Vec<Listed>, String> {
-        listing(ready).await
+        let account = account(ready).await;
+        if let (Account::Expired(_), Some(missing)) = (&account, account.missing()) {
+            return Err(missing);
+        }
+        listing(ready, &account).await
     }
 }
 
@@ -260,8 +267,10 @@ impl Channel for Running<'_> {
         if let Some(event) = self.attempt.next().await? {
             return Ok(Some(Message::Event(event)));
         }
-        self.exited = true;
+        // Marked only once the exit is read: the runner may drop this
+        // future for a timer and read again.
         let (status, stderr) = self.attempt.exited().await;
+        self.exited = true;
         Ok(Some(Message::Exit {
             code: status.and_then(|s| s.code()),
             signal: status.and_then(|s| s.signal()),
@@ -321,16 +330,18 @@ impl Stream for OpenCodeCli {
             prompt::instructions(input, &project),
             opencode_home::mcp_prefix(),
         );
-        let gate = tool_url
-            .filter(|_| tools.host())
-            .and_then(|url| super::cli::files::hook_url(url, ID, &dirs.project));
+        let gate = tool_url.and_then(|url| super::cli::files::hook_url(url, ID, &dirs.project));
+        let host = match (tools.host(), &gate) {
+            (false, _) => HostTools::None,
+            (true, Some(gate)) => HostTools::Gated(gate),
+            (true, None) => HostTools::Ungated,
+        };
         opencode_home::prepare(
             home,
             &opencode_home::Launch {
                 instructions: &instructions,
                 tools: tool_url,
-                host_tools: tools.host(),
-                gate: gate.as_deref(),
+                host,
             },
         )
         .map_err(|e| e.to_string())?;
