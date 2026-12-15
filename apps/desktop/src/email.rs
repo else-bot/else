@@ -262,20 +262,24 @@ impl EmailSettings {
         self._request = Some(cx.spawn_in(window, async move |this, cx| {
             let result = client.resume_email(account).await;
             let _ = this.update(cx, |view, cx| {
-                view.busy = false;
-                match result {
-                    Ok(resumed) => {
-                        view.feedback = Some(format!("{} is resumed.", resumed.config.address));
-                        if let Some(row) = view.accounts.iter_mut().find(|a| a.id == resumed.id) {
-                            *row = resumed;
-                        }
-                    }
-                    Err(err) => view.error = Some(err.to_string()),
-                }
+                view.settle_resume(result.map_err(|err| err.to_string()));
                 cx.notify();
             });
         }));
         cx.notify();
+    }
+
+    fn settle_resume(&mut self, result: Result<EmailAccount, String>) {
+        self.busy = false;
+        match result {
+            Ok(resumed) => {
+                self.feedback = Some(format!("{} is resumed.", resumed.config.address));
+                if let Some(row) = self.accounts.iter_mut().find(|a| a.id == resumed.id) {
+                    *row = resumed;
+                }
+            }
+            Err(error) => self.error = Some(error),
+        }
     }
 
     fn confirm_remove(&mut self, account: Uuid, window: &mut Window, cx: &mut Context<Self>) {
@@ -541,6 +545,25 @@ mod tests {
             "health": "connected",
         }))
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_resumed_inbox_replaces_its_paused_row() {
+        let mut paused = account(1, "a@gmail.com");
+        paused.state = AccountState::Paused;
+        paused.health = AccountHealth::Restored;
+        let mut view = settings(vec![paused, account(2, "b@gmail.com")]);
+        view.busy = true;
+        let mut resumed = account(1, "a@gmail.com");
+        resumed.health = AccountHealth::Unchecked;
+        view.settle_resume(Ok(resumed));
+        assert!(!view.busy);
+        assert_eq!(
+            (view.accounts[0].state, &view.accounts[0].health),
+            (AccountState::Active, &AccountHealth::Unchecked)
+        );
+        assert_eq!(view.accounts.len(), 2);
+        assert_eq!(view.feedback.as_deref(), Some("a@gmail.com is resumed."));
     }
 
     fn settings(accounts: Vec<EmailAccount>) -> EmailSettings {
