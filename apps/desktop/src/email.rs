@@ -251,6 +251,37 @@ impl EmailSettings {
         }
     }
 
+    fn resume(&mut self, account: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.error = None;
+        self.feedback = None;
+        let client = self.client.clone();
+        self._request = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = client.resume_email(account).await;
+            let _ = this.update(cx, |view, cx| {
+                view.settle_resume(result.map_err(|err| err.to_string()));
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn settle_resume(&mut self, result: Result<EmailAccount, String>) {
+        self.busy = false;
+        match result {
+            Ok(resumed) => {
+                self.feedback = Some(format!("{} is resumed.", resumed.config.address));
+                if let Some(row) = self.accounts.iter_mut().find(|a| a.id == resumed.id) {
+                    *row = resumed;
+                }
+            }
+            Err(error) => self.error = Some(error),
+        }
+    }
+
     fn confirm_remove(&mut self, account: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         let Some(address) = self
             .accounts
@@ -388,17 +419,32 @@ impl Render for EmailSettings {
                 .accounts
                 .iter()
                 .map(|account| {
-                    let status = if account.state == AccountState::Paused {
-                        "Paused"
-                    } else {
-                        match account.health {
-                            AccountHealth::Connected => "Connected",
-                            AccountHealth::Unchecked => "Checking connection…",
-                            AccountHealth::Failing(_) => "Check credentials and server settings",
+                    let paused = account.state == AccountState::Paused;
+                    let status = match (&account.health, paused) {
+                        (AccountHealth::Restored, _) => "Paused after a restore",
+                        (_, true) => "Paused",
+                        (AccountHealth::Connected, false) => "Connected",
+                        (AccountHealth::Unchecked, false) => "Checking connection…",
+                        (AccountHealth::Failing(_), false) => {
+                            "Check credentials and server settings"
                         }
                     };
                     let id = account.id;
                     let removing = self.removing == Some(id);
+                    let resume = paused.then(|| {
+                        Button::new(SharedString::from(format!("email-resume-{id}")))
+                            .control(
+                                Tier::Secondary,
+                                Scale::Compact,
+                                self.busy || self.removing.is_some(),
+                                cx,
+                            )
+                            .label("Resume")
+                            .accessibility_label(format!("Resume {}", account.config.address))
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.resume(id, window, cx);
+                            }))
+                    });
                     crate::panel_kit::list_row()
                         .child(crate::panel_kit::row_icon(
                             gpui_kit::component::Icon::new(IconName::Mail),
@@ -413,6 +459,7 @@ impl Render for EmailSettings {
                             },
                             cx,
                         ))
+                        .children(resume)
                         .child(
                             Button::new(SharedString::from(format!("email-remove-{id}")))
                                 .focus_ring(false)
@@ -498,6 +545,25 @@ mod tests {
             "health": "connected",
         }))
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_resumed_inbox_replaces_its_paused_row() {
+        let mut paused = account(1, "a@gmail.com");
+        paused.state = AccountState::Paused;
+        paused.health = AccountHealth::Restored;
+        let mut view = settings(vec![paused, account(2, "b@gmail.com")]);
+        view.busy = true;
+        let mut resumed = account(1, "a@gmail.com");
+        resumed.health = AccountHealth::Unchecked;
+        view.settle_resume(Ok(resumed));
+        assert!(!view.busy);
+        assert_eq!(
+            (view.accounts[0].state, &view.accounts[0].health),
+            (AccountState::Active, &AccountHealth::Unchecked)
+        );
+        assert_eq!(view.accounts.len(), 2);
+        assert_eq!(view.feedback.as_deref(), Some("a@gmail.com is resumed."));
     }
 
     fn settings(accounts: Vec<EmailAccount>) -> EmailSettings {

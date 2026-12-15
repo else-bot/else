@@ -218,6 +218,17 @@ impl Client {
         .await
     }
 
+    /// Resume a paused inbox, as after a restore. Its grants and triggers stay.
+    pub async fn resume_email(self: Arc<Self>, account: Uuid) -> Result<EmailAccount, ClientError> {
+        self.call::<Connected>(
+            Method::PATCH,
+            format!("/v1/connectors/email/accounts/{account}"),
+            Some(json!({"active": true})),
+        )
+        .await
+        .map(|body| body.account)
+    }
+
     /// Remove an inbox for every bot. Its messages stay in the mailbox.
     pub async fn remove_email(self: Arc<Self>, account: Uuid) -> Result<(), ClientError> {
         self.call_unit(

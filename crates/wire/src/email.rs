@@ -16,6 +16,8 @@ wire_state! {
         /// Not checked since the account or its credential changed.
         Unchecked = "unknown",
         Connected = "connected",
+        /// Paused when the server was restored from a backup.
+        Restored = "restored",
     }
     /// Any failure, sent as its error code.
     _ => Failing(String)

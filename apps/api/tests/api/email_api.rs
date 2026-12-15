@@ -25,6 +25,7 @@ mod mail_events;
 mod oauth_sign_in_again;
 mod reader;
 mod removal;
+mod restored;
 mod runtime;
 mod sign_in;
 mod triggers;

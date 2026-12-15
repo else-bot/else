@@ -609,6 +609,12 @@ async fn connect_inbox(state: &AppState, grant: &Grant, args: &Value) -> ToolRes
     let existing = accounts
         .iter()
         .find(|a| a.config.address.eq_ignore_ascii_case(&request.address));
+    if let Some(account) = existing.filter(|a| a.state == AccountState::Paused) {
+        return Ok(Done::json(
+            json!({"status":"paused","account_id":account.id,
+            "health":account.health,"next":PAUSED}),
+        ));
+    }
     // An inbox whose saved password or OAuth grant no longer works gets
     // the card again, so the owner can enter a new password or sign in.
     let replaces = existing
@@ -822,9 +828,16 @@ pub(super) async fn call(c: Call<'_>, op: Op) -> ToolResult {
             );
             Err(Refusal::text(error.to_string()))
         }
+        Err(error) if error.code == MailErrorCode::MailAccountPaused => {
+            Err(Refusal::text(error.detail(PAUSED).to_string()))
+        }
         Err(error) => Err(Refusal::text(error.to_string())),
     }
 }
+
+/// What a bot does about a paused inbox, such as one a restore paused.
+pub(super) const PAUSED: &str = "the inbox is paused. The owner resumes it in Settings, Email, then you \
+    retry. Do not connect it again or remove it.";
 
 async fn tool_call(
     state: &AppState,
@@ -842,8 +855,12 @@ async fn tool_call(
             store::event_account(&state.db, grant.turn_id)
         );
         let (accounts, source) = (accounts?, source?);
-        let visible = accounts.into_iter().filter_map(|(account,p)| {
-            (p.read && source.is_none_or(|id| id == account.id)).then(|| json!({"id":account.id,"address":account.config.address,"provider":account.config.provider,"state":account.state,"health":account.health,"permissions":p}))
+        let visible = accounts.into_iter().filter(|(account,p)| p.read && source.is_none_or(|id| id == account.id)).map(|(account,p)| {
+            let mut listed = json!({"id":account.id,"address":account.config.address,"provider":account.config.provider,"state":account.state,"health":account.health,"permissions":p});
+            if account.state == AccountState::Paused {
+                listed["next"] = json!(PAUSED);
+            }
+            listed
         }).collect::<Vec<_>>();
         return Ok(json!({"accounts":visible}));
     }

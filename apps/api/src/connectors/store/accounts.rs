@@ -309,7 +309,8 @@ pub async fn replace_credential(
 }
 
 /// Pause or resume an account. A change increments the generation; asking
-/// for the current state changes nothing. `None` once removed.
+/// for the current state changes nothing. Resuming clears the health a
+/// restore left. `None` once removed.
 pub async fn set_active(
     pool: &SqlitePool,
     id: Uuid,
@@ -322,7 +323,9 @@ pub async fn set_active(
     };
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let done = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "UPDATE connector_accounts SET state = ?2, generation = generation + 1, updated_at = {NOW}
+        "UPDATE connector_accounts SET state = ?2, generation = generation + 1, updated_at = {NOW},
+             health = CASE WHEN health = 'restored' THEN 'unknown' ELSE health END,
+             health_version = health_version + (health = 'restored')
          WHERE id = ?1 AND state = ?3"
     )))
     .bind(id)
@@ -454,9 +457,9 @@ pub async fn remove(pool: &SqlitePool, id: Uuid) -> Result<bool, StoreError> {
     Ok(true)
 }
 
-/// On a restored database: pause every connected account, fence its
-/// generation and forget its cursor, so nothing runs until the owner
-/// resumes it and the first scan after that is quiet. Undelivered events
+/// On a restored database: pause every connected account, mark its health
+/// `restored`, fence its generation and forget its cursor, so nothing runs
+/// until the owner resumes it and the first scan after that is quiet. Undelivered events
 /// are cancelled and dispatching actions become uncertain. One transaction
 /// (a savepoint inside the caller's).
 pub async fn restore_passive(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> {
@@ -464,6 +467,7 @@ pub async fn restore_passive(conn: &mut SqliteConnection) -> Result<(), sqlx::Er
     let mut tx = conn.begin().await?;
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE connector_accounts SET state = 'paused', generation = generation + 1,
+             health = 'restored', health_version = health_version + 1,
              cursor_uid_validity = NULL, cursor_last_uid = NULL, updated_at = {NOW}
          WHERE state <> 'removed'"
     )))

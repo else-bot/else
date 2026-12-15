@@ -99,6 +99,10 @@ fn text_name(name: &str) -> String {
 }
 
 fn mail_error(error: MailError) -> ToolResult {
+    let error = match error.code {
+        MailErrorCode::MailAccountPaused => error.detail(super::connectors::PAUSED),
+        _ => error,
+    };
     Err(Refusal::text(error.to_string()))
 }
 
