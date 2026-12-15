@@ -31,6 +31,13 @@ async fn the_owner_resumes_an_inbox_a_restore_paused() {
     );
 
     let listed = tool(app, &token, "mail_accounts", json!({})).await;
+    assert!(
+        listed.result["accounts"][0]["next"]
+            .as_str()
+            .is_some_and(|next| next.contains("resumes it in Settings, Email")),
+        "{}",
+        listed.body
+    );
     assert_eq!(
         (
             &listed.result["accounts"][0]["state"],
@@ -70,7 +77,7 @@ async fn the_owner_resumes_an_inbox_a_restore_paused() {
         .await;
     assert_eq!(resumed.status, StatusCode::OK, "{}", resumed.body);
     assert_eq!(resumed.body["account"]["state"], "active");
-    assert_ne!(resumed.body["account"]["health"], "restored");
+    assert_eq!(resumed.body["account"]["health"], "unknown");
 
     let done = tool(app, &token, "mail_action", folders).await;
     assert!(!done.error, "{}", done.body);
@@ -81,5 +88,35 @@ async fn the_owner_resumes_an_inbox_a_restore_paused() {
     assert!(
         kept.read && kept.write && kept.send && kept.wake,
         "the bot's access and wake survive the resume: {kept:?}"
+    );
+}
+
+#[tokio::test]
+async fn resuming_keeps_a_rejected_sign_in_so_the_owner_is_asked_again() {
+    let app = common::TestApp::builder()
+        .mail(Arc::new(QuietInbox::default()))
+        .start()
+        .await;
+    let account = account(&app).await;
+    assert!(
+        store::set_health(
+            &app.db.pool,
+            account.id,
+            account.generation,
+            &Health::ReauthenticationRequired
+        )
+        .await
+        .unwrap()
+    );
+    store::set_active(&app.db.pool, account.id, false)
+        .await
+        .unwrap();
+    let resumed = store::set_active(&app.db.pool, account.id, true)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (resumed.state, resumed.health),
+        (AccountState::Active, Health::ReauthenticationRequired)
     );
 }

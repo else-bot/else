@@ -436,6 +436,7 @@ impl Render for EmailSettings {
                                 cx,
                             )
                             .label("Resume")
+                            .accessibility_label(format!("Resume {}", account.config.address))
                             .on_click(cx.listener(move |view, _, window, cx| {
                                 view.resume(id, window, cx);
                             }))

@@ -836,7 +836,7 @@ pub(super) async fn call(c: Call<'_>, op: Op) -> ToolResult {
 }
 
 /// What a bot does about a paused inbox, such as one a restore paused.
-const PAUSED: &str = "the inbox is paused. The owner resumes it in Settings, Email, then you \
+pub(super) const PAUSED: &str = "the inbox is paused. The owner resumes it in Settings, Email, then you \
     retry. Do not connect it again or remove it.";
 
 async fn tool_call(
@@ -855,8 +855,12 @@ async fn tool_call(
             store::event_account(&state.db, grant.turn_id)
         );
         let (accounts, source) = (accounts?, source?);
-        let visible = accounts.into_iter().filter_map(|(account,p)| {
-            (p.read && source.is_none_or(|id| id == account.id)).then(|| json!({"id":account.id,"address":account.config.address,"provider":account.config.provider,"state":account.state,"health":account.health,"permissions":p}))
+        let visible = accounts.into_iter().filter(|(account,p)| p.read && source.is_none_or(|id| id == account.id)).map(|(account,p)| {
+            let mut listed = json!({"id":account.id,"address":account.config.address,"provider":account.config.provider,"state":account.state,"health":account.health,"permissions":p});
+            if account.state == AccountState::Paused {
+                listed["next"] = json!(PAUSED);
+            }
+            listed
         }).collect::<Vec<_>>();
         return Ok(json!({"accounts":visible}));
     }
