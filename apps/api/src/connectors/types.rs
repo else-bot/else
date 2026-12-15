@@ -173,7 +173,7 @@ impl From<&Account> for email::EmailAccount {
 }
 
 /// What the runtime last saw of an account's mail server. It is stored and
-/// sent as its code: `unknown`, `connected`, or a `MailError` code.
+/// sent as its code: `unknown`, `connected`, `restored`, or a `MailError` code.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "String", into = "String")]
 pub enum Health {
@@ -186,6 +186,8 @@ pub enum Health {
     /// The OAuth provider no longer accepts the saved grant, as when its
     /// refresh token expires. Only a new sign-in clears it.
     ReauthenticationRequired,
+    /// Paused when the server was restored from a backup. Resuming clears it.
+    Restored,
     /// Any other failure, by its error code.
     Failing(String),
 }
@@ -197,6 +199,7 @@ impl Health {
             Self::Connected => "connected",
             Self::CredentialRejected => AUTHENTICATION_FAILED,
             Self::ReauthenticationRequired => REAUTHENTICATION_REQUIRED,
+            Self::Restored => RESTORED,
             Self::Failing(code) => code,
         }
     }
@@ -215,6 +218,7 @@ impl From<&Health> for email::AccountHealth {
         match health {
             Health::Unknown => Self::Unchecked,
             Health::Connected => Self::Connected,
+            Health::Restored => Self::Restored,
             Health::CredentialRejected | Health::ReauthenticationRequired | Health::Failing(_) => {
                 Self::Failing(health.code().to_owned())
             }
@@ -229,6 +233,7 @@ impl From<String> for Health {
             "connected" => Self::Connected,
             AUTHENTICATION_FAILED => Self::CredentialRejected,
             REAUTHENTICATION_REQUIRED => Self::ReauthenticationRequired,
+            RESTORED => Self::Restored,
             _ => Self::Failing(code),
         }
     }
@@ -247,6 +252,9 @@ pub const AUTHENTICATION_FAILED: &str = "mail_authentication_failed";
 /// The error code of an OAuth provider refusing the saved grant, stored as
 /// `Health::ReauthenticationRequired`.
 pub const REAUTHENTICATION_REQUIRED: &str = "oauth_reauthentication_required";
+
+/// Stored as `Health::Restored`.
+const RESTORED: &str = "restored";
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]

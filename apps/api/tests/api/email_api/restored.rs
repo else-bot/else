@@ -54,7 +54,7 @@ async fn the_owner_resumes_an_inbox_a_restore_paused() {
     let as_bot = app
         .call("PATCH", &path, Some(json!({"active":true})), Some(&token))
         .await;
-    assert_eq!(as_bot.status, StatusCode::UNAUTHORIZED, "{}", as_bot.body);
+    assert_eq!(as_bot.status, StatusCode::FORBIDDEN, "{}", as_bot.body);
     assert_eq!(
         store::account(&app.db.pool, account.id)
             .await

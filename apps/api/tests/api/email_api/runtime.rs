@@ -392,7 +392,10 @@ async fn encrypted_backup_preserves_credentials_and_restore_cannot_run_queued_ma
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(account.state, AccountState::Paused);
+        assert_eq!(
+            (account.state, account.health),
+            (AccountState::Paused, Health::Restored)
+        );
         match store::credential(&restored, &key, account.id)
             .await
             .unwrap()

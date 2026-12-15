@@ -609,6 +609,12 @@ async fn connect_inbox(state: &AppState, grant: &Grant, args: &Value) -> ToolRes
     let existing = accounts
         .iter()
         .find(|a| a.config.address.eq_ignore_ascii_case(&request.address));
+    if let Some(account) = existing.filter(|a| a.state == AccountState::Paused) {
+        return Ok(Done::json(
+            json!({"status":"paused","account_id":account.id,
+            "health":account.health,"next":PAUSED}),
+        ));
+    }
     // An inbox whose saved password or OAuth grant no longer works gets
     // the card again, so the owner can enter a new password or sign in.
     let replaces = existing
@@ -822,9 +828,16 @@ pub(super) async fn call(c: Call<'_>, op: Op) -> ToolResult {
             );
             Err(Refusal::text(error.to_string()))
         }
+        Err(error) if error.code == MailErrorCode::MailAccountPaused => {
+            Err(Refusal::text(error.detail(PAUSED).to_string()))
+        }
         Err(error) => Err(Refusal::text(error.to_string())),
     }
 }
+
+/// What a bot does about a paused inbox, such as one a restore paused.
+const PAUSED: &str = "the inbox is paused. The owner resumes it in Settings, Email, then you \
+    retry. Do not connect it again or remove it.";
 
 async fn tool_call(
     state: &AppState,
