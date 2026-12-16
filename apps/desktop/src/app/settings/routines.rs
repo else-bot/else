@@ -1,4 +1,5 @@
 mod card;
+pub(super) mod runs;
 
 use super::{BotPanel, PanelEvent, automation_section};
 use crate::app::delete_dialog::{DeleteTarget, open_delete_confirmation};

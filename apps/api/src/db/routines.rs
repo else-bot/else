@@ -58,7 +58,7 @@ pub use admit::{
 pub(crate) use admit::{RunOn, queue_saved_task};
 pub(crate) use checks::stop_checks;
 pub use checks::{Check, RunningCheck, SETTLE_BATCH, running_checks, settle_checks};
-pub use recent::RecentRun;
+pub use recent::{RecentRun, recent_runs};
 pub(crate) use review::behind_unreviewed_run;
 pub use review::{REVIEW_ATTEMPTS, review_ended};
 
@@ -236,8 +236,6 @@ pub struct Routine {
     pub updated_at: DateTime<Utc>,
     pub deleted: bool,
     pub last_run: Option<LastRun>,
-    /// The latest runs, newest first.
-    pub recent_runs: Vec<RecentRun>,
     /// Consecutive failed occurrences since the last success, re-enable, or
     /// dismissal.
     pub failed_runs: i64,
@@ -300,7 +298,6 @@ impl From<&Routine> for else_wire::routines::Routine {
             created_at: routine.created_at,
             updated_at: routine.updated_at,
             last_run: routine.last_run.as_ref().map(Into::into),
-            recent_runs: routine.recent_runs.iter().map(Into::into).collect(),
             failed_runs: routine.failed_runs,
             failure_revision: routine.failure_revision,
             paused_reason: routine.paused_reason.clone().map(PausedReason::from),
@@ -415,7 +412,6 @@ impl From<Row> for Routine {
             updated_at: row.updated_at,
             deleted: row.deleted_at.is_some(),
             last_run,
-            recent_runs: Vec::new(),
             failed_runs: row.failed_runs,
             failure_revision: row.failure_revision,
             paused_reason: row.paused_reason,
@@ -509,28 +505,17 @@ pub async fn list(conn: &mut SqliteConnection, bot_id: Uuid) -> Result<Vec<Routi
         "{SELECT} WHERE r.bot_id = ?1 AND r.deleted_at IS NULL ORDER BY r.created_at, r.id"
     )))
     .bind(bot_id)
-    .fetch_all(&mut *conn)
+    .fetch_all(conn)
     .await?;
-    let mut runs = recent::recent_runs(conn, recent::Of::Bot(bot_id)).await?;
-    Ok(rows
-        .into_iter()
-        .map(|row| {
-            let mut routine = Routine::from(row);
-            routine.recent_runs = runs.remove(&routine.id).unwrap_or_default();
-            routine
-        })
-        .collect())
+    Ok(rows.into_iter().map(Routine::from).collect())
 }
 
 async fn load(conn: &mut SqliteConnection, id: Uuid) -> Result<Routine, sqlx::Error> {
     let row: Row = sqlx::query_as(sqlx::AssertSqlSafe(format!("{SELECT} WHERE r.id = ?1")))
         .bind(id)
-        .fetch_one(&mut *conn)
+        .fetch_one(conn)
         .await?;
-    let mut routine = Routine::from(row);
-    let mut runs = recent::recent_runs(conn, recent::Of::Routine(id)).await?;
-    routine.recent_runs = runs.remove(&id).unwrap_or_default();
-    Ok(routine)
+    Ok(Routine::from(row))
 }
 
 pub(crate) async fn authorized_owner_conversation(

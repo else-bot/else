@@ -169,13 +169,19 @@ impl BotPanel {
         let name = routine.name.clone();
         let prompt = routine.prompt.clone();
         let next = routine.next_run();
-        let recent = routine.recent_run_lines();
+        let history = self.routine_runs.get(&id);
+        let recent = routine.recent_run_lines(history.map_or(&[], |h| h.runs()));
+        let runs_failed = history.is_some_and(|h| h.failed());
+        let panel = cx.entity().downgrade();
         let check = routine.check.clone();
         let check_secrets = routine.check_secrets_line();
         let description = HoverCard::new(ElementId::Name(format!("routine-card-{id}").into()))
             .w_full()
             .anchor(Anchor::RightCenter)
             .open_delay(Duration::from_millis(300))
+            .on_open_change(move |open, _, cx| {
+                let _ = panel.update(cx, |panel, cx| panel.routine_card_opened(id, *open, cx));
+            })
             .trigger(summary)
             .content(move |_, _, cx| {
                 let theme = cx.theme();
@@ -272,6 +278,9 @@ impl BotPanel {
                                     line(text.clone(), theme.muted_foreground).whitespace_normal()
                                 })),
                         )
+                    })
+                    .when(runs_failed, |card| {
+                        card.child(line("Couldn't load recent runs.".to_owned(), theme.danger))
                     });
                 let (border, background) = (theme.border, theme.popover);
                 h_flex()
