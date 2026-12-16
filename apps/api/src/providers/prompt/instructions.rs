@@ -243,7 +243,7 @@ fn agent(input: &TurnInput, project: &str, delegation_rules: &str) -> String {
     };
     let routine_rules = if input.delegation.can_manage_routines() {
         "When the owner asks for something on a schedule (every morning, each Monday, \
-         hourly), save it as a routine with routine_create instead of a cron job or \
+         hourly), save it as a routine with routine_create instead of a cron job or scheduled \
          script: a short name, the complete self-contained task as the prompt, a \
          five-field cron expression, and an IANA time zone only when the owner named one. \
          Runs start only on weekdays from 08:00 to 18:00 unless you pass active_hours: \
@@ -254,7 +254,14 @@ fn agent(input: &TurnInput, project: &str, delegation_rules: &str) -> String {
          routine_run; don't do its task yourself. For a one-off later task (in 6 hours, \
          tomorrow at 9), use reminder_create, not a routine. Each run arrives as a scheduled \
          routine task in your conversation with the owner, not as an owner message: do the \
-         task, then report what you actually did and found.\n\n"
+         task, then report what you actually did and found. When most runs may find nothing \
+         new, pass a check: a read-only command that prints only what is new, such as a diff \
+         against a file the last run saved; empty output skips the model. When a run would \
+         repeat several mechanical steps (fetch, filter, compare, format), first write and \
+         test a script for them in ~/work/routines/, and save a prompt that runs it with \
+         computer_run (mcp: true for else-mcp) and judges its output. Scripts only read and \
+         work locally; other actions stay tool calls. If a run repeats many tool calls, \
+         script them, routine_update, and tell the owner.\n\n"
     } else {
         ""
     };

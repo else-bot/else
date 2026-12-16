@@ -115,6 +115,14 @@ def run(runner):
                         "prompt": "Summarize the new changelog entries.",
                         "check": "curl -fsS https://status.example.com/changelog.txt | diff ~/seen.txt - | grep '^>' || true"}})],
                                                   "Saved an hourly watch that only wakes me when the changelog changes."),
+                "mechanical-routine-saves-a-script": ([self.call("computer_write_file", {
+                    "path": "~/work/routines/widgets-releases/run.py", "content": "print('NEW v2.4.0')"}),
+                    self.call("computer_run", {"command": "python3 ~/work/routines/widgets-releases/run.py"}),
+                    self.call("use_tool", {"name": "routine_create", "arguments": {
+                        "name": "Widgets releases", "cron": "0 9 * * 1-5",
+                        "prompt": "Run python3 ~/work/routines/widgets-releases/run.py with computer_run, "
+                                  "then summarize any new release in two lines."}})],
+                    "Saved Widgets releases for weekdays at 09:00 UTC."),
                 "quiet-routine-on-request": ([self.call("use_tool", {
                     "name": "routine_create", "arguments": {
                         "name": "Status check", "cron": "0 * * * *", "quiet": True,
