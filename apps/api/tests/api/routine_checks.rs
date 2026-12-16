@@ -1,6 +1,7 @@
 use crate::common;
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use axum::http::StatusCode;
@@ -36,9 +37,13 @@ async fn setup_with(check: &str, secrets: Option<Value>) -> Setup {
 }
 
 async fn setup_full(check: &str, prompt: &str, secrets: Option<Value>) -> Setup {
+    setup_on(Guest::new(), check, prompt, secrets).await
+}
+
+async fn setup_on(guest: Guest, check: &str, prompt: &str, secrets: Option<Value>) -> Setup {
     let db = Arc::new(TestDb::migrated().await);
     else_api::db::installation::setup(&db.pool).await.unwrap();
-    let guest = Arc::new(Guest::new());
+    let guest = Arc::new(guest);
     let key = Arc::new(else_api::credentials::SecretKey::parse(common::SECRET_KEY).unwrap());
     let manager = Arc::new(
         ComputerManager::new(
@@ -1172,6 +1177,52 @@ async fn deleting_a_routine_prunes_its_check_output_once_its_turn_is_reviewed() 
     .await;
 
     s.h.release(turn).await;
+    common::until(
+        "pruned the deleted routine's output",
+        common::poll(|| async { saved_output(&s.h.app, job).await.is_none().then_some(()) }),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_still_stopping_when_its_routine_is_deleted_records_its_end_then_its_output_goes() {
+    let stops = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let guest = Guest::new().on_exec({
+        let stops = stops.clone();
+        move |exec| {
+            let alive = exec.script().contains("alive()") && !stops.load(Ordering::SeqCst);
+            std::future::ready(alive.then(|| common::guest::ok("alive")))
+        }
+    });
+    let s = setup_on(guest, "./new-leads.sh", PROMPT, None).await;
+    let (_, job) = checking(&s).await;
+
+    let deleted =
+        s.h.app
+            .owner(
+                "DELETE",
+                &format!("/v1/bots/{}/routines/{}", s.bot, s.routine),
+                None,
+            )
+            .await;
+    assert!(deleted.status.is_success(), "{}", deleted.body);
+    let status = || async {
+        sqlx::query_scalar::<_, String>("SELECT status FROM guest_jobs WHERE id = ?1")
+            .bind(job)
+            .fetch_one(&s.h.app.db.pool)
+            .await
+            .unwrap()
+    };
+    assert_eq!(status().await, "cancelling");
+    s.h.app.scheduler.wake();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    stops.store(true, Ordering::SeqCst);
+    s.manager
+        .cancel_job(s.bot.parse().unwrap(), job)
+        .await
+        .unwrap();
+    assert_eq!(status().await, "cancelled", "the check's end is recorded");
     common::until(
         "pruned the deleted routine's output",
         common::poll(|| async { saved_output(&s.h.app, job).await.is_none().then_some(()) }),

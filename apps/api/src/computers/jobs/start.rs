@@ -20,7 +20,7 @@ if [ -n "$ELSE_REDACT_VARS" ]; then
 else
   /usr/bin/setsid /bin/sh -c 'PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH" /bin/sh -c "$2" > "$1/out" 2>&1 < /dev/null; echo $? > "$1/exit"' sh "$1" "$2" > /dev/null 2>&1 < /dev/null &
 fi
-echo $! > "$1/pid"; shift 3; rm -rf -- "$@"; echo launched"#;
+echo $! > "$1/pid"; shift 3; [ $# -gt 0 ] && rm -rf -- "$@" && echo removed; echo launched"#;
 
 /// Directories of pruned outputs a launch removes.
 const PRUNED_PER_LAUNCH: i64 = 64;
@@ -327,7 +327,9 @@ impl ComputerManager {
         let masked = |text: &str| redact(text, &env.redaction());
         match launched {
             Ok(out) if out.stdout.contains("launched") => {
-                self.forget_pruned(&pruned).await;
+                if out.stdout.contains("removed") {
+                    self.forget_pruned(&pruned).await;
+                }
                 Launch::Launched
             }
             Ok(out) => Launch::Uncertain(masked(&out.stderr)),
@@ -339,8 +341,10 @@ impl ComputerManager {
     /// their directories may remain.
     async fn pruned_outputs(&self, id: Uuid) -> Vec<Uuid> {
         sqlx::query_scalar(
-            "SELECT o.job_id FROM guest_job_outputs o JOIN guest_jobs j ON j.id = o.job_id
-             WHERE o.pruned AND j.bot_id = (SELECT bot_id FROM guest_jobs WHERE id = ?1)
+            "SELECT o.job_id FROM guest_job_outputs o
+             WHERE o.pruned
+               AND EXISTS (SELECT 1 FROM guest_jobs j WHERE j.id = o.job_id
+                             AND j.bot_id = (SELECT bot_id FROM guest_jobs WHERE id = ?1))
              LIMIT ?2",
         )
         .bind(id)
@@ -355,9 +359,6 @@ impl ComputerManager {
 
     /// Forget pruned outputs whose directories a launch removed.
     async fn forget_pruned(&self, jobs: &[Uuid]) {
-        if jobs.is_empty() {
-            return;
-        }
         let forgotten = sqlx::query(sqlx::AssertSqlSafe(format!(
             "DELETE FROM guest_job_outputs WHERE pruned AND {}",
             crate::db::in_ids("job_id", "?1")

@@ -360,8 +360,8 @@ pub async fn prune_outputs(
     Ok(sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE guest_job_outputs SET output = NULL, pruned = true
          WHERE NOT pruned AND {}
-           AND job_id IN (SELECT id FROM guest_jobs
-                          WHERE status IN ('completed', 'failed', 'cancelled', 'lost'))",
+           AND EXISTS (SELECT 1 FROM guest_jobs j WHERE j.id = job_id
+                         AND j.status IN ('completed', 'failed', 'cancelled', 'lost'))",
         crate::db::in_ids("job_id", "?1")
     )))
     .bind(sqlx::types::Json(ids))
