@@ -110,10 +110,9 @@ const REDACT_MARGIN: usize = crate::db::task_secrets::MAX_VALUE + 64;
 /// that in `guest_job_outputs` too.
 pub const JOB_TAIL: usize = 4000;
 
-/// Prints the job's state, then the last `$2` bytes of its output while it
-/// runs, or the last `$3` once it ended.
 const PROBE: &str = r#"b=$(cat "$1/boot" 2>/dev/null) && [ "$b" != "$(cat /proc/sys/kernel/random/boot_id)" ] && [ ! -f "$1/exit" ] && { echo lost; exit 0; }
-n=$3; if [ -f "$1/exit" ]; then k=0; k0=$(cat "$1/oom" 2>/dev/null) && k=$(( $(@OOM_KILLS@) - k0 )); echo "done $(cat "$1/exit") $k"; elif [ -f "$1/pid" ] && kill -0 "$(cat "$1/pid")" 2>/dev/null; then echo running; n=$2; else echo lost; fi; tail -c "$n" "$1/out" 2>/dev/null"#;
+running_tail=$2; ended_tail=$3; n=$ended_tail
+if [ -f "$1/exit" ]; then k=0; k0=$(cat "$1/oom" 2>/dev/null) && k=$(( $(@OOM_KILLS@) - k0 )); echo "done $(cat "$1/exit") $k"; elif [ -f "$1/pid" ] && kill -0 "$(cat "$1/pid")" 2>/dev/null; then echo running; n=$running_tail; else echo lost; fi; tail -c "$n" "$1/out" 2>/dev/null"#;
 
 /// Stop a job's whole process group and confirm it is gone. procps `kill`
 /// takes a negative process group (the shell builtin does not). Once it is

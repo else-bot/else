@@ -14,7 +14,7 @@ use crate::app::routines::{
 };
 use crate::computers::ComputerManager;
 use crate::computers::jobs::JobStatus;
-use crate::db::events;
+use crate::db::{events, task_secrets};
 use crate::providers::Registry;
 
 /// A reserved check job to launch with
@@ -35,23 +35,32 @@ pub(super) struct CheckedJob {
     check_exit: Option<i32>,
     check_output: Option<String>,
     check_leased: Option<bool>,
+    check_error: Option<String>,
 }
 
 impl CheckedJob {
     /// Read from `guest_jobs j` and its [`Self::OUTPUT`].
     pub(super) const COLUMNS: &str =
         "j.id AS check_job, j.status AS check_status, j.exit_code AS check_exit,
-        coalesce(o.output, j.output_tail) AS check_output, j.lease_id IS NOT NULL AS check_leased";
+        coalesce(o.output, j.output_tail) AS check_output, j.lease_id IS NOT NULL AS check_leased,
+        j.error AS check_error";
     pub(super) const OUTPUT: &str = "LEFT JOIN guest_job_outputs o ON o.job_id = j.id";
 
     /// How the check ended, and where its computer keeps its whole output.
     pub(super) fn end(self) -> Option<(CheckEnd, String)> {
-        let end = CheckEnd::of(
-            self.check_status?,
-            self.check_exit,
-            self.check_output,
-            self.check_leased.unwrap_or(false),
-        )?;
+        let leased = self.check_leased.unwrap_or(false);
+        let unreadable = self
+            .check_error
+            .filter(|e| !leased && e.starts_with(crate::computers::jobs::SECRETS_UNREADABLE));
+        let end = match unreadable {
+            Some(error) => CheckEnd::SecretsUnreadable(error),
+            None => CheckEnd::of(
+                self.check_status?,
+                self.check_exit,
+                self.check_output,
+                leased,
+            )?,
+        };
         Some((end, crate::computers::jobs::output_file(self.check_job?)))
     }
 }
@@ -114,25 +123,13 @@ pub(super) async fn admit_check(
     .await?;
     events::bot_updated(&mut tx, bot_id).await?;
     tx.commit().await?;
-    // The check's else-mcp spool, named after its job, is made before the
-    // job starts, and the API serves it while the job runs, also after a
-    // restart. The check removes it on exit unless a call is in it. Without
-    // one, else-mcp fails at once.
-    let spool = computers
+    let has_project = computers
         .and_then(|c| c.project_mounts(bot_id).ok())
-        .and_then(|mounts| mounts.into_iter().next())
-        .map(|mount| crate::mcp::spool_dir(&mount.host, &job_id.to_string(), false));
-    let command = match spool {
-        Some(Ok(_)) => format!(
-            "{}trap 'rmdir \"$ELSE_MCP_DIR\" 2>/dev/null' EXIT\n{}",
-            crate::mcp::spool_export(&job_id.to_string()),
-            check.command()
-        ),
-        Some(Err(error)) => {
-            tracing::warn!(%error, "a routine check's else-mcp spool could not be made");
-            check.command().to_owned()
-        }
-        None => check.command().to_owned(),
+        .is_some_and(|mounts| !mounts.is_empty());
+    let command = if has_project {
+        crate::mcp::with_check_spool(job_id, check.command())
+    } else {
+        check.command().to_owned()
     };
     Ok(Admit::Checking(Check {
         bot_id,
@@ -153,10 +150,7 @@ pub struct RunningCheck {
     pub job_id: Uuid,
 }
 
-/// The run still awaits this check, which runs, for a routine that
-/// exists, of an active bot that is not stopping. Stop and deletion skip
-/// the run in their own transactions, so a check read after them is not
-/// live.
+/// Stop and routine deletion settle the run in their own transactions.
 const LIVE: &str = "rr.check_job_id = j.id AND j.status = 'running' AND r.deleted_at IS NULL
     AND b.status = 'active' AND NOT b.cancel_pending";
 
@@ -193,6 +187,12 @@ pub(super) async fn missing_secret(
     conn: &mut SqliteConnection,
     secrets: &[String],
 ) -> Result<Option<String>, sqlx::Error> {
+    if let Some(name) = secrets
+        .iter()
+        .find(|name| task_secrets::provider_only(name))
+    {
+        return Ok(Some(name.clone()));
+    }
     if secrets.is_empty() {
         return Ok(None);
     }

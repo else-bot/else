@@ -16,6 +16,7 @@ mod check;
 
 pub use check::{
     AfterCheck, CheckEnd, CheckOutcome, CheckSkip, RoutineCheck, missing_secret_note, run_prompt,
+    unchecked_run_note,
 };
 
 pub const MAX_NAME_CHARS: usize = 80;

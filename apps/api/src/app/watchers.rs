@@ -182,6 +182,7 @@ pub fn checked(
             ran: true,
             ends: None,
         },
+        CheckEnd::SecretsUnreadable(error) => secrets_unreadable(&error, failures),
         CheckEnd::NotStarted => Checked {
             status: "check did not run: the computer was not available".into(),
             output: output.clone(),

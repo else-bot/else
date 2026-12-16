@@ -28,13 +28,13 @@ use crate::mcp::{Error, Guard, PackageId};
 pub(super) enum Caller<'a> {
     /// A `computer_run` command of a turn, under its task grant.
     Turn(&'a Grant),
-    /// A routine's check job, for its run, before that run has a turn. A
-    /// routine run's grant always allows shared MCPs, so its check may too.
+    /// A routine's check job, for its run, before that run has a turn. It
+    /// may use shared MCPs because its run's grant may (see
+    /// `grants::policy`).
     Check(&'a RunningCheck),
 }
 
 impl Caller<'_> {
-    /// Refuses a call the caller may no longer make.
     async fn admit(&self, state: &AppState) -> Result<(), Value> {
         match self {
             Self::Turn(grant) => crate::http::tools::check(state, grant, &[Tool::Mcp])
@@ -57,7 +57,6 @@ impl Caller<'_> {
         }
     }
 
-    /// Checked again right before the request is sent.
     fn guard(&self, state: &AppState) -> Guard {
         match self {
             Self::Turn(grant) => crate::http::shared_mcp::while_live(state, grant),
@@ -114,6 +113,8 @@ pub(super) struct Spool {
     dir: File,
     parent: File,
     name: String,
+    /// Left in place when dropped, for the next API to serve.
+    kept: bool,
 }
 
 #[derive(Deserialize)]
@@ -133,7 +134,7 @@ fn empty_arguments() -> Value {
 impl Spool {
     /// A spool in the bot's project directory, or `None` when there is
     /// none: a new one for a command, or the one named after a routine's
-    /// check job, which admission made.
+    /// check job, which may exist already.
     pub(super) fn open(
         computers: &ComputerManager,
         bot_id: Uuid,
@@ -142,9 +143,18 @@ impl Spool {
         let mount = computers.project_mounts(bot_id).ok()?.into_iter().next()?;
         let name = check_job.unwrap_or_else(Uuid::new_v4).to_string();
         crate::mcp::spool_dir(&mount.host, &name, check_job.is_some())
-            .map(|(parent, dir)| Self { dir, parent, name })
+            .map(|(parent, dir)| Self {
+                dir,
+                parent,
+                name,
+                kept: false,
+            })
             .inspect_err(|error| tracing::warn!(%error, "an else-mcp spool could not be made"))
             .ok()
+    }
+
+    pub(super) fn keep(&mut self) {
+        self.kept = true;
     }
 
     /// The shell line that points `else-mcp` at this spool.
@@ -177,8 +187,8 @@ impl Spool {
                     let response = match request {
                         None => refusal(
                             "too_many_calls",
-                            "This command made 500 else-mcp calls, the most one command may \
-                             make. Split the work across commands.",
+                            "This script made 500 else-mcp calls, the most one command or \
+                             routine check may make. Split the work.",
                         ),
                         Some(Ok(bytes)) => call(state, caller, &bytes).await,
                         Some(Err(message)) => refusal("invalid_request", message),
@@ -255,6 +265,9 @@ impl Spool {
 
 impl Drop for Spool {
     fn drop(&mut self) {
+        if self.kept {
+            return;
+        }
         if let Ok(entries) = rustix::fs::Dir::read_from(&self.dir) {
             for entry in entries.filter_map(Result::ok) {
                 let name = entry.file_name();

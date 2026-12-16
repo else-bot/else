@@ -19,6 +19,16 @@ pub fn spool_export(name: &str) -> String {
     )
 }
 
+/// A routine check's `command`, with else-mcp pointed at the spool named
+/// after its job. The check makes the spool and removes it on exit unless
+/// a request is still in it; the API serves it while the job runs.
+pub fn with_check_spool(job_id: Uuid, command: &str) -> String {
+    format!(
+        "{}mkdir -p \"$ELSE_MCP_DIR\"; trap 'rmdir \"$ELSE_MCP_DIR\" 2>/dev/null' EXIT\n{command}",
+        spool_export(&job_id.to_string())
+    )
+}
+
 /// The spool directory `name` in the project directory `project`, made
 /// with its parents if missing, and its parent. Every component is opened
 /// without following links, because the guest can replace any of them.

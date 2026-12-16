@@ -68,7 +68,8 @@ pub struct LastCheck {
     /// Set when it failed with an exit code.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,
-    /// From its start to its end; `None` while it runs.
+    /// From its admission to when its end was recorded; `None` while it
+    /// runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<i64>,
 }

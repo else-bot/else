@@ -470,7 +470,7 @@ const SELECT: &str =
         t.error_code, t.error_message, t.finished_at,
         lj.status AS check_status, lj.exit_code AS check_exit,
         lj.lease_id IS NOT NULL AS check_leased,
-        trim(coalesce(lo.output, lj.output_tail, ''), ' ' || char(9, 10, 13)) <> ''
+        trim(coalesce(lo.output, lj.output_tail, ''), char(9, 10, 11, 12, 13, 32)) <> ''
             AS check_printed,
         CAST(round((julianday(lj.finished_at) - julianday(lj.started_at)) * 86400000) AS INTEGER)
             AS check_ms
@@ -567,9 +567,10 @@ fn create_hash(routine: &NewRoutine<'_>) -> Vec<u8> {
         .schedule
         .hours()
         .map(|hours| format!("hours {hours}"));
-    let check_key = routine
-        .check
-        .map(|check| format!("check {} {:?}", check.command(), check.secrets()));
+    let check_key = routine.check.map(|check| match check.secrets() {
+        [] => format!("check {}", check.command()),
+        secrets => format!("check {} {secrets:?}", check.command()),
+    });
     let mut hasher = Sha256::new();
     for part in [
         "routine",
@@ -825,8 +826,6 @@ pub async fn update(
         .prompt
         .map_or(prompt.clone(), |p| p.as_str().to_owned());
     let current_check = check_command.map(|command| RoutineCheck::stored(command, check_secrets.0));
-    // A check saved earlier keeps working until a run finds its entry
-    // gone; only a changed one must name entries that exist now.
     let check = match patch.check {
         Some(change) => {
             let check = change.apply(current_check)?;

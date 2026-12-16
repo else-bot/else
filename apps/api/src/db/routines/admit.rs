@@ -11,6 +11,7 @@ use crate::app::messages::MAX_QUEUED_TURNS;
 use crate::app::providers::{Availability, Profile};
 use crate::app::routines::{
     CheckSkip, RoutineCheck, RoutineModel, Schedule, missing_secret_note, run_prompt,
+    unchecked_run_note,
 };
 use crate::computers::ComputerManager;
 use crate::db::turns::ENDED_STATUSES;
@@ -27,6 +28,7 @@ struct OnDemand {
     conversation_id: Uuid,
     name: String,
     prompt: String,
+    check_command: Option<String>,
     prompt_revision: i64,
     model: Option<Json<RoutineModel>>,
     retryable: bool,
@@ -92,7 +94,7 @@ pub async fn run_now(
             .expect("a SHA-256 digest has 16 bytes"),
     );
     let row: Option<OnDemand> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT r.conversation_id, r.name, r.prompt, r.prompt_revision, r.model,
+        "SELECT r.conversation_id, r.name, r.prompt, r.check_command, r.prompt_revision, r.model,
                 (NOT r.enabled AND r.paused_reason IS NOT NULL) OR r.failed_runs > 0 AS retryable,
                 EXISTS (SELECT 1 FROM routine_runs WHERE id = ?3) AS queued,
                 (EXISTS (SELECT 1 FROM routine_runs rr JOIN turns t ON t.id = rr.turn_id
@@ -113,6 +115,7 @@ pub async fn run_now(
         conversation_id,
         name,
         prompt,
+        check_command,
         prompt_revision,
         model,
         retryable,
@@ -136,6 +139,7 @@ pub async fn run_now(
         return Err(RoutineError::AlreadyRunning);
     }
     let run_on = RunOn::routine(id, &model);
+    let note = check_command.as_deref().map(unchecked_run_note);
     let turn_id = match queue_saved_task(
         &mut tx,
         registry,
@@ -143,7 +147,7 @@ pub async fn run_now(
         conversation_id,
         run_id,
         by.tag(),
-        &prompt,
+        &run_prompt(&prompt, note.as_deref()),
         run_on,
     )
     .await?

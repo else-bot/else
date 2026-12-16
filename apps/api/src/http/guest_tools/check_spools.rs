@@ -1,7 +1,8 @@
 //! Serves the `else-mcp` spool of every routine check job that runs, so a
 //! check can make local shared MCP calls before its run has a turn. Each
 //! spool is served until its run stops awaiting the check: the job ended,
-//! the owner stopped the bot, or the routine was deleted.
+//! the owner stopped the bot, or the routine was deleted. At shutdown the
+//! spools stay, with any waiting requests, for the next API to serve.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -32,12 +33,21 @@ pub async fn run(state: Arc<AppState>, stop: CancellationToken) {
                         continue;
                     }
                     let job = check.job_id;
-                    let (state, computers) = (state.clone(), computers.clone());
+                    let (state, computers, stop) = (state.clone(), computers.clone(), stop.clone());
                     let task = serving.spawn(async move {
-                        if let Some(spool) = Spool::open(&computers, check.bot_id, Some(job)) {
-                            spool
-                                .serve(&state, &Caller::Check(&check), until_done(&state, &check))
-                                .await;
+                        let Some(mut spool) = Spool::open(&computers, check.bot_id, Some(job))
+                        else {
+                            until_done(&state, &check).await;
+                            return;
+                        };
+                        let done = async {
+                            tokio::select! {
+                                () = until_done(&state, &check) => true,
+                                () = stop.cancelled() => false,
+                            }
+                        };
+                        if !spool.serve(&state, &Caller::Check(&check), done).await {
+                            spool.keep();
                         }
                     });
                     served.insert(task.id(), job);
@@ -50,7 +60,7 @@ pub async fn run(state: Arc<AppState>, stop: CancellationToken) {
         loop {
             tokio::select! {
                 () = stop.cancelled() => {
-                    serving.shutdown().await;
+                    while serving.join_next().await.is_some() {}
                     return;
                 }
                 Some(done) = serving.join_next_with_id() => {
@@ -66,8 +76,7 @@ pub async fn run(state: Arc<AppState>, stop: CancellationToken) {
     }
 }
 
-/// Resolves once the check no longer acts for its run. A failed read keeps
-/// the spool open; each call checks again before it is sent.
+/// Resolves once the check no longer acts for its run.
 async fn until_done(state: &AppState, check: &RunningCheck) {
     loop {
         tokio::time::sleep(SCAN).await;

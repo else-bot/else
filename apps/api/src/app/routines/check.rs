@@ -74,6 +74,8 @@ pub enum CheckEnd {
     Unknown(String),
     /// It never held the computer, so it never ran.
     NotStarted,
+    /// It never ran because its Vault entries could not be read.
+    SecretsUnreadable(String),
 }
 
 /// How a check job ended, without its output.
@@ -166,6 +168,12 @@ impl CheckEnd {
         let (head, output) = match self {
             Self::Clear => return AfterCheck::Skip(CheckSkip::NothingNew),
             Self::NotStarted => return AfterCheck::Skip(CheckSkip::Unavailable),
+            Self::SecretsUnreadable(error) => {
+                return AfterCheck::Wake(format!(
+                    "This routine's check did not run: {error}. Run the task without it if you \
+                     can, and tell the owner if it keeps happening."
+                ));
+            }
             Self::Found(output) => ("This routine's check found this:".to_owned(), output),
             Self::Failed { exit_code, output } => (
                 format!(
@@ -188,14 +196,12 @@ impl CheckEnd {
                 output,
             ),
         };
-        // The end a job keeps is cut at a character boundary, so a full one
-        // can fall up to three bytes short.
-        let cut = output.len() + 3 >= CHECK_OUTPUT_BYTES;
+        let cut = output.len() > CHECK_OUTPUT_BYTES - char::MAX.len_utf8();
         let output = output.trim();
         let output = if output.is_empty() { "(none)" } else { output };
         if cut {
             AfterCheck::Wake(format!(
-                "{head} (only its last {CHECK_OUTPUT_BYTES} bytes; the whole output is in \
+                "{head} (its end, up to {CHECK_OUTPUT_BYTES} bytes; the whole output is in \
                  {output_file}, if the computer still has it)\n\n{output}"
             ))
         } else {
@@ -211,6 +217,15 @@ pub fn missing_secret_note(name: &str) -> String {
         "This routine's check did not run: it needs the Vault entry {name}, which no longer \
          exists. Run the task without it if you can, and tell the owner to save the entry again \
          or change the check."
+    )
+}
+
+/// What a run started on request is told: its check, `command`, did not
+/// run first.
+pub fn unchecked_run_note(command: &str) -> String {
+    format!(
+        "This run started on request, without this routine's check. Run the check yourself \
+         first if the task needs its output:\n\n{command}"
     )
 }
 
@@ -277,7 +292,7 @@ mod tests {
         let note = wake(end(JobStatus::Completed, Some(0), &full, true));
         assert!(
             note.starts_with(
-                "This routine's check found this: (only its last 64000 bytes; the whole output \
+                "This routine's check found this: (its end, up to 64000 bytes; the whole output \
                  is in /jobs/1/out, if the computer still has it)"
             ),
             "{note}"

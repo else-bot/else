@@ -224,8 +224,7 @@ fn check_note(run: &LastRun, check: &LastCheck) -> Option<String> {
     let took = check.duration_ms.map(duration);
     let what = match &check.outcome {
         CheckOutcome::Running => return None,
-        // The line already says it found nothing new.
-        CheckOutcome::NothingNew if run.skip_reason == Some(SkipReason::NothingNew) => {
+        _ if run.status == RunStatus::Skipped => {
             return took.map(|took| format!("check took {took}"));
         }
         CheckOutcome::NothingNew => "nothing new".to_owned(),
