@@ -1,12 +1,13 @@
 // The server rail on the window's edge: one icon per saved server with a
-// short name under it, in the order the owner drags them into, and Add at
+// short name under it, in the order the owner drags them into (a line shows
+// where one lands), and Add at
 // the bottom. Each icon carries its server's unread replies (top right),
 // the requests waiting on the owner (bottom left), and its health (bottom
 // right); a server that does not answer shows its last counts dimmed. An
 // arrow top left says it has an update, and a ring pulses while it
 // connects or its bots wait on the owner.
 // Primary+1…9 open the first nine; the hover card names each one's keys.
-import { Animated, createAnimatedValue, effect, Easing, keymap, lifecycle, type PanEvent, reduceMotion, signal, Text, View } from "nsh";
+import { Animated, createAnimatedValue, effect, Easing, keymap, lifecycle, reduceMotion, signal, Text, untracked, View } from "nsh";
 import { Button as BaseButton, HoverCard } from "nsh/base";
 import { isAvailable, type MenuItem } from "nsh/desktop";
 import { showMenu } from "../ui/ContextMenu";
@@ -34,8 +35,6 @@ import { controlling } from "../computer";
 import { hint, hintsShown } from "./serverKeys";
 
 const ICON = 40;
-/** A row's height, icon and name with their gaps: what a drag moves by. */
-const ROW = 66;
 
 /** Primary+1…9 and Primary+K, while the keys are the app's. */
 function RailKeys() {
@@ -55,8 +54,8 @@ function RailKeys() {
 }
 
 export function ServerRail() {
-  // The server being dragged.
-  const dragged = signal<string | null>(null);
+  // A server is dragged over the rail: hover cards stay shut.
+  const dragged = signal(false);
   return (
     <View role="list" accessibilityLabel="Servers" class="w-[76px] border-r border-sidebar-border bg-rail">
       <If when={!controlling()}>
@@ -65,7 +64,7 @@ export function ServerRail() {
       <View class="flex-1 gap-1 px-1.5 pt-2">
         <Each of={servers()} key={(entry) => entry.id}>
           {(entry, at) => (
-            <RailItem entry={entry()} at={at()} dragged={dragged()} onDrag={(on) => dragged.set(on ? entry().id : null)} />
+            <RailItem entry={entry()} at={at()} dragged={dragged()} onDrag={(on) => dragged.set(on)} />
           )}
         </Each>
       </View>
@@ -84,14 +83,24 @@ export function ServerRail() {
   );
 }
 
+/** Where a server dragged over another lands: as GPUI's rail, below it
+ * when it came from above, else above it. */
+type Landing = "before" | "after";
+
+/** What a dragged server carries; the sidebar's bots and categories drag
+ * in the same window. */
+type RailDrag = { kind: "server"; id: string };
+
+const isRailDrag = (value: unknown): value is RailDrag => (value as RailDrag | null)?.kind === "server";
+
 function RailItem(props: {
   entry: ServerEntry;
   at: number;
-  dragged: string | null;
-  onDrag: (dragging: boolean) => void;
+  dragged: boolean;
+  onDrag: (over: boolean) => void;
 }) {
   const entry = () => props.entry;
-  const dragging = () => props.dragged === entry().id;
+  const landing = signal<Landing | null>(null);
   // The saved server's release check, as GPUI's rail runs one for each.
   const update = follow<boolean>(Updates.available(props.entry.origin), false);
   const a11y = () =>
@@ -106,16 +115,18 @@ function RailItem(props: {
     ]
       .filter(Boolean)
       .join(". ");
-  // A drag moves the server by whole rows once released.
-  const dropped = (e: PanEvent) => {
-    const by = Math.round(e.translation.y / ROW);
+  const enter = (dragged: string) => {
+    props.onDrag(true);
+    const from = untracked(servers).findIndex((server) => server.id === dragged);
+    landing.set(from < props.at ? "after" : "before");
+  };
+  const leave = () => {
     props.onDrag(false);
-    if (e.cancelled || by === 0) return;
-    const list = servers();
-    const to = list[Math.min(Math.max(props.at + by, 0), list.length - 1)];
-    if (to && to.id !== entry().id) {
-      Servers.reorder(entry().id, to.id).catch(alertProblem("Couldn't move the server"));
-    }
+    landing.set(null);
+  };
+  const drop = (dragged: string) => {
+    leave();
+    Servers.reorder(dragged, entry().id).catch(alertProblem("Couldn't move the server"));
   };
   const button = (
     <BaseButton
@@ -129,7 +140,7 @@ function RailItem(props: {
       testID={`rail-${entry().id}`}
       class={`cursor-pointer items-center gap-2 rounded-[10px] px-0.5 pt-2 pb-[7px] ${
         entry().active ? "bg-selected" : "hover:bg-hover"
-      } ${dragging() ? "opacity-50" : ""}`}
+      }`}
     >
       <View>
         <Face entry={entry()} update={update() && entry().health === "online"} />
@@ -154,7 +165,24 @@ function RailItem(props: {
     </BaseButton>
   );
   return (
-    <View onPanStart={() => props.onDrag(true)} onPanEnd={dropped}>
+    <View
+      dragValue={{ kind: "server", id: entry().id } satisfies RailDrag}
+      dragPreview={
+        <View class="opacity-80">
+          <ServerIcon face={entry().icon} size={ICON} />
+        </View>
+      }
+      canDrop={(value) => isRailDrag(value) && value.id !== entry().id}
+      onDragEnter={({ value }) => enter((value as RailDrag).id)}
+      onDragLeave={leave}
+      onDrop={({ value }) => isRailDrag(value) && drop(value.id)}
+      class="data-dragging:opacity-50"
+    >
+      <If when={landing()}>
+        {(at) => (
+          <View class={`absolute inset-x-2 h-0.5 rounded-full bg-primary ${at() === "before" ? "-top-[3px]" : "-bottom-[3px]"}`} />
+        )}
+      </If>
       <HoverCard
         placement="right"
         align="start"

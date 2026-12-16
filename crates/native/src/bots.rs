@@ -192,8 +192,14 @@ pub enum Line {
         collapsible: bool,
     },
     /// A bot, keyed by its section, since a waiting bot also shows in its
-    /// category.
-    Bot { key: String, row: BotRow },
+    /// category. `group` is the category section it is listed in (`None`
+    /// inside: Unassigned), which a bot dropped on it moves to; none for
+    /// the main bot, the waiting ones, and a list without categories.
+    Bot {
+        key: String,
+        row: BotRow,
+        group: Option<Option<Uuid>>,
+    },
 }
 
 /// The bot list as the desktop's sidebar lays it out (else_client::layout):
@@ -209,14 +215,15 @@ pub fn lines(
 ) -> Vec<Line> {
     let layout = Layout::new(categories, bots, main).without_empty_unassigned();
     let grouped = !categories.is_empty();
-    let bot = |section: &str, bot: &Bot| Line::Bot {
+    let bot = |section: &str, bot: &Bot, group: Option<Option<Uuid>>| Line::Bot {
         key: format!("{section}-{}", bot.id),
         row: BotRow::of(bot),
+        group,
     };
     let mut lines: Vec<Line> = layout
         .pinned
         .filter(|b| b.is_active())
-        .map(|b| bot("main", b))
+        .map(|b| bot("main", b, None))
         .into_iter()
         .collect();
     let waiting: Vec<&Bot> = layout
@@ -234,7 +241,7 @@ pub fn lines(
             collapsible: false,
         });
     }
-    lines.extend(waiting.iter().map(|b| bot("waiting", b)));
+    lines.extend(waiting.iter().map(|b| bot("waiting", b, None)));
     for group in &layout.groups {
         let active: Vec<&Bot> = group
             .bots
@@ -268,11 +275,11 @@ pub fn lines(
                 active
                     .iter()
                     .filter(|b| !waiting.iter().any(|w| w.id == b.id))
-                    .map(|b| bot(&section, b)),
+                    .map(|b| bot(&section, b, None)),
             );
             continue;
         }
-        lines.extend(active.iter().map(|b| bot(&section, b)));
+        lines.extend(active.iter().map(|b| bot(&section, b, Some(category))));
     }
     lines
 }
@@ -446,6 +453,16 @@ mod tests {
                 "Ledger"
             ]
         );
+        // A bot dropped on a category's bot lands in that category; the main
+        // bot and the waiting ones belong to none.
+        let groups: Vec<_> = open
+            .iter()
+            .filter_map(|line| match line {
+                Line::Bot { group, .. } => Some(*group),
+                Line::Header { .. } => None,
+            })
+            .collect();
+        assert_eq!(groups, [None, None, Some(Some(growth.id)), Some(None)]);
         let folded = lines(
             &bots,
             std::slice::from_ref(&growth),

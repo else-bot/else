@@ -67,6 +67,16 @@ pub fn reordered(seen: &[Uuid], id: Uuid, by: isize) -> Option<Vec<Uuid>> {
     Some(ids)
 }
 
+/// How many places `id` moves to take `target`'s place in `seen`: below
+/// it when it came from above, else above it.
+pub fn places_onto(seen: &[Uuid], id: Uuid, target: Uuid) -> isize {
+    let at = |c| seen.iter().position(|s| *s == c);
+    match (at(id), at(target)) {
+        (Some(from), Some(to)) => to as isize - from as isize,
+        _ => 0,
+    }
+}
+
 /// What the editor asks of the server. Only Create needs no category:
 /// the others name the one the editor opened on.
 #[derive(Debug, Clone, PartialEq)]
@@ -938,6 +948,42 @@ impl Categories {
         }
     }
 
+    /// Moves category `dragged` into `target`'s place, as a drag dropped
+    /// on its header does; rejects with why the server refused, as when
+    /// the order changed meanwhile.
+    pub async fn move_category_onto(dragged: String, target: String) -> Result<(), String> {
+        let dragged = parse_id(&dragged, "category")?;
+        let target = parse_id(&target, "category")?;
+        let seen: Vec<Uuid> = categories().iter().map(|c| c.id).collect();
+        let Some(ids) = reordered(&seen, dragged, places_onto(&seen, dragged, target)) else {
+            return Ok(());
+        };
+        let client = session::current()?.client.clone();
+        let result = client.reorder_categories(Uuid::new_v4(), ids, seen).await;
+        session::refresh_bots();
+        let order = result.map_err(|err| session::redact_keys(err.to_string()))?;
+        session::bots().update(|b| b.categories = order);
+        Ok(())
+    }
+
+    /// Moves `bot` into `category`, or out to Unassigned with none (or
+    /// ""), as a drag dropped on a category or the Move to menu does;
+    /// rejects with why the server refused. Moving it again is safe.
+    pub async fn move_bot_to(bot: String, category: Option<String>) -> Result<(), String> {
+        let bot = parse_id(&bot, "bot")?;
+        let category = category
+            .filter(|id| !id.is_empty())
+            .map(|id| parse_id(&id, "category"))
+            .transpose()?;
+        let client = session::current()?.client.clone();
+        let saved = client
+            .set_category(bot, category)
+            .await
+            .map_err(|err| session::redact_keys(err.to_string()))?;
+        session::update_bot(saved);
+        Ok(())
+    }
+
     /// What Delete Category asks first.
     pub fn delete_prompt(form: u32, _cx: &mut ModuleCx) -> Result<DeletePrompt, String> {
         let e = forms::get::<Editor>(form)?;
@@ -1298,5 +1344,9 @@ mod tests {
         assert_eq!(reordered(&seen, a, -1), None, "already first");
         assert_eq!(reordered(&seen, c, 1), None, "already last");
         assert_eq!(reordered(&seen, Uuid::from_u128(9), 1), None, "gone");
+        let onto = |id, target| reordered(&seen, id, places_onto(&seen, id, target));
+        assert_eq!(onto(a, c), Some(vec![b, c, a]), "from above it lands below");
+        assert_eq!(onto(c, a), Some(vec![c, a, b]), "from below it lands above");
+        assert_eq!(onto(b, b), None);
     }
 }

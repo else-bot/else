@@ -141,6 +141,10 @@ pub struct BotLine {
     pub header: Option<SectionItem>,
     /// The bot, for a bot's line.
     pub bot: Option<BotItem>,
+    /// The category a bot dropped on this line moves to ("" for
+    /// Unassigned): a category's header and the bots under it. None for
+    /// the main bot, the waiting section and a list without categories.
+    pub drop_category: Option<String>,
 }
 
 /// The bot list as the phone and the desktop's sidebar lay it out.
@@ -374,6 +378,8 @@ impl Session {
                                 count,
                                 collapsible,
                             } => BotLine {
+                                // The waiting section is no category.
+                                drop_category: collapsible.then(|| section_key(category)),
                                 key,
                                 header: Some(SectionItem {
                                     title,
@@ -384,9 +390,10 @@ impl Session {
                                 }),
                                 bot: None,
                             },
-                            Line::Bot { key, row } => BotLine {
+                            Line::Bot { key, row, group } => BotLine {
                                 key,
                                 header: None,
+                                drop_category: group.map(section_key),
                                 bot: Some(BotItem::of(&row, bots.default_bot_id)),
                             },
                         })
