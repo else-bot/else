@@ -429,6 +429,7 @@ async fn admit(
                 CHECK_DURATION.min(left),
                 &due.secrets.0,
                 None,
+                crate::computers::jobs::JOB_TAIL,
             )
             .await?
             .ok_or(RETRY),

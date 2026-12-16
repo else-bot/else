@@ -370,6 +370,10 @@ pub async fn start(
         desktop_streams: Default::default(),
     });
     background.spawn(
+        "routine check MCP spools",
+        crate::http::guest_tools::check_spools::run(state.clone(), shutdown.clone()),
+    );
+    background.spawn(
         "MCP waits",
         crate::http::mcp_wait::run(state.clone(), shutdown),
     );

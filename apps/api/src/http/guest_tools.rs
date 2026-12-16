@@ -24,6 +24,7 @@ use crate::grants::Grant;
 
 pub(crate) mod approval;
 mod browser;
+pub(crate) mod check_spools;
 mod input_progress;
 mod job_wait;
 mod mcp_spool;
@@ -644,6 +645,7 @@ async fn run(
     computers: &Arc<ComputerManager>,
     args: &Value,
 ) -> ToolResult {
+    use mcp_spool::Caller;
     let Some(command) = text(args, "command") else {
         return Err(Refusal::text("command is required."));
     };
@@ -654,7 +656,7 @@ async fn run(
     let spool = match &args["mcp"] {
         Value::Null | Value::Bool(false) => None,
         Value::Bool(true) if grant.allows(crate::grants::Tool::Mcp) => {
-            match mcp_spool::Spool::open(computers, grant.bot_id) {
+            match mcp_spool::Spool::open(computers, grant.bot_id, None) {
                 Some(spool) => Some(spool),
                 None => {
                     return Err(Refusal::text(
@@ -688,7 +690,7 @@ async fn run(
     };
     let guard = end_turn_on_drop(computers, grant.turn_id);
     let finished = match &spool {
-        Some(spool) => spool.serve(state, grant, run).await,
+        Some(spool) => spool.serve(state, &Caller::Turn(grant), run).await,
         None => run.await,
     };
     DropGuard::dismiss(guard);

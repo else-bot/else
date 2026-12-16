@@ -313,6 +313,16 @@ mod tests {
         );
     }
 
+    /// A routine's check makes shared MCP calls for its run on this grant.
+    #[test]
+    fn a_routine_run_may_use_shared_mcps() {
+        let run = turn_tools(&DelegationContext {
+            origin: Origin::RoutineRun,
+            ..DelegationContext::default()
+        });
+        assert!(run.contains(&Tool::Mcp), "{run:?}");
+    }
+
     #[test]
     fn only_a_turn_answering_the_owner_directly_can_edit_rules() {
         let direct = turn_tools(&DelegationContext {

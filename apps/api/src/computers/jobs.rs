@@ -106,10 +106,13 @@ fn ran_out_of_memory(exit_code: Option<i32>, oom_kills: u64, output: &[&str]) ->
 
 const RUNS_DIR: &str = "/var/lib/elsebot/runs";
 const REDACT_MARGIN: usize = crate::db::task_secrets::MAX_VALUE + 64;
-const JOB_TAIL: usize = 4000;
+/// Bytes of a job's output its row keeps; one reserved to keep more keeps
+/// that in `guest_job_outputs` too.
+pub const JOB_TAIL: usize = 4000;
 
 const PROBE: &str = r#"b=$(cat "$1/boot" 2>/dev/null) && [ "$b" != "$(cat /proc/sys/kernel/random/boot_id)" ] && [ ! -f "$1/exit" ] && { echo lost; exit 0; }
-if [ -f "$1/exit" ]; then k=0; k0=$(cat "$1/oom" 2>/dev/null) && k=$(( $(@OOM_KILLS@) - k0 )); echo "done $(cat "$1/exit") $k"; elif [ -f "$1/pid" ] && kill -0 "$(cat "$1/pid")" 2>/dev/null; then echo running; else echo lost; fi; tail -c "$2" "$1/out" 2>/dev/null"#;
+running_tail=$2; ended_tail=$3; n=$ended_tail
+if [ -f "$1/exit" ]; then k=0; k0=$(cat "$1/oom" 2>/dev/null) && k=$(( $(@OOM_KILLS@) - k0 )); echo "done $(cat "$1/exit") $k"; elif [ -f "$1/pid" ] && kill -0 "$(cat "$1/pid")" 2>/dev/null; then echo running; n=$running_tail; else echo lost; fi; tail -c "$n" "$1/out" 2>/dev/null"#;
 
 /// Stop a job's whole process group and confirm it is gone. procps `kill`
 /// takes a negative process group (the shell builtin does not). Once it is
@@ -342,6 +345,11 @@ pub struct CommandOutput {
     pub out_of_memory: bool,
 }
 
+/// Where the computer keeps a job's whole output, masked like its tail.
+pub fn output_file(job_id: Uuid) -> String {
+    format!("{JOBS_DIR}/{job_id}/out")
+}
+
 fn tail(text: &str, max: usize) -> String {
     text[text.ceil_char_boundary(text.len().saturating_sub(max))..].to_owned()
 }
@@ -552,10 +560,21 @@ impl ComputerManager {
         lease: Uuid,
     ) -> Result<(), ComputerError> {
         let dir = format!("{JOBS_DIR}/{job_id}");
+        let (names, kept): (Option<sqlx::types::Json<Vec<String>>>, Option<i64>) = sqlx::query_as(
+            "SELECT j.secrets, o.keep_bytes FROM guest_jobs j
+             LEFT JOIN guest_job_outputs o ON o.job_id = j.id WHERE j.id = ?1",
+        )
+        .bind(job_id)
+        .fetch_one(&self.pool)
+        .await?;
+        let kept = kept
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or(JOB_TAIL);
         let op = self.op(bot_id).await;
-        let margin = (JOB_TAIL + REDACT_MARGIN).to_string();
+        let running = (JOB_TAIL + REDACT_MARGIN).to_string();
+        let ended = (kept + REDACT_MARGIN).to_string();
         let out = match self
-            .inspect_held(bot_id, &with_env(PROBE), &[&dir, &margin])
+            .inspect_held(bot_id, &with_env(PROBE), &[&dir, &running, &ended])
             .await?
         {
             Inspect::Out(out) => out,
@@ -570,7 +589,8 @@ impl ComputerManager {
             .stdout
             .split_once('\n')
             .unwrap_or((out.stdout.as_str(), ""));
-        let output = tail(&self.redact_job(job_id, rest).await?, JOB_TAIL);
+        let output = self.redact_job(job_id, names, rest).await;
+        let output = tail(&output, if first == "running" { JOB_TAIL } else { kept });
         if let Some(done) = first.strip_prefix("done ") {
             let mut done = done.split_whitespace();
             let code = done.next().and_then(|code| code.parse::<i32>().ok());
@@ -594,22 +614,23 @@ impl ComputerManager {
         }
     }
 
-    async fn redact_job(&self, job_id: Uuid, output: &str) -> Result<String, ComputerError> {
-        let names: Option<sqlx::types::Json<Vec<String>>> =
-            sqlx::query_scalar("SELECT secrets FROM guest_jobs WHERE id = ?1")
-                .bind(job_id)
-                .fetch_optional(&self.pool)
-                .await?;
+    /// `output` with the values of the job's Vault entries `names` masked.
+    async fn redact_job(
+        &self,
+        job_id: Uuid,
+        names: Option<sqlx::types::Json<Vec<String>>>,
+        output: &str,
+    ) -> String {
         let Some(names) = names.filter(|n| !n.is_empty()) else {
-            return Ok(output.to_owned());
+            return output.to_owned();
         };
         match crate::db::task_secrets::resolve(&self.pool, self.secret_key.as_deref(), &names.0)
             .await
         {
-            Ok(env) => Ok(redact(output, &env.redaction())),
+            Ok(env) => redact(output, &env.redaction()),
             Err(err) => {
                 tracing::warn!(job = %job_id, error = %err, "a job's secrets were not available for redaction");
-                Ok(output.to_owned())
+                output.to_owned()
             }
         }
     }
@@ -626,7 +647,9 @@ impl ComputerManager {
         let out_of_memory = matches!(end, End::Ended { outcome, .. } if outcome.out_of_memory());
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let (states, unleased) = end.sources();
-        sqlx::query(
+        let kept = output;
+        let output = output.map(|output| tail(output, JOB_TAIL));
+        let ended = sqlx::query(
             "UPDATE guest_jobs SET status = ?2, exit_code = ?3,
                  output_tail = COALESCE(?4, output_tail), error = COALESCE(?5, error),
                  out_of_memory = ?8,
@@ -643,7 +666,15 @@ impl ComputerManager {
         .bind(unleased)
         .bind(out_of_memory)
         .execute(&mut *tx)
-        .await?;
+        .await?
+        .rows_affected();
+        if let (1, Some(kept)) = (ended, kept) {
+            sqlx::query("UPDATE guest_job_outputs SET output = ?2 WHERE job_id = ?1")
+                .bind(id)
+                .bind(kept)
+                .execute(&mut *tx)
+                .await?;
+        }
         job_waits::publish_settled(&mut tx, id).await?;
         tx.commit().await?;
         Ok(())

@@ -14,13 +14,19 @@ use super::providers::Profile;
 
 mod check;
 
-pub use check::{AfterCheck, CheckEnd, CheckSkip, RoutineCheck, run_prompt};
+pub use check::{
+    AfterCheck, CheckEnd, CheckOutcome, CheckSkip, RoutineCheck, missing_secret_note, run_prompt,
+    unchecked_run_note,
+};
 
 pub const MAX_NAME_CHARS: usize = 80;
 pub const MAX_PROMPT_BYTES: usize = 8_000;
 pub const MAX_CHECK_BYTES: usize = 8_000;
 /// How long a routine's check may run before it is stopped.
 pub const CHECK_DURATION: std::time::Duration = std::time::Duration::from_secs(3600);
+/// Bytes of a check's output its run's turn gets, the end of it; the rest
+/// stays in the job's output file in the computer.
+pub const CHECK_OUTPUT_BYTES: usize = 64_000;
 const MAX_CRON_BYTES: usize = 100;
 /// Routines one bot may have at once (deleted ones do not count).
 pub const MAX_PER_BOT: i64 = 20;
@@ -39,6 +45,15 @@ pub enum InvalidRoutine {
     Check,
     #[error("check must be at most 8000 bytes")]
     CheckTooLarge,
+    #[error("check_secrets must name at most 4 distinct Vault entries, each a lowercase name")]
+    CheckSecrets,
+    #[error("check_secrets needs a check; pass check too")]
+    SecretsWithoutCheck,
+    #[error(
+        "check_secrets names {0}, which is not a Vault entry; search computer_secrets, or ask the \
+         owner with request_secret"
+    )]
+    UnknownSecret(String),
     #[error("text must not contain NUL characters")]
     Nul,
     #[error(

@@ -24,32 +24,52 @@ struct Setup {
 }
 
 async fn setup(check: &str) -> Setup {
+    setup_with(check, None).await
+}
+
+const TOKEN: &str = "crm-7f3a9c21-token";
+
+/// A routine whose check gets the Vault entry `crm`, saved first, when
+/// `secrets` is set.
+async fn setup_with(check: &str, secrets: Option<Value>) -> Setup {
     let db = Arc::new(TestDb::migrated().await);
     else_api::db::installation::setup(&db.pool).await.unwrap();
     let guest = Arc::new(Guest::new());
-    let manager = Arc::new(ComputerManager::new(
-        db.pool.clone(),
-        guest.clone(),
-        ComputerConfig {
-            idle_after: Duration::from_secs(3600),
-            ..ComputerConfig::default()
-        },
-    ));
+    let key = Arc::new(else_api::credentials::SecretKey::parse(common::SECRET_KEY).unwrap());
+    let manager = Arc::new(
+        ComputerManager::new(
+            db.pool.clone(),
+            guest.clone(),
+            ComputerConfig {
+                idle_after: Duration::from_secs(3600),
+                ..ComputerConfig::default()
+            },
+        )
+        .with_secret_key(key),
+    );
     manager.reconcile_startup().await.unwrap();
     let h = harness(TestApp::builder().db(db).computers(manager.clone())).await;
     let app = &h.app;
     let bot = app.create_bot("Scout").await;
+    if secrets.is_some() {
+        let saved = app
+            .owner(
+                "PUT",
+                "/v1/task-secrets/crm",
+                Some(json!({ "env": { "CRM_TOKEN": TOKEN } })),
+            )
+            .await;
+        assert!(saved.status.is_success(), "{}", saved.body);
+    }
     let (turn, token) = h
         .running(&bot, &format!("{GATE} Watch for new leads every morning."))
         .await;
-    let created = tool(
-        app,
-        &token,
-        "routine_create",
-        json!({ "name": "Leads", "prompt": PROMPT, "check": check, "cron": YEARLY,
-                "timezone": "UTC", "active_hours": "always" }),
-    )
-    .await;
+    let mut args = json!({ "name": "Leads", "prompt": PROMPT, "check": check, "cron": YEARLY,
+                           "timezone": "UTC", "active_hours": "always" });
+    if let Some(secrets) = secrets {
+        args["check_secrets"] = secrets;
+    }
+    let created = tool(app, &token, "routine_create", args).await;
     created.ok();
     assert_eq!(created.result["routine"]["check"], check);
     let routine = created.result["routine"]["id"]
@@ -120,7 +140,11 @@ async fn checking(s: &Setup) -> (Uuid, Uuid) {
         }),
     )
     .await;
-    assert_eq!(last_run(&s.h.app, &s.bot).await["status"], "checking");
+    let shown = last_run(&s.h.app, &s.bot).await;
+    assert_eq!(
+        (&shown["status"], &shown["check"]),
+        (&json!("checking"), &json!({ "outcome": "running" }))
+    );
     (run.id, job)
 }
 
@@ -196,6 +220,13 @@ async fn a_check_that_prints_nothing_skips_the_run_without_waking_the_model() {
         (shown["status"].as_str(), shown["skip_reason"].as_str()),
         (Some("skipped"), Some("nothing_new"))
     );
+    assert_eq!(shown["check"]["outcome"], "nothing_new");
+    assert!(
+        shown["check"]["duration_ms"]
+            .as_i64()
+            .is_some_and(|ms| ms >= 0),
+        "{shown}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -230,6 +261,12 @@ async fn a_failing_check_wakes_the_run_with_its_failure_never_nothing_new() {
     let text = task_text(&s.h.app, turn).await;
     assert!(text.contains("failed with exit code 6"), "{text}");
     assert!(text.contains("Could not resolve host"), "{text}");
+    let shown = last_run(&s.h.app, &s.bot).await;
+    assert_eq!(
+        (&shown["check"]["outcome"], &shown["check"]["exit_code"]),
+        (&json!("failed"), &json!(6)),
+        "{shown}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -397,4 +434,259 @@ async fn deleting_a_routine_settles_its_checking_run_and_stops_the_check() {
         },
     )
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_gets_its_vault_entry_and_its_output_reaches_the_turn_masked() {
+    use base64::Engine;
+    let s = setup_with("./new-leads.sh", Some(json!(["crm"]))).await;
+    assert_eq!(
+        last_routine(&s.h.app, &s.bot).await["check_secrets"],
+        json!(["crm"])
+    );
+    let (run, job) = checking(&s).await;
+    let (args, input) = s.guest.launches().pop().expect("the check launched");
+    let encoded = base64::engine::general_purpose::STANDARD.encode(TOKEN);
+    assert!(
+        String::from_utf8_lossy(&input).contains(&format!("CRM_TOKEN {encoded}")),
+        "the check gets the entry's variable"
+    );
+    assert!(args.iter().all(|a| !a.contains(TOKEN)), "never an argument");
+
+    check_ends(&s, job, &format!("done 0\nACME, fetched with {TOKEN}\n")).await;
+    let run = settled(&s.h.app, run).await;
+    let text = task_text(&s.h.app, run.turn_id.expect("the output wakes the run")).await;
+    assert!(
+        text.contains("ACME, fetched with [secret CRM_TOKEN]") && !text.contains(TOKEN),
+        "{text}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_whose_vault_entry_was_deleted_wakes_the_run_with_why_instead_of_running() {
+    let s = setup_with("./new-leads.sh", Some(json!(["crm"]))).await;
+    let deleted = s.h.app.owner("DELETE", "/v1/task-secrets/crm", None).await;
+    assert!(deleted.status.is_success(), "{}", deleted.body);
+
+    make_due(&s.h.app, s.routine).await;
+    let run = common::until(
+        "admitted the run",
+        common::poll(|| async { runs(&s.h.app, s.routine).await.into_iter().last() }),
+    )
+    .await;
+    assert_eq!(run.check_job_id, None, "no check job starts");
+    let text = task_text(&s.h.app, run.turn_id.expect("the run wakes")).await;
+    assert!(text.starts_with(PROMPT), "{text}");
+    assert!(
+        text.contains("needs the Vault entry crm, which no longer exists"),
+        "{text}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn check_secrets_need_a_check_and_entries_that_exist() {
+    let s = setup_with("./new-leads.sh", Some(json!(["crm"]))).await;
+    let (_, token) =
+        s.h.running(&s.bot, &format!("{GATE} Change the lead check."))
+            .await;
+    let update = |args: Value| {
+        let mut args = args;
+        args["routine_id"] = json!(s.routine);
+        tool(&s.h.app, &token, "routine_update", args)
+    };
+
+    let changed = update(json!({ "check": "./leads-v2.sh" })).await;
+    changed.ok();
+    assert_eq!(
+        (
+            &changed.result["routine"]["check"],
+            &changed.result["routine"]["check_secrets"]
+        ),
+        (&json!("./leads-v2.sh"), &json!(["crm"])),
+        "a new command keeps the entries"
+    );
+    for (args, refusal) in [
+        (
+            json!({ "check_secrets": ["missing"] }),
+            "names missing, which is not a Vault entry",
+        ),
+        (
+            json!({ "check_secrets": ["provider-cursor"] }),
+            "names provider-cursor, which is not a Vault entry",
+        ),
+        (
+            json!({ "check": null, "check_secrets": ["crm"] }),
+            "check_secrets needs a check",
+        ),
+    ] {
+        let refused = update(args.clone()).await;
+        assert!(
+            refused.error && refused.body.to_string().contains(refusal),
+            "{args}: {}",
+            refused.body
+        );
+    }
+    let removed = update(json!({ "check": null })).await;
+    removed.ok();
+    assert_eq!(
+        (
+            &removed.result["routine"]["check"],
+            &removed.result["routine"].get("check_secrets")
+        ),
+        (&Value::Null, &None),
+        "removing the check removes its entries"
+    );
+    let refused = update(json!({ "check_secrets": ["crm"] })).await;
+    assert!(
+        refused.error
+            && refused
+                .body
+                .to_string()
+                .contains("check_secrets needs a check"),
+        "{}",
+        refused.body
+    );
+}
+
+async fn last_routine(app: &TestApp, bot: &str) -> Value {
+    let reply = app
+        .owner("GET", &format!("/v1/bots/{bot}/routines"), None)
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    reply.body["routines"][0].clone()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_whose_output_fills_its_share_points_the_turn_at_the_whole_output() {
+    let s = setup("./new-leads.sh").await;
+    let (run, job) = checking(&s).await;
+
+    let output = format!("{}LAST LEAD", "lead\n".repeat(14_000));
+    check_ends(&s, job, &format!("done 0\n{output}")).await;
+    let run = settled(&s.h.app, run).await;
+    let text = task_text(&s.h.app, run.turn_id.expect("the output wakes the run")).await;
+    assert!(
+        text.contains(&format!(
+            "(its end, up to 64000 bytes; the whole output is in /var/lib/elsebot/jobs/{job}/out"
+        )),
+        "{}",
+        &text[..400]
+    );
+    assert!(text.ends_with("LAST LEAD"), "the turn gets the end");
+    assert!(
+        text.len() < PROMPT.len() + 64_400,
+        "the turn gets at most the check's share: {}",
+        text.len()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_may_make_mcp_calls_only_while_its_run_awaits_it() {
+    use else_api::db::routines::{RunningCheck, running_checks};
+    for ends in ["exit", "stop", "delete"] {
+        let s = setup("./new-leads.sh").await;
+        let (run, job) = checking(&s).await;
+        let listed = running_checks(&s.h.app.db.pool).await.unwrap();
+        assert_eq!(
+            listed,
+            vec![RunningCheck {
+                bot_id: s.bot.parse().unwrap(),
+                conversation_id: listed[0].conversation_id,
+                routine_id: s.routine,
+                run_id: run,
+                job_id: job,
+            }]
+        );
+        let check = &listed[0];
+        assert!(check.live(&s.h.app.db.pool).await.unwrap());
+
+        let path = |route: &str| format!("/v1/bots/{}{route}", s.bot);
+        let request = match ends {
+            "exit" => None,
+            "stop" => Some((
+                "POST",
+                path("/cancel"),
+                Some(json!({ "request_id": Uuid::new_v4() })),
+            )),
+            _ => Some(("DELETE", path(&format!("/routines/{}", s.routine)), None)),
+        };
+        match request {
+            None => check_ends(&s, job, "done 0\n").await,
+            Some((method, path, body)) => {
+                let ended = s.h.app.owner(method, &path, body).await;
+                assert!(ended.status.is_success(), "{ends}: {}", ended.body);
+            }
+        }
+        assert!(
+            !check.live(&s.h.app.db.pool).await.unwrap(),
+            "after {ends}, its calls are refused"
+        );
+        assert_eq!(running_checks(&s.h.app.db.pool).await.unwrap(), vec![]);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_whose_vault_entries_cannot_be_read_wakes_the_run_with_why() {
+    let s = setup_with("./new-leads.sh", Some(json!(["crm"]))).await;
+    let saved =
+        s.h.app
+            .owner(
+                "PUT",
+                "/v1/task-secrets/crm-backup",
+                Some(json!({ "env": { "CRM_TOKEN": "other" } })),
+            )
+            .await;
+    assert!(saved.status.is_success(), "{}", saved.body);
+    let (_, token) =
+        s.h.running(&s.bot, &format!("{GATE} Add the backup entry."))
+            .await;
+    tool(
+        &s.h.app,
+        &token,
+        "routine_update",
+        json!({ "routine_id": s.routine, "check_secrets": ["crm", "crm-backup"] }),
+    )
+    .await
+    .ok();
+
+    make_due(&s.h.app, s.routine).await;
+    let run = common::until(
+        "admitted the run",
+        common::poll(|| async { runs(&s.h.app, s.routine).await.into_iter().last() }),
+    )
+    .await;
+    let run = settled(&s.h.app, run.id).await;
+    let text = task_text(&s.h.app, run.turn_id.expect("the run wakes")).await;
+    assert!(
+        text.contains("This routine's check did not run: its Vault entries could not be read")
+            && text.contains("two secrets set CRM_TOKEN"),
+        "{text}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_routine_run_on_request_is_told_its_check_did_not_run() {
+    let s = setup("./new-leads.sh").await;
+    let (turn, token) =
+        s.h.running(&s.bot, &format!("{GATE} Run the lead routine now."))
+            .await;
+    let ran = tool(
+        &s.h.app,
+        &token,
+        "routine_run",
+        json!({ "routine_id": s.routine }),
+    )
+    .await;
+    ran.ok();
+    let run = runs(&s.h.app, s.routine).await.pop().unwrap();
+    assert_eq!(run.check_job_id, None, "no check job starts");
+    let text = task_text(&s.h.app, run.turn_id.expect("the run is queued")).await;
+    assert_eq!(
+        text,
+        format!(
+            "{PROMPT}\n\n---\n\nThis run started on request, without this routine's check. Run \
+             the check yourself first if the task needs its output:\n\n./new-leads.sh"
+        )
+    );
+    s.h.release(turn).await;
 }

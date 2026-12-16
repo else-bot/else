@@ -223,22 +223,40 @@ fn with_next(result: ToolResult) -> ToolResult {
 }
 
 pub(crate) async fn record(state: &AppState, grant: &Grant, name: &str, args: &Value, log: &str) {
+    let source = json!({
+        "conversation_id": grant.conversation_id,
+        "turn_id": grant.turn_id,
+        "tool": name,
+    });
     let key = format!("tool:{}:{}", grant.turn_id, Uuid::new_v4());
-    let body = format!("{name} {args} -> {log}");
+    record_activity(
+        state,
+        grant.bot_id,
+        &key,
+        source,
+        &format!("{name} {args} -> {log}"),
+    )
+    .await;
+}
+
+/// Append `body` to the bot's activity under the unique `key`.
+pub(crate) async fn record_activity(
+    state: &AppState,
+    bot_id: Uuid,
+    key: &str,
+    source: Value,
+    body: &str,
+) {
     let entry = NewEntry {
-        request_key: &key,
+        request_key: key,
         kind: Kind::ToolActivity,
-        body: memory::split(&body, 4_000)[0],
-        source: json!({
-            "conversation_id": grant.conversation_id,
-            "turn_id": grant.turn_id,
-            "tool": name,
-        }),
+        body: memory::split(body, 4_000)[0],
+        source,
         supersedes_seq: None,
     };
     let result: Result<(), memory::AppendError> = async {
         let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
-        match memory::append(&mut tx, grant.bot_id, &entry).await {
+        match memory::append(&mut tx, bot_id, &entry).await {
             Ok(_) => tx.commit().await.map_err(memory::AppendError::Db),
             Err(err) => Err(err),
         }

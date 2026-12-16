@@ -26,7 +26,9 @@ use crate::app::routines::{
     MAX_PROMPT_BYTES, MAX_REMINDER_DAYS, ModelSetting, RoutineCheck, RoutineModel, RoutineName,
     RoutinePrompt, Schedule, When, match_model,
 };
-use crate::db::routines::{self, By, Caller, Dismiss, NewRoutine, Patch, Routine, RoutineError};
+use crate::db::routines::{
+    self, By, Caller, CheckPatch, Dismiss, NewRoutine, Patch, Routine, RoutineError,
+};
 use crate::grants::Grant;
 
 pub fn routes() -> Routes {
@@ -257,9 +259,13 @@ fn fields() -> Value {
                     "description": "The complete task to run each time, self-contained: you \
                         will read it later without this conversation." },
         "check": { "type": "string", "minLength": 1, "maxLength": MAX_CHECK_BYTES,
-                   "description": "Read-only shell command your computer runs before each run: no \
-                       secrets, else-mcp, or external effects. Exit 0 with no output skips the \
-                       run; other output or a non-zero exit runs the task with it." },
+                   "description": "Read-only shell command your computer runs before each run; \
+                       it may make local else-mcp calls. Exit 0 with no output skips the run; \
+                       other output or a non-zero exit runs the task with it." },
+        "check_secrets": { "type": "array", "maxItems": 4, "uniqueItems": true,
+                   "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,39}$" },
+                   "description": "Vault entry names (see computer_secrets) whose variables the \
+                       check gets. Read them from the environment; never print them." },
         "cron": { "type": "string",
                   "description": "Standard five-field cron: minute hour day-of-month month \
                       day-of-week, digits with * , - / only (for example 0 9 * * 1-5 for \
@@ -536,9 +542,9 @@ pub fn update_schema() -> Value {
     );
     properties["check"]["type"] = json!(["string", "null"]);
     properties["check"]["description"] = json!(
-        "Read-only shell command run before each run: no secrets, else-mcp, or external \
-         effects. Exit 0 with no output skips the run; other output or a non-zero exit runs \
-         the task with it. null removes it."
+        "Read-only shell command run before each run; it may make local else-mcp calls. Exit \
+         0 with no output skips the run; other output or a non-zero exit runs the task with \
+         it. null removes it."
     );
     properties["enabled"] = json!({ "type": "boolean",
         "description": "False pauses future runs; true resumes counting from now." });
@@ -653,6 +659,7 @@ struct CreateArgs {
     name: String,
     prompt: String,
     check: Option<String>,
+    check_secrets: Option<Vec<String>>,
     cron: String,
     timezone: Option<String>,
     active_hours: Option<HoursArg>,
@@ -676,7 +683,14 @@ fn parse_new(
     Ok((
         RoutineName::parse(&args.name)?,
         RoutinePrompt::parse(&args.prompt)?,
-        args.check.as_deref().map(RoutineCheck::parse).transpose()?,
+        match (&args.check, &args.check_secrets) {
+            (Some(check), secrets) => Some(RoutineCheck::parse(
+                check,
+                secrets.as_deref().unwrap_or_default(),
+            )?),
+            (None, Some(_)) => return Err(InvalidRoutine::SecretsWithoutCheck.into()),
+            (None, None) => None,
+        },
         Schedule::parse_due(&args.cron, timezone, hours, now)?,
     ))
 }
@@ -802,6 +816,7 @@ struct UpdateArgs {
     prompt: Option<String>,
     #[serde(default, deserialize_with = "present")]
     check: Option<Option<String>>,
+    check_secrets: Option<Vec<String>>,
     cron: Option<String>,
     timezone: Option<String>,
     active_hours: Option<HoursArg>,
@@ -822,11 +837,19 @@ fn parse_patch(args: &UpdateArgs) -> Result<Patch, RoutineError> {
             .as_deref()
             .map(RoutinePrompt::parse)
             .transpose()?,
-        check: args
-            .check
-            .as_ref()
-            .map(|check| check.as_deref().map(RoutineCheck::parse).transpose())
-            .transpose()?,
+        check: match (&args.check, &args.check_secrets) {
+            (Some(None), Some(_)) => return Err(InvalidRoutine::SecretsWithoutCheck.into()),
+            (Some(None), None) => Some(CheckPatch::Remove),
+            (Some(Some(command)), secrets) => Some(CheckPatch::Set {
+                command: Some(command.clone()),
+                secrets: secrets.clone(),
+            }),
+            (None, Some(secrets)) => Some(CheckPatch::Set {
+                command: None,
+                secrets: Some(secrets.clone()),
+            }),
+            (None, None) => None,
+        },
         cron: args.cron.clone(),
         timezone: args.timezone.clone(),
         active_hours: args

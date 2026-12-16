@@ -111,6 +111,7 @@ impl ComputerManager {
                     duration,
                     secret_names,
                     webhook,
+                    super::JOB_TAIL,
                 )
                 .await?
             else {
@@ -128,7 +129,9 @@ impl ComputerManager {
     /// Take a job slot inside the caller's immediate transaction: the job
     /// is recorded `starting`, without a lease, until [`Self::launch_reserved`]
     /// launches it. Maintenance fails a job still unlaunched after
-    /// `STALE_START`. Returns `None` when `MAX_JOBS` already run. The caller
+    /// `STALE_START`. Returns `None` when `MAX_JOBS` already run. It keeps
+    /// the last `tail_bytes` of its output once it ends, in
+    /// `guest_job_outputs` past [`super::JOB_TAIL`]. The caller
     /// checks the bot is active and its work current.
     #[allow(clippy::too_many_arguments)]
     pub async fn reserve_job(
@@ -141,6 +144,7 @@ impl ComputerManager {
         duration: Duration,
         secret_names: &[String],
         webhook: Option<Uuid>,
+        tail_bytes: usize,
     ) -> Result<Option<Uuid>, sqlx::Error> {
         let id = Uuid::new_v4();
         let duration = duration.min(MAX_JOB_DURATION);
@@ -170,6 +174,13 @@ impl ComputerManager {
         .bind(purpose)
         .execute(&mut *conn)
         .await?;
+        if tail_bytes > super::JOB_TAIL {
+            sqlx::query("INSERT INTO guest_job_outputs (job_id, keep_bytes) VALUES (?1, ?2)")
+                .bind(id)
+                .bind(i64::try_from(tail_bytes).unwrap_or(i64::MAX))
+                .execute(&mut *conn)
+                .await?;
+        }
         Ok(Some(id))
     }
 

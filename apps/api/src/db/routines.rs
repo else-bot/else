@@ -41,9 +41,10 @@ use super::events;
 use super::turns::{Phase, TurnStatus};
 use crate::app::providers::Origin;
 use crate::app::routines::{
-    ActiveHours, InvalidRoutine, MAX_PER_BOT, ModelSetting, RoutineCheck, RoutineModel,
-    RoutineName, RoutinePrompt, Schedule,
+    ActiveHours, CheckOutcome, InvalidRoutine, MAX_PER_BOT, ModelSetting, RoutineCheck,
+    RoutineModel, RoutineName, RoutinePrompt, Schedule,
 };
+use crate::computers::jobs::JobStatus;
 use crate::db::bots::{self, BotStatus};
 
 mod admit;
@@ -55,7 +56,7 @@ pub use admit::{
 };
 pub(crate) use admit::{RunOn, queue_saved_task};
 pub(crate) use checks::stop_checks;
-pub use checks::{Check, SETTLE_BATCH, settle_checks};
+pub use checks::{Check, RunningCheck, SETTLE_BATCH, running_checks, settle_checks};
 pub(crate) use review::behind_unreviewed_run;
 pub use review::{REVIEW_ATTEMPTS, review_ended};
 
@@ -160,6 +161,55 @@ pub struct LastRun {
     pub error_code: Option<String>,
     pub error_message: Option<String>,
     pub finished_at: Option<DateTime<Utc>>,
+    pub check: Option<LastCheck>,
+}
+
+/// A run's check job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LastCheck {
+    /// `None` while it runs.
+    pub outcome: Option<CheckOutcome>,
+    pub duration_ms: Option<i64>,
+}
+
+impl From<&LastCheck> for else_wire::routines::LastCheck {
+    fn from(check: &LastCheck) -> Self {
+        Self {
+            outcome: check
+                .outcome
+                .map_or(else_wire::routines::CheckOutcome::Running, Into::into),
+            exit_code: match check.outcome {
+                Some(CheckOutcome::Failed(code)) => Some(code),
+                _ => None,
+            },
+            duration_ms: check.duration_ms,
+        }
+    }
+}
+
+/// A run's check job, as the routine list reads it.
+#[derive(sqlx::FromRow)]
+struct CheckColumns {
+    check_status: Option<JobStatus>,
+    check_exit: Option<i32>,
+    check_printed: Option<bool>,
+    check_leased: Option<bool>,
+    check_ms: Option<i64>,
+}
+
+impl CheckColumns {
+    fn last(self) -> Option<LastCheck> {
+        let status = self.check_status?;
+        Some(LastCheck {
+            outcome: CheckOutcome::of(
+                status,
+                self.check_exit,
+                self.check_printed.unwrap_or(false),
+                self.check_leased.unwrap_or(false),
+            ),
+            duration_ms: self.check_ms,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -170,7 +220,7 @@ pub struct Routine {
     pub prompt: String,
     pub prompt_revision: i64,
     /// The command run before each run, if any.
-    pub check: Option<String>,
+    pub check: Option<RoutineCheck>,
     pub cron: String,
     /// When a reminder runs; `None` for a routine on a cron schedule.
     pub run_at: Option<DateTime<Utc>>,
@@ -213,6 +263,7 @@ impl From<&LastRun> for else_wire::routines::LastRun {
                 message: run.error_message.clone(),
             }),
             finished_at: run.finished_at,
+            check: run.check.as_ref().map(Into::into),
         }
     }
 }
@@ -229,7 +280,11 @@ impl From<&Routine> for else_wire::routines::Routine {
             name: routine.name.clone(),
             prompt: routine.prompt.clone(),
             prompt_revision: routine.prompt_revision,
-            check: routine.check.clone(),
+            check: routine.check.as_ref().map(|c| c.command().to_owned()),
+            check_secrets: routine
+                .check
+                .as_ref()
+                .map_or_else(Vec::new, |c| c.secrets().to_vec()),
             cron: routine.cron.clone(),
             run_at: routine.run_at,
             timezone: routine.timezone.clone(),
@@ -258,6 +313,7 @@ struct Row {
     prompt: String,
     prompt_revision: i64,
     check_command: Option<String>,
+    check_secrets: Json<Vec<String>>,
     cron: String,
     run_at: Option<DateTime<Utc>>,
     timezone: String,
@@ -283,6 +339,8 @@ struct Row {
     error_code: Option<String>,
     error_message: Option<String>,
     finished_at: Option<DateTime<Utc>>,
+    #[sqlx(flatten)]
+    check: CheckColumns,
 }
 
 /// Where a run is, decoded from its row; the table's checks keep a turn
@@ -330,6 +388,7 @@ impl From<Row> for Routine {
             error_code: row.error_code,
             error_message: row.error_message,
             finished_at: row.finished_at,
+            check: row.check.last(),
         });
         Self {
             id: row.id,
@@ -337,7 +396,9 @@ impl From<Row> for Routine {
             name: row.name,
             prompt: row.prompt,
             prompt_revision: row.prompt_revision,
-            check: row.check_command,
+            check: row
+                .check_command
+                .map(|command| RoutineCheck::stored(command, row.check_secrets.0)),
             cron: row.cron,
             run_at: row.run_at,
             timezone: row.timezone,
@@ -398,7 +459,7 @@ fn columns(model: &ModelSetting) -> (Option<Json<&RoutineModel>>, Option<&str>) 
 }
 
 const SELECT: &str =
-    "SELECT r.id, r.bot_id, r.name, r.prompt, r.prompt_revision, r.check_command, r.cron, r.run_at, r.timezone,
+    "SELECT r.id, r.bot_id, r.name, r.prompt, r.prompt_revision, r.check_command, r.check_secrets, r.cron, r.run_at, r.timezone,
         r.active_days, r.active_start, r.active_end, r.enabled,
         r.model, r.requested_model, r.next_due_at, r.created_at, r.updated_at, r.deleted_at,
         r.failed_runs, r.failure_revision, r.paused_reason, r.quiet,
@@ -406,11 +467,19 @@ const SELECT: &str =
                   AND x.resumes AND NOT x.reviewed) AS retrying,
         lr.due_at AS run_due_at, lr.skip_reason,
         lr.report, lr.turn_id, t.status AS turn_status,
-        t.error_code, t.error_message, t.finished_at
+        t.error_code, t.error_message, t.finished_at,
+        lj.status AS check_status, lj.exit_code AS check_exit,
+        lj.lease_id IS NOT NULL AS check_leased,
+        trim(coalesce(lo.output, lj.output_tail, ''), char(9, 10, 11, 12, 13, 32)) <> ''
+            AS check_printed,
+        CAST(round((julianday(lj.finished_at) - julianday(lj.started_at)) * 86400000) AS INTEGER)
+            AS check_ms
     FROM routines r
     LEFT JOIN routine_runs lr ON lr.id = (SELECT x.id FROM routine_runs x
                                           WHERE x.routine_id = r.id ORDER BY x.due_at DESC LIMIT 1)
-    LEFT JOIN turns t ON t.id = lr.turn_id";
+    LEFT JOIN turns t ON t.id = lr.turn_id
+    LEFT JOIN guest_jobs lj ON lj.id = lr.check_job_id
+    LEFT JOIN guest_job_outputs lo ON lo.job_id = lj.id";
 
 /// The same text form SQLite's own timestamps use, so stored instants
 /// compare correctly as text.
@@ -498,9 +567,10 @@ fn create_hash(routine: &NewRoutine<'_>) -> Vec<u8> {
         .schedule
         .hours()
         .map(|hours| format!("hours {hours}"));
-    let check_key = routine
-        .check
-        .map(|check| format!("check {}", check.as_str()));
+    let check_key = routine.check.map(|check| match check.secrets() {
+        [] => format!("check {}", check.command()),
+        secrets => format!("check {} {secrets:?}", check.command()),
+    });
     let mut hasher = Sha256::new();
     for part in [
         "routine",
@@ -550,6 +620,9 @@ pub async fn create(
         return Ok((routine, false));
     }
     routine.schedule.check_due(now)?;
+    if let Some(check) = routine.check {
+        known_secrets(&mut tx, check.secrets()).await?;
+    }
     let (count, taken): (i64, bool) = sqlx::query_as(
         "SELECT count(*), coalesce(max(name = ?2), false) FROM routines
          WHERE bot_id = ?1 AND deleted_at IS NULL",
@@ -570,8 +643,9 @@ pub async fn create(
     sqlx::query(
         "INSERT INTO routines (id, bot_id, conversation_id, name, prompt, cron, timezone,
              next_due_at, created_turn_id, created_name, request_hash, model, requested_model,
-             active_days, active_start, active_end, run_at, check_command, quiet)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?4, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+             active_days, active_start, active_end, run_at, check_command, quiet, check_secrets)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?4, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
+                 ?19)",
     )
     .bind(id)
     .bind(caller.bot_id)
@@ -589,8 +663,9 @@ pub async fn create(
     .bind(active.active_start)
     .bind(active.active_end)
     .bind(routine.schedule.run_at().map(ts))
-    .bind(routine.check.map(RoutineCheck::as_str))
+    .bind(routine.check.map(RoutineCheck::command))
     .bind(routine.quiet)
+    .bind(Json(routine.check.map_or(&[][..], RoutineCheck::secrets)))
     .execute(&mut *tx)
     .await?;
     events::bot_updated(&mut tx, caller.bot_id).await?;
@@ -604,8 +679,7 @@ pub async fn create(
 pub struct Patch {
     pub name: Option<RoutineName>,
     pub prompt: Option<RoutinePrompt>,
-    /// `Some(None)` removes the check.
-    pub check: Option<Option<RoutineCheck>>,
+    pub check: Option<CheckPatch>,
     pub cron: Option<String>,
     pub timezone: Option<String>,
     /// `Some(None)` lets runs start at any time.
@@ -614,6 +688,36 @@ pub struct Patch {
     pub model: Option<ModelSetting>,
     pub quiet: Option<bool>,
     pub dismiss_failures: Dismiss,
+}
+
+/// A change to a routine's check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckPatch {
+    Remove,
+    /// Set the given parts; `None` keeps the current one. Secrets need a
+    /// command, given or current.
+    Set {
+        command: Option<String>,
+        secrets: Option<Vec<String>>,
+    },
+}
+
+impl CheckPatch {
+    fn apply(self, current: Option<RoutineCheck>) -> Result<Option<RoutineCheck>, InvalidRoutine> {
+        let Self::Set { command, secrets } = self else {
+            return Ok(None);
+        };
+        let (command, secrets) = match (command, secrets, current) {
+            (Some(command), secrets, current) => (
+                command,
+                secrets.unwrap_or_else(|| current.map_or_else(Vec::new, |c| c.secrets().to_vec())),
+            ),
+            (None, Some(secrets), Some(current)) => (current.command().to_owned(), secrets),
+            (None, Some(_), None) => return Err(InvalidRoutine::SecretsWithoutCheck),
+            (None, None, current) => return Ok(current),
+        };
+        RoutineCheck::parse(&command, &secrets).map(Some)
+    }
 }
 
 /// Whether an update forgets the routine's failed runs.
@@ -635,6 +739,7 @@ struct RoutineSettings {
     name: String,
     prompt: String,
     check_command: Option<String>,
+    check_secrets: Json<Vec<String>>,
     cron: String,
     run_at: Option<DateTime<Utc>>,
     timezone: String,
@@ -665,7 +770,7 @@ pub async fn update(
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     authorize_by(&mut tx, by).await?;
     let current: Option<RoutineSettings> = sqlx::query_as(
-        "SELECT name, prompt, check_command, cron, run_at, timezone, active_days, active_start, active_end,
+        "SELECT name, prompt, check_command, check_secrets, cron, run_at, timezone, active_days, active_start, active_end,
              enabled, next_due_at, model, requested_model, quiet,
              failed_runs, paused_reason IS NOT NULL AS paused, failure_revision
          FROM routines WHERE id = ?1 AND bot_id = ?2 AND deleted_at IS NULL",
@@ -678,6 +783,7 @@ pub async fn update(
         name,
         prompt,
         check_command,
+        check_secrets,
         cron,
         run_at,
         timezone,
@@ -719,9 +825,19 @@ pub async fn update(
     let new_prompt = patch
         .prompt
         .map_or(prompt.clone(), |p| p.as_str().to_owned());
-    let new_check = patch
-        .check
-        .map_or(check_command, |c| c.map(|c| c.as_str().to_owned()));
+    let current_check = check_command.map(|command| RoutineCheck::stored(command, check_secrets.0));
+    let check = match patch.check {
+        Some(change) => {
+            let check = change.apply(current_check)?;
+            if let Some(check) = &check {
+                known_secrets(&mut tx, check.secrets()).await?;
+            }
+            check
+        }
+        None => current_check,
+    };
+    let new_check = check.as_ref().map(RoutineCheck::command);
+    let new_secrets = Json(check.as_ref().map_or(&[][..], RoutineCheck::secrets));
     let new_enabled = patch.enabled.unwrap_or(enabled);
     let new_quiet = patch.quiet.unwrap_or(quiet);
     if new_quiet && run_at.is_some() {
@@ -760,8 +876,9 @@ pub async fn update(
     let changed = sqlx::query(
         "UPDATE routines SET name = ?2, prompt = ?3, cron = ?4, timezone = ?5, enabled = ?6,
              next_due_at = ?7,
-             prompt_revision = prompt_revision + (prompt IS NOT ?3 OR check_command IS NOT ?14),
-             check_command = ?14,
+             prompt_revision = prompt_revision
+                 + (prompt IS NOT ?3 OR check_command IS NOT ?14 OR check_secrets IS NOT ?16),
+             check_command = ?14, check_secrets = ?16,
              model = ?8, requested_model = ?9,
              active_days = ?11, active_start = ?12, active_end = ?13, quiet = ?15,
              failed_runs = CASE WHEN ?10 OR (?6 AND NOT enabled) THEN 0 ELSE failed_runs END,
@@ -771,7 +888,7 @@ pub async fn update(
              OR timezone IS NOT ?5 OR enabled IS NOT ?6 OR next_due_at IS NOT ?7
              OR model IS NOT ?8 OR requested_model IS NOT ?9
              OR active_days IS NOT ?11 OR active_start IS NOT ?12 OR active_end IS NOT ?13
-             OR check_command IS NOT ?14 OR quiet IS NOT ?15
+             OR check_command IS NOT ?14 OR quiet IS NOT ?15 OR check_secrets IS NOT ?16
              OR (?10 AND (failed_runs <> 0 OR paused_reason IS NOT NULL)))",
     )
     .bind(id)
@@ -787,8 +904,9 @@ pub async fn update(
     .bind(active.active_days)
     .bind(active.active_start)
     .bind(active.active_end)
-    .bind(&new_check)
+    .bind(new_check)
     .bind(new_quiet)
+    .bind(new_secrets)
     .execute(&mut *tx)
     .await?
     .rows_affected();
@@ -829,6 +947,17 @@ pub async fn update(
     let routine = load(&mut tx, id).await?;
     tx.commit().await?;
     Ok(routine)
+}
+
+/// Refuse a check that names a Vault entry that does not exist.
+async fn known_secrets(
+    conn: &mut SqliteConnection,
+    secrets: &[String],
+) -> Result<(), RoutineError> {
+    match checks::missing_secret(conn, secrets).await? {
+        Some(name) => Err(InvalidRoutine::UnknownSecret(name).into()),
+        None => Ok(()),
+    }
 }
 
 /// Delete a routine: it never runs again and leaves the list; a run already

@@ -258,9 +258,9 @@ fn agent(input: &TurnInput, project: &str, delegation_rules: &str) -> String {
          new, pass a check: a read-only command that exits 0 and prints only what is new \
          since a file the last run saved; the run, not the check, saves that file. When a \
          run would repeat several mechanical steps (fetch, filter, compare, format), first \
-         write and test a script for them in ~/work/routines/, and save a prompt that runs it \
-         with computer_run (mcp: true for else-mcp) and judges its output. A routine's script \
-         only reads and works locally; destructive or external actions stay gated tool \
+         write and test a script for them in ~/work/routines/ and make it the check, so the \
+         run starts with its output: it can call else-mcp and read check_secrets. A routine's \
+         script only reads and works locally; destructive or external actions stay gated tool \
          calls.\n\n"
     } else {
         ""

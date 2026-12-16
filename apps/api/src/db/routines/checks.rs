@@ -9,11 +9,12 @@ use uuid::Uuid;
 use super::UNSETTLED;
 use super::admit::{Admit, RunOn, Skip, queue_saved_task, skip};
 use crate::app::routines::{
-    AfterCheck, CHECK_DURATION, CheckEnd, CheckSkip, RoutineModel, run_prompt,
+    AfterCheck, CHECK_DURATION, CHECK_OUTPUT_BYTES, CheckEnd, CheckSkip, RoutineCheck,
+    RoutineModel, run_prompt,
 };
 use crate::computers::ComputerManager;
 use crate::computers::jobs::JobStatus;
-use crate::db::events;
+use crate::db::{events, task_secrets};
 use crate::providers::Registry;
 
 /// A reserved check job to launch with
@@ -29,23 +30,38 @@ pub struct Check {
 
 #[derive(sqlx::FromRow)]
 pub(super) struct CheckedJob {
+    check_job: Option<Uuid>,
     check_status: Option<JobStatus>,
     check_exit: Option<i32>,
     check_output: Option<String>,
     check_leased: Option<bool>,
+    check_error: Option<String>,
 }
 
 impl CheckedJob {
-    pub(super) const COLUMNS: &str = "j.status AS check_status, j.exit_code AS check_exit,
-        j.output_tail AS check_output, j.lease_id IS NOT NULL AS check_leased";
+    /// Read from `guest_jobs j` and its [`Self::OUTPUT`].
+    pub(super) const COLUMNS: &str =
+        "j.id AS check_job, j.status AS check_status, j.exit_code AS check_exit,
+        coalesce(o.output, j.output_tail) AS check_output, j.lease_id IS NOT NULL AS check_leased,
+        j.error AS check_error";
+    pub(super) const OUTPUT: &str = "LEFT JOIN guest_job_outputs o ON o.job_id = j.id";
 
-    pub(super) fn end(self) -> Option<CheckEnd> {
-        CheckEnd::of(
-            self.check_status?,
-            self.check_exit,
-            self.check_output,
-            self.check_leased.unwrap_or(false),
-        )
+    /// How the check ended, and where its computer keeps its whole output.
+    pub(super) fn end(self) -> Option<(CheckEnd, String)> {
+        let leased = self.check_leased.unwrap_or(false);
+        let unreadable = self
+            .check_error
+            .filter(|e| !leased && e.starts_with(crate::computers::jobs::SECRETS_UNREADABLE));
+        let end = match unreadable {
+            Some(error) => CheckEnd::SecretsUnreadable(error),
+            None => CheckEnd::of(
+                self.check_status?,
+                self.check_exit,
+                self.check_output,
+                leased,
+            )?,
+        };
+        Some((end, crate::computers::jobs::output_file(self.check_job?)))
     }
 }
 
@@ -62,7 +78,7 @@ pub(super) async fn admit_check(
     run_id: Uuid,
     due_at: &str,
     name: &str,
-    command: String,
+    check: &RoutineCheck,
 ) -> Result<Admit, sqlx::Error> {
     let reserved = match computers {
         Some(computers) => {
@@ -71,11 +87,12 @@ pub(super) async fn admit_check(
                     &mut tx,
                     bot_id,
                     None,
-                    &command,
+                    check.command(),
                     None,
                     CHECK_DURATION,
-                    &[],
+                    check.secrets(),
                     None,
+                    CHECK_OUTPUT_BYTES,
                 )
                 .await?
         }
@@ -106,12 +123,86 @@ pub(super) async fn admit_check(
     .await?;
     events::bot_updated(&mut tx, bot_id).await?;
     tx.commit().await?;
+    let has_project = computers
+        .and_then(|c| c.project_mounts(bot_id).ok())
+        .is_some_and(|mounts| !mounts.is_empty());
+    let command = if has_project {
+        crate::mcp::with_check_spool(job_id, check.command())
+    } else {
+        check.command().to_owned()
+    };
     Ok(Admit::Checking(Check {
         bot_id,
         job_id,
         command,
-        secrets: Vec::new(),
+        secrets: check.secrets().to_vec(),
     }))
+}
+
+/// A routine's check job that runs, and so may make local shared MCP calls
+/// through `else-mcp` for its run.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct RunningCheck {
+    pub bot_id: Uuid,
+    pub conversation_id: Uuid,
+    pub routine_id: Uuid,
+    pub run_id: Uuid,
+    pub job_id: Uuid,
+}
+
+/// Stop and routine deletion settle the run in their own transactions.
+const LIVE: &str = "rr.check_job_id = j.id AND j.status = 'running' AND r.deleted_at IS NULL
+    AND b.status = 'active' AND NOT b.cancel_pending";
+
+/// Every routine check job that runs now.
+pub async fn running_checks(pool: &SqlitePool) -> Result<Vec<RunningCheck>, sqlx::Error> {
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT r.bot_id, r.conversation_id, r.id AS routine_id, rr.id AS run_id,
+                j.id AS job_id
+         FROM routine_runs rr JOIN routines r ON r.id = rr.routine_id
+         JOIN bots b ON b.id = r.bot_id JOIN guest_jobs j ON j.id = rr.check_job_id
+         WHERE {UNSETTLED} AND {LIVE}"
+    )))
+    .fetch_all(pool)
+    .await
+}
+
+impl RunningCheck {
+    /// Whether it still acts for its run; see [`LIVE`].
+    pub async fn live(&self, pool: &SqlitePool) -> Result<bool, sqlx::Error> {
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT EXISTS (SELECT 1 FROM routine_runs rr JOIN routines r ON r.id = rr.routine_id
+                 JOIN bots b ON b.id = r.bot_id JOIN guest_jobs j ON j.id = ?2
+                 WHERE rr.id = ?1 AND {UNSETTLED} AND {LIVE})"
+        )))
+        .bind(self.run_id)
+        .bind(self.job_id)
+        .fetch_one(pool)
+        .await
+    }
+}
+
+/// A Vault entry in `secrets` that no longer exists, if any.
+pub(super) async fn missing_secret(
+    conn: &mut SqliteConnection,
+    secrets: &[String],
+) -> Result<Option<String>, sqlx::Error> {
+    if let Some(name) = secrets
+        .iter()
+        .find(|name| task_secrets::provider_only(name))
+    {
+        return Ok(Some(name.clone()));
+    }
+    if secrets.is_empty() {
+        return Ok(None);
+    }
+    sqlx::query_scalar(
+        "SELECT s.value FROM json_each(?1) s
+         WHERE s.value NOT IN (SELECT name FROM task_secrets) LIMIT 1",
+    )
+    .bind(Json(secrets))
+    .fetch_optional(conn)
+    .await
 }
 
 /// Checking runs settled per scheduler scan.
@@ -172,9 +263,10 @@ async fn settle_check(
                 b.status = 'active' AND NOT b.cancel_pending AND r.deleted_at IS NULL AS live,
                 {checked}
          FROM routine_runs rr JOIN routines r ON r.id = rr.routine_id
-         JOIN bots b ON b.id = r.bot_id JOIN guest_jobs j ON j.id = rr.check_job_id
+         JOIN bots b ON b.id = r.bot_id JOIN guest_jobs j ON j.id = rr.check_job_id {output}
          WHERE rr.id = ?1 AND {UNSETTLED}",
-        checked = CheckedJob::COLUMNS
+        checked = CheckedJob::COLUMNS,
+        output = CheckedJob::OUTPUT
     )))
     .bind(run_id)
     .fetch_optional(&mut *tx)
@@ -182,11 +274,11 @@ async fn settle_check(
     let Some(run) = row else {
         return Ok(false);
     };
-    let Some(end) = run.check.end() else {
+    let Some((end, output_file)) = run.check.end() else {
         return Ok(false);
     };
     let after = if run.live {
-        end.after()
+        end.after(&output_file)
     } else {
         AfterCheck::Skip(CheckSkip::Cancelled)
     };
