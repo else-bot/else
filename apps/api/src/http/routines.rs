@@ -14,8 +14,9 @@ use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use chrono::Utc;
 use else_wire::routines::{Routine as WireRoutine, RoutineEnvelope, Routines};
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::error::{ApiError, ApiJson, ApiPath};
@@ -159,6 +160,7 @@ async fn owner_update(
         By::Owner { bot_id },
         routine_id,
         patch,
+        None,
         Utc::now(),
     )
     .await?;
@@ -643,14 +645,14 @@ pub fn reminder_schema() -> Value {
 }
 
 /// `active_hours` as a bot sends it.
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(untagged)]
 enum HoursArg {
     Always(String),
     Window(WindowArg),
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct WindowArg {
     days: Vec<String>,
@@ -829,20 +831,30 @@ pub(crate) async fn list(state: &AppState, grant: &Grant) -> ToolResult {
     }
 }
 
-#[derive(Deserialize)]
+/// Serialized, it names a call for retries; `check` and `model` skip when
+/// absent so the hash tells keeping them from removing them (`null`).
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct UpdateArgs {
     routine_id: Uuid,
     name: Option<String>,
     prompt: Option<String>,
-    #[serde(default, deserialize_with = "present")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     check: Option<Option<String>>,
     check_secrets: Option<Vec<String>>,
     cron: Option<String>,
     timezone: Option<String>,
     active_hours: Option<HoursArg>,
     enabled: Option<bool>,
-    #[serde(default, deserialize_with = "present")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     model: Option<Option<String>>,
     provider_id: Option<String>,
     reasoning_effort: Option<String>,
@@ -918,11 +930,14 @@ pub(crate) async fn update(state: &AppState, grant: &Grant, args: &Value) -> Too
         }
         None => extras.then(|| EXTRAS_NEED_MODEL.to_owned()),
     };
+    let request_hash: [u8; 32] =
+        Sha256::digest(serde_json::to_vec(&args).expect("arguments serialize")).into();
     match routines::update(
         &state.db,
         By::Turn(caller(grant)),
         args.routine_id,
         patch,
+        Some(request_hash),
         Utc::now(),
     )
     .await

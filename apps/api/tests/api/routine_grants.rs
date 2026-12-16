@@ -150,6 +150,7 @@ async fn set_prompt(app: &TestApp, bot: &str, routine: Uuid, prompt: &str) {
         },
         routine,
         patch,
+        None,
         Utc::now(),
     )
     .await
@@ -659,6 +660,7 @@ async fn a_prompt_edit_ends_the_grant_and_a_stale_card_grants_nothing() {
             cron: Some("0 10 1 1 *".into()),
             ..Patch::default()
         },
+        None,
         Utc::now(),
     )
     .await

@@ -768,6 +768,17 @@ async fn a_retried_update_that_added_vault_entries_still_tells_the_bot_to_mentio
         None,
         "other arguments are a new request that changed no entries"
     );
+
+    let removed = update(json!({ "routine_id": s.routine, "check_secrets": ["crm"] })).await;
+    removed.ok();
+    assert_eq!(
+        removed.result["next"],
+        "Tell the owner that its check reads the Vault entry crm each time the routine runs, \
+         and how often that is."
+    );
+    let again = update(added).await;
+    again.ok();
+    assert_eq!(again.result["next"], mention, "adding the entry back again");
 }
 
 async fn last_routine(app: &TestApp, bot: &str) -> Value {
