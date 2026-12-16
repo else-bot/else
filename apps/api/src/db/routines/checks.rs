@@ -1,6 +1,7 @@
 //! A routine's check runs: admission reserves the check job, settlement
-//! reads how it ended and queues the run's turn or skips the run, and Stop
-//! or deletion skips the runs still checking.
+//! reads how it ended and queues the run's turn or skips the run, and Stop,
+//! or deleting, pausing or removing the check of a routine, skips the runs
+//! still checking.
 
 use sqlx::types::Json;
 use sqlx::{SqliteConnection, SqlitePool};
@@ -150,7 +151,8 @@ pub struct RunningCheck {
     pub job_id: Uuid,
 }
 
-/// Stop and routine deletion settle the run in their own transactions.
+/// Stop, and deleting, pausing or removing the check of a routine, settle
+/// the run in their own transactions; see [`cancel_checks`].
 const LIVE: &str = "rr.check_job_id = j.id AND j.status = 'running' AND r.deleted_at IS NULL
     AND b.status = 'active' AND NOT b.cancel_pending";
 
@@ -212,8 +214,9 @@ pub const SETTLE_BATCH: i64 = 8;
 /// [`CheckEnd::after`]: skip the run, or queue its turn with the routine's
 /// current prompt and what the check reported. A run whose bot stopped or
 /// left, or whose routine was deleted, is skipped as `check_cancelled`;
-/// Stop and deletion settle their runs themselves, see [`stop_checks`]. Returns how many turns were
-/// queued. The caller holds a maintenance admission.
+/// Stop, deletion, pausing and removing the check settle their runs
+/// themselves, see [`stop_checks`] and [`cancel_checks`]. Returns how many
+/// turns were queued. The caller holds a maintenance admission.
 pub async fn settle_checks(
     pool: &SqlitePool,
     registry: &Registry,
@@ -333,9 +336,23 @@ pub(crate) async fn stop_checks(
     skip_checks(conn, bot_id, None).await.map(drop)
 }
 
+/// Skip the routine's unsettled check runs as `check_cancelled` and ask
+/// their jobs to stop, so a check the routine no longer stands behind
+/// cannot queue its turn or make another `else-mcp` call.
+pub(super) async fn cancel_checks(
+    conn: &mut SqliteConnection,
+    bot_id: Uuid,
+    routine_id: Uuid,
+) -> Result<(), sqlx::Error> {
+    for job in skip_checks(conn, bot_id, Some(routine_id)).await? {
+        crate::computers::jobs::request_cancel(&mut *conn, bot_id, Some(job)).await?;
+    }
+    Ok(())
+}
+
 /// Skip the unsettled check runs of the bot, or of one of its routines, as
 /// `check_cancelled`. Returns the check jobs of the runs it skipped.
-pub(super) async fn skip_checks(
+async fn skip_checks(
     conn: &mut SqliteConnection,
     bot_id: Uuid,
     routine_id: Option<Uuid>,

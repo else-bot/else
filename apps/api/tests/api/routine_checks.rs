@@ -705,7 +705,7 @@ async fn a_check_whose_output_fills_its_share_points_the_turn_at_the_whole_outpu
 #[tokio::test(flavor = "multi_thread")]
 async fn a_check_may_make_mcp_calls_only_while_its_run_awaits_it() {
     use else_api::db::routines::{RunningCheck, running_checks};
-    for ends in ["exit", "stop", "delete"] {
+    for ends in ["exit", "stop", "delete", "pause", "remove check"] {
         let s = setup("./new-leads.sh").await;
         let (run, job) = checking(&s).await;
         let listed = running_checks(&s.h.app.db.pool).await.unwrap();
@@ -723,28 +723,90 @@ async fn a_check_may_make_mcp_calls_only_while_its_run_awaits_it() {
         assert!(check.live(&s.h.app.db.pool).await.unwrap());
 
         let path = |route: &str| format!("/v1/bots/{}{route}", s.bot);
-        let request = match ends {
-            "exit" => None,
-            "stop" => Some((
+        let routine = path(&format!("/routines/{}", s.routine));
+        let (method, path, body) = match ends {
+            "exit" => {
+                check_ends(&s, job, "done 0\n").await;
+                ("", String::new(), None)
+            }
+            "remove check" => {
+                edit_check(&s, json!({ "routine_id": s.routine, "check": null })).await;
+                ("", String::new(), None)
+            }
+            "stop" => (
                 "POST",
                 path("/cancel"),
                 Some(json!({ "request_id": Uuid::new_v4() })),
-            )),
-            _ => Some(("DELETE", path(&format!("/routines/{}", s.routine)), None)),
+            ),
+            "pause" => ("PATCH", routine, Some(json!({ "enabled": false }))),
+            _ => ("DELETE", routine, None),
         };
-        match request {
-            None => check_ends(&s, job, "done 0\n").await,
-            Some((method, path, body)) => {
-                let ended = s.h.app.owner(method, &path, body).await;
-                assert!(ended.status.is_success(), "{ends}: {}", ended.body);
-            }
+        if !method.is_empty() {
+            let ended = s.h.app.owner(method, &path, body).await;
+            assert!(ended.status.is_success(), "{ends}: {}", ended.body);
         }
         assert!(
             !check.live(&s.h.app.db.pool).await.unwrap(),
             "after {ends}, its calls are refused"
         );
         assert_eq!(running_checks(&s.h.app.db.pool).await.unwrap(), vec![]);
+        if matches!(ends, "pause" | "remove check") {
+            let row = runs(&s.h.app, s.routine).await.remove(0);
+            assert_eq!(
+                (row.skip_reason.as_deref(), row.turn_id),
+                (Some("check_cancelled"), None),
+                "{ends} skips the run in its own transaction"
+            );
+            let status: String = sqlx::query_scalar("SELECT status FROM guest_jobs WHERE id = ?1")
+                .bind(job)
+                .fetch_one(&s.h.app.db.pool)
+                .await
+                .unwrap();
+            assert_ne!(status, "running", "{ends} asks the check job to stop");
+        }
     }
+}
+
+/// Change the routine's check through the bot's `routine_update` tool.
+async fn edit_check(s: &Setup, args: Value) {
+    let (turn, token) =
+        s.h.running(&s.bot, &format!("{GATE} Edit the lead check."))
+            .await;
+    let updated = tool(&s.h.app, &token, "routine_update", args).await;
+    updated.ok();
+    s.h.release(turn).await;
+    s.h.app.wait_turn(turn, &["completed"]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn editing_a_routine_without_pausing_it_or_removing_its_check_keeps_its_check_running() {
+    use else_api::db::routines::running_checks;
+    let s = setup("./new-leads.sh").await;
+    let (run, _) = checking(&s).await;
+
+    let edited =
+        s.h.app
+            .owner(
+                "PATCH",
+                &format!("/v1/bots/{}/routines/{}", s.bot, s.routine),
+                Some(json!({ "quiet": true, "enabled": true })),
+            )
+            .await;
+    assert!(edited.status.is_success(), "{}", edited.body);
+    edit_check(
+        &s,
+        json!({ "routine_id": s.routine, "check": "./new-leads.sh" }),
+    )
+    .await;
+    edit_check(
+        &s,
+        json!({ "routine_id": s.routine, "check": "./other-leads.sh" }),
+    )
+    .await;
+    let listed = running_checks(&s.h.app.db.pool).await.unwrap();
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0].run_id, run);
+    assert!(listed[0].live(&s.h.app.db.pool).await.unwrap());
 }
 
 #[tokio::test(flavor = "multi_thread")]

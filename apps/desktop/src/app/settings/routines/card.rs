@@ -138,6 +138,14 @@ impl BotPanel {
                     .into_any_element(),
             );
         }
+        if let Some(label) = routine.check_label() {
+            tokens.push(
+                meta(label, cx)
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .into_any_element(),
+            );
+        }
         if quiet && routine.run_at.is_none() {
             tokens.push(
                 meta("Quiet".to_owned(), cx)
@@ -162,6 +170,8 @@ impl BotPanel {
         let prompt = routine.prompt.clone();
         let next = routine.next_run();
         let recent = routine.recent_run_lines();
+        let check = routine.check.clone();
+        let check_secrets = routine.check_secrets_line();
         let description = HoverCard::new(ElementId::Name(format!("routine-card-{id}").into()))
             .w_full()
             .anchor(Anchor::RightCenter)
@@ -220,6 +230,34 @@ impl BotPanel {
                                 )
                             })),
                     )
+                    .when_some(check.clone(), |card, command| {
+                        card.child(
+                            v_flex()
+                                .gap_0p5()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child("Check"),
+                                )
+                                .child(
+                                    div()
+                                        .id("routine-card-check")
+                                        .max_h(px(96.))
+                                        .overflow_y_scroll()
+                                        .text_xs()
+                                        .font_family(theme.mono_font_family.clone())
+                                        .whitespace_normal()
+                                        .text_color(theme.foreground)
+                                        .child(command),
+                                )
+                                .children(
+                                    check_secrets
+                                        .clone()
+                                        .map(|text| line(text, theme.muted_foreground)),
+                                ),
+                        )
+                    })
                     .when(!recent.is_empty(), |card| {
                         card.child(
                             v_flex()
