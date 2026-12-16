@@ -534,3 +534,27 @@ async fn last_routine(app: &TestApp, bot: &str) -> Value {
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     reply.body["routines"][0].clone()
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_whose_output_fills_its_share_points_the_turn_at_the_whole_output() {
+    let s = setup("./new-leads.sh").await;
+    let (run, job) = checking(&s).await;
+
+    let output = format!("{}LAST LEAD", "lead\n".repeat(14_000));
+    check_ends(&s, job, &format!("done 0\n{output}")).await;
+    let run = settled(&s.h.app, run).await;
+    let text = task_text(&s.h.app, run.turn_id.expect("the output wakes the run")).await;
+    assert!(
+        text.contains(&format!(
+            "(only its last 64000 bytes; the whole output is in /var/lib/elsebot/jobs/{job}/out"
+        )),
+        "{}",
+        &text[..400]
+    );
+    assert!(text.ends_with("LAST LEAD"), "the turn gets the end");
+    assert!(
+        text.len() < PROMPT.len() + 64_400,
+        "the turn gets at most the check's share: {}",
+        text.len()
+    );
+}

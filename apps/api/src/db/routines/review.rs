@@ -335,9 +335,10 @@ async fn review(
                     AS may_retry
          FROM routine_runs rr JOIN turns t ON t.id = rr.turn_id
          JOIN routines r ON r.id = rr.routine_id JOIN bots b ON b.id = r.bot_id
-         LEFT JOIN guest_jobs j ON j.id = rr.check_job_id
+         LEFT JOIN guest_jobs j ON j.id = rr.check_job_id {output}
          WHERE rr.id = ?1 AND NOT rr.reviewed",
-        checked = CheckedJob::COLUMNS
+        checked = CheckedJob::COLUMNS,
+        output = CheckedJob::OUTPUT
     )))
     .bind(run_id)
     .fetch_optional(&mut *tx)
@@ -368,10 +369,13 @@ async fn review(
         failed_runs: run.failed_runs,
     };
     let mut reaction = routine_failures::react(ended, state);
-    let note = run.check.end().and_then(|end| match end.after() {
-        AfterCheck::Wake(note) => Some(note),
-        AfterCheck::Skip(_) => None,
-    });
+    let note = run
+        .check
+        .end()
+        .and_then(|(end, file)| match end.after(&file) {
+            AfterCheck::Wake(note) => Some(note),
+            AfterCheck::Skip(_) => None,
+        });
     if reaction == Reaction::Retry {
         let retry_id = Uuid::new_v4();
         let run_on = RunOn::routine(run.routine_id, &run.model);

@@ -2,7 +2,7 @@
 //! each run, and how the check job's end decides whether the run wakes the
 //! model.
 
-use super::{CHECK_DURATION, InvalidRoutine, MAX_CHECK_BYTES};
+use super::{CHECK_DURATION, CHECK_OUTPUT_BYTES, InvalidRoutine, MAX_CHECK_BYTES};
 use crate::db::task_secrets::{MAX_PER_COMMAND, valid_name};
 
 /// A shell command the bot's computer runs before each run, trimmed, and
@@ -112,7 +112,9 @@ impl CheckEnd {
         })
     }
 
-    pub fn after(&self) -> AfterCheck {
+    /// `output_file` is where the computer keeps the check's whole output,
+    /// named when the run gets only its end.
+    pub fn after(&self, output_file: &str) -> AfterCheck {
         let minutes = CHECK_DURATION.as_secs() / 60;
         let (head, output) = match self {
             Self::Clear => return AfterCheck::Skip(CheckSkip::NothingNew),
@@ -139,9 +141,19 @@ impl CheckEnd {
                 output,
             ),
         };
+        // The end a job keeps is cut at a character boundary, so a full one
+        // can fall up to three bytes short.
+        let cut = output.len() + 3 >= CHECK_OUTPUT_BYTES;
         let output = output.trim();
         let output = if output.is_empty() { "(none)" } else { output };
-        AfterCheck::Wake(format!("{head}\n\n{output}"))
+        if cut {
+            AfterCheck::Wake(format!(
+                "{head} (only its last {CHECK_OUTPUT_BYTES} bytes; the whole output is in \
+                 {output_file}, if the computer still has it)\n\n{output}"
+            ))
+        } else {
+            AfterCheck::Wake(format!("{head}\n\n{output}"))
+        }
     }
 }
 
@@ -174,7 +186,7 @@ mod tests {
         let end = |status, exit, output: &str, leased| {
             CheckEnd::of(status, exit, Some(output.to_owned()), leased)
                 .unwrap()
-                .after()
+                .after("/jobs/1/out")
         };
         assert_eq!(
             end(JobStatus::Completed, Some(0), "", true),
@@ -214,6 +226,17 @@ mod tests {
             None,
             "a running check has no end yet"
         );
+        let full = format!("{}tail", "x".repeat(CHECK_OUTPUT_BYTES - 4));
+        let note = wake(end(JobStatus::Completed, Some(0), &full, true));
+        assert!(
+            note.starts_with(
+                "This routine's check found this: (only its last 64000 bytes; the whole output \
+                 is in /jobs/1/out, if the computer still has it)"
+            ),
+            "{note}"
+        );
+        let note = wake(end(JobStatus::Completed, Some(0), "3 leads\n", true));
+        assert!(!note.contains("/jobs/1/out"), "{note}");
         assert_eq!(run_prompt("Do it.", None), "Do it.");
         assert_eq!(
             run_prompt("Do it.", Some("Found x.")),

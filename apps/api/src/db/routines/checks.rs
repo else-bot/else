@@ -9,7 +9,8 @@ use uuid::Uuid;
 use super::UNSETTLED;
 use super::admit::{Admit, RunOn, Skip, queue_saved_task, skip};
 use crate::app::routines::{
-    AfterCheck, CHECK_DURATION, CheckEnd, CheckSkip, RoutineCheck, RoutineModel, run_prompt,
+    AfterCheck, CHECK_DURATION, CHECK_OUTPUT_BYTES, CheckEnd, CheckSkip, RoutineCheck,
+    RoutineModel, run_prompt,
 };
 use crate::computers::ComputerManager;
 use crate::computers::jobs::JobStatus;
@@ -29,6 +30,7 @@ pub struct Check {
 
 #[derive(sqlx::FromRow)]
 pub(super) struct CheckedJob {
+    check_job: Option<Uuid>,
     check_status: Option<JobStatus>,
     check_exit: Option<i32>,
     check_output: Option<String>,
@@ -36,16 +38,21 @@ pub(super) struct CheckedJob {
 }
 
 impl CheckedJob {
-    pub(super) const COLUMNS: &str = "j.status AS check_status, j.exit_code AS check_exit,
-        j.output_tail AS check_output, j.lease_id IS NOT NULL AS check_leased";
+    /// Read from `guest_jobs j` and its [`Self::OUTPUT`].
+    pub(super) const COLUMNS: &str =
+        "j.id AS check_job, j.status AS check_status, j.exit_code AS check_exit,
+        coalesce(o.output, j.output_tail) AS check_output, j.lease_id IS NOT NULL AS check_leased";
+    pub(super) const OUTPUT: &str = "LEFT JOIN guest_job_outputs o ON o.job_id = j.id";
 
-    pub(super) fn end(self) -> Option<CheckEnd> {
-        CheckEnd::of(
+    /// How the check ended, and where its computer keeps its whole output.
+    pub(super) fn end(self) -> Option<(CheckEnd, String)> {
+        let end = CheckEnd::of(
             self.check_status?,
             self.check_exit,
             self.check_output,
             self.check_leased.unwrap_or(false),
-        )
+        )?;
+        Some((end, crate::computers::jobs::output_file(self.check_job?)))
     }
 }
 
@@ -76,6 +83,7 @@ pub(super) async fn admit_check(
                     CHECK_DURATION,
                     check.secrets(),
                     None,
+                    CHECK_OUTPUT_BYTES,
                 )
                 .await?
         }
@@ -189,9 +197,10 @@ async fn settle_check(
                 b.status = 'active' AND NOT b.cancel_pending AND r.deleted_at IS NULL AS live,
                 {checked}
          FROM routine_runs rr JOIN routines r ON r.id = rr.routine_id
-         JOIN bots b ON b.id = r.bot_id JOIN guest_jobs j ON j.id = rr.check_job_id
+         JOIN bots b ON b.id = r.bot_id JOIN guest_jobs j ON j.id = rr.check_job_id {output}
          WHERE rr.id = ?1 AND {UNSETTLED}",
-        checked = CheckedJob::COLUMNS
+        checked = CheckedJob::COLUMNS,
+        output = CheckedJob::OUTPUT
     )))
     .bind(run_id)
     .fetch_optional(&mut *tx)
@@ -199,11 +208,11 @@ async fn settle_check(
     let Some(run) = row else {
         return Ok(false);
     };
-    let Some(end) = run.check.end() else {
+    let Some((end, output_file)) = run.check.end() else {
         return Ok(false);
     };
     let after = if run.live {
-        end.after()
+        end.after(&output_file)
     } else {
         AfterCheck::Skip(CheckSkip::Cancelled)
     };

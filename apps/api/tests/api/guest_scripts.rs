@@ -592,3 +592,63 @@ async fn a_command_without_shared_mcp_access_cannot_open_a_spool() {
     assert!(!root.path().join("home/work/ran").exists(), "nothing ran");
     h.release(turn).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ended_job_keeps_the_end_of_its_output_it_was_reserved_for() {
+    let Setup {
+        app,
+        manager,
+        root,
+        bot,
+    } = setup().await;
+    let command = "head -c 70000 /dev/zero | tr '\\0' a; printf END";
+    for (kept, expected) in [
+        (64_000, 64_000),
+        (else_api::computers::jobs::JOB_TAIL, 4_000),
+    ] {
+        let mut conn = app.db.pool.acquire().await.unwrap();
+        let job = manager
+            .reserve_job(
+                &mut conn,
+                bot,
+                None,
+                command,
+                None,
+                Duration::from_secs(60),
+                &[],
+                None,
+                kept,
+            )
+            .await
+            .unwrap()
+            .expect("reserved");
+        drop(conn);
+        manager.launch_check(bot, job, command, &[]).await.unwrap();
+        let dir = root.path().join(format!("var-lib-elsebot/jobs/{job}"));
+        common::until(
+            "the job exit file",
+            common::poll(|| std::future::ready(dir.join("exit").exists().then_some(()))),
+        )
+        .await;
+        let state = manager.job(bot, job).await.unwrap().unwrap();
+        assert_eq!(state.status, JobStatus::Completed);
+        assert_eq!(
+            state.output_tail.len(),
+            4_000,
+            "the job's own row keeps its usual tail"
+        );
+        let output: String = sqlx::query_scalar(
+            "SELECT coalesce(o.output, j.output_tail) FROM guest_jobs j
+             LEFT JOIN guest_job_outputs o ON o.job_id = j.id WHERE j.id = ?1",
+        )
+        .bind(job)
+        .fetch_one(&app.db.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            (output.len(), output.ends_with("aaEND")),
+            (expected, true),
+            "a job reserved to keep {kept} bytes"
+        );
+    }
+}

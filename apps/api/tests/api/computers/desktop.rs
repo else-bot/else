@@ -178,6 +178,7 @@ async fn computers_first_recorded_by_a_job_or_an_owner_stop_can_grow() {
             Duration::from_secs(60),
             &[],
             None,
+            else_api::computers::jobs::JOB_TAIL,
         )
         .await
         .unwrap()

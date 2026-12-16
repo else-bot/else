@@ -21,6 +21,9 @@ pub const MAX_PROMPT_BYTES: usize = 8_000;
 pub const MAX_CHECK_BYTES: usize = 8_000;
 /// How long a routine's check may run before it is stopped.
 pub const CHECK_DURATION: std::time::Duration = std::time::Duration::from_secs(3600);
+/// Bytes of a check's output its run's turn gets, the end of it; the rest
+/// stays in the job's output file in the computer.
+pub const CHECK_OUTPUT_BYTES: usize = 64_000;
 const MAX_CRON_BYTES: usize = 100;
 /// Routines one bot may have at once (deleted ones do not count).
 pub const MAX_PER_BOT: i64 = 20;
