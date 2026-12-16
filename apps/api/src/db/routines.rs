@@ -788,12 +788,14 @@ struct RoutineSettings {
 /// future runs (one whose turn is queued finishes); disabling or removing the
 /// check also cancels a check still running for a run. Enabling or a new
 /// schedule counts from `now`, and forgets earlier failed runs. Also returns
-/// whether the set of Vault entries its check reads changed.
+/// whether the set of Vault entries its check reads changed, or changed when
+/// the same turn made this call before (`request_hash` hashes its arguments).
 pub async fn update(
     pool: &SqlitePool,
     by: By,
     id: Uuid,
     patch: Patch,
+    request_hash: Option<[u8; 32]>,
     now: DateTime<Utc>,
 ) -> Result<(Routine, bool), RoutineError> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
@@ -872,7 +874,7 @@ pub async fn update(
         names.sort();
         names
     };
-    let entries_changed = entries(&current_check) != entries(&check);
+    let mut entries_changed = entries(&current_check) != entries(&check);
     let new_check = check.as_ref().map(RoutineCheck::command);
     let new_secrets = Json(check.as_ref().map_or(&[][..], RoutineCheck::secrets));
     let new_enabled = patch.enabled.unwrap_or(enabled);
@@ -984,9 +986,45 @@ pub async fn update(
         }
         events::bot_updated(&mut tx, by.bot_id()).await?;
     }
+    if let (By::Turn(caller), Some(hash)) = (by, request_hash) {
+        entries_changed =
+            entries_changed_by_request(&mut tx, caller.turn_id, id, &hash, entries_changed).await?;
+    }
     let routine = load(&mut tx, id).await?;
     tx.commit().await?;
     Ok((routine, entries_changed))
+}
+
+/// Whether a turn's update call changed the Vault entries, remembered so a
+/// retry of it reports the same even though the entries are already saved.
+async fn entries_changed_by_request(
+    conn: &mut SqliteConnection,
+    turn_id: Uuid,
+    routine_id: Uuid,
+    hash: &[u8; 32],
+    entries_changed: bool,
+) -> Result<bool, sqlx::Error> {
+    if entries_changed {
+        sqlx::query(
+            "INSERT INTO routine_update_requests (turn_id, routine_id, request_hash)
+             VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING",
+        )
+        .bind(turn_id)
+        .bind(routine_id)
+        .bind(&hash[..])
+        .execute(conn)
+        .await?;
+        return Ok(true);
+    }
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM routine_update_requests
+                        WHERE turn_id = ?1 AND routine_id = ?2 AND request_hash = ?3)",
+    )
+    .bind(turn_id)
+    .bind(routine_id)
+    .bind(&hash[..])
+    .fetch_one(conn)
+    .await
 }
 
 /// Refuse a check that names a Vault entry that does not exist.

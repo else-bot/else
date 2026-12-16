@@ -729,6 +729,58 @@ async fn saving_a_check_that_reads_new_vault_entries_tells_the_bot_to_mention_th
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retried_update_that_added_vault_entries_still_tells_the_bot_to_mention_them() {
+    let s = setup_with("./new-leads.sh", Some(json!(["crm"]))).await;
+    let saved =
+        s.h.app
+            .owner(
+                "PUT",
+                "/v1/task-secrets/crm-backup",
+                Some(json!({ "env": { "BACKUP_TOKEN": "other" } })),
+            )
+            .await;
+    assert!(saved.status.is_success(), "{}", saved.body);
+    let (_, token) =
+        s.h.running(&s.bot, &format!("{GATE} Watch backups too."))
+            .await;
+    let update = |args: Value| tool(&s.h.app, &token, "routine_update", args);
+    let added = json!({ "routine_id": s.routine, "check_secrets": ["crm", "crm-backup"] });
+    let mention = "Tell the owner that its check reads the Vault entries crm, crm-backup each \
+                   time the routine runs, and how often that is.";
+
+    let first = update(added.clone()).await;
+    first.ok();
+    assert_eq!(first.result["next"], mention);
+    let retried = update(added.clone()).await;
+    retried.ok();
+    assert_eq!(
+        retried.result["next"], mention,
+        "a retry returns the same result"
+    );
+
+    let reordered = update(json!({ "routine_id": s.routine,
+                                   "check_secrets": ["crm-backup", "crm"] }))
+    .await;
+    reordered.ok();
+    assert_eq!(
+        reordered.result.get("next"),
+        None,
+        "other arguments are a new request that changed no entries"
+    );
+
+    let removed = update(json!({ "routine_id": s.routine, "check_secrets": ["crm"] })).await;
+    removed.ok();
+    assert_eq!(
+        removed.result["next"],
+        "Tell the owner that its check reads the Vault entry crm each time the routine runs, \
+         and how often that is."
+    );
+    let again = update(added).await;
+    again.ok();
+    assert_eq!(again.result["next"], mention, "adding the entry back again");
+}
+
 async fn last_routine(app: &TestApp, bot: &str) -> Value {
     let reply = app
         .owner("GET", &format!("/v1/bots/{bot}/routines"), None)
