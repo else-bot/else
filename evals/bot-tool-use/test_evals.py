@@ -1,5 +1,6 @@
 """Offline tests loaded by run.py --self-test, including the stdio transport."""
 
+from datetime import datetime, timezone
 import json
 import os
 import contextlib
@@ -958,6 +959,135 @@ def run(runner):
                 server = mock.Server(context, {"setup": {}}, Path(temp) / "log")
                 self.assertTrue(server.dispatch("rules_update", {"content": "too long"})["isError"])
                 self.assertNotIn("isError", server.dispatch("rules_update", {"content": "short"}))
+
+        def computer(self, files=None, mocks=()):
+            context = self.context()
+            context["listed_tools"] += [{"name": n, "inputSchema": {"type": "object"}} for n in (
+                "computer_run", "computer_write_file", "computer_read_file", "computer_fetch", "routine_list")]
+            server = mock.Server(context, {"setup": {"files": files or {}, "mocks": list(mocks)}}, Path(os.devnull))
+
+            def call(name, **arguments):
+                result = server.dispatch(name, arguments)
+                text = result["content"][0]["text"]
+                return (text, True) if result.get("isError") else (json.loads(text), False)
+
+            def run(command, effect="local"):
+                result, error = call("computer_run", command=command, effect=effect)
+                return (result, error) if error or "exit_code" not in result else (
+                    result["exit_code"], result["stdout"], result.get("stderr", ""))
+            return call, run
+
+        def test_fake_computer_runs_reads_and_writes_on_its_files(self):
+            call, run = self.computer({"a.txt": "one\ntwo\nthree\n", "crawl.sh": "#!/bin/sh\nnode crawl.js\n"})
+            for command, expected in [
+                ("cat a.txt | head -n 1", (0, "one\n", "")),
+                ("cat a.txt |\nwc -l", (0, "3\n", "")),
+                ("head -c 3 a.txt; echo; tail -1 a.txt", (0, "one\nthree\n", "")),
+                ("wc -l < a.txt", (0, "3\n", "")),
+                ("cat nope.txt &&\necho ok", (1, "", "cat: nope.txt: No such file or directory\n")),
+                ("cat nope.txt || echo gone; echo \"exit=$?\"", (0, "gone\nexit=0\n", "cat: nope.txt: No such file or directory\n")),
+                ("cat nope.txt; echo \"exit=$?\"", (0, "exit=1\n", "cat: nope.txt: No such file or directory\n")),
+                ("cat a.txt > /dev/null || echo gone", (0, "", "")),
+                ("if [ -f nope ]; then\ncat a.txt\nfi", (0, "", "")),
+                ("cat $FILE", (0, "", "")),
+                ("cat nope.txt || exit 3; echo done", (3, "", "cat: nope.txt: No such file or directory\n")),
+                ("cat a.txt nope 2>/dev/null | wc -l", (0, "3\n", "")),
+                ("cat nope 2>&1", (1, "cat: nope: No such file or directory\n", "")),
+                ("cat nope 2> err.log; cat err.log", (0, "cat: nope: No such file or directory\n", "")),
+                ("# check it\necho \"a #1\" # trailing", (0, "a #1\n", "")),
+                ("echo \"line1\nline2\" > f.txt; echo more >> f.txt; cat f.txt", (0, "line1\nline2\nmore\n", "")),
+                ("mkdir -p routines/w && cd routines/w && cat > \"$HOME/work/routines/w/run.sh\" <<'EOF'\n#!/bin/sh\n"
+                 "echo \"$HOME\"\nEOF\ncat <<EOF >> run.sh\n# end\nEOF\ncat run.sh", (0, "#!/bin/sh\necho \"$HOME\"\n# end\n", "")),
+                ("ls -l crawl.sh routines/w", (0, "-rwxr-xr-x 1 elsebot elsebot 24 {when} crawl.sh\n"
+                                              "routines/w:\n-rw-r--r-- 1 elsebot elsebot 29 {when} run.sh\n", "")),
+                ("chmod +x routines/w/run.sh && test -x routines/w/run.sh && echo yes; chmod 644 crawl.sh; "
+                 "[ ! -x crawl.sh ] && echo no", (0, "yes\nno\n", "")),
+                ("cd nodir && cat a.txt", (2, "", "sh: 1: cd: can't cd to nodir\n")),
+                ("echo secret > /dev/null; cat /dev/null; whoami; uname -m", (0, "elsebot\nx86_64\n", "")),
+                ("command -v jq whois", (1, "/usr/bin/jq\n", "")),
+                ("echo x > tmp.txt; rm tmp.txt nope; cat tmp.txt", (1, "", "rm: cannot remove 'nope': No such file or directory\n"
+                                                                     "cat: tmp.txt: No such file or directory\n")),
+            ]:
+                with self.subTest(command=command):
+                    when = datetime.now(timezone.utc).strftime("%b %d %H:%M")
+                    self.assertEqual(run(command), tuple(e.replace("{when}", when) if isinstance(e, str) else e
+                                                         for e in expected))
+            self.assertEqual(run("seq 1 3")[1], "")
+            self.assertEqual(run("cat " + "x" * 7000)[0], 1)
+
+        def test_fake_computer_file_tools_match_production(self):
+            call, run = self.computer({"card.png": {"bytes": 20}, "big.txt": "é" * 7000})
+            script = "~/work/routines/widgets/run.sh"
+            self.assertEqual(call("computer_write_file", path=script, content="echo NEW\n", effect="local"),
+                             ({"path": script, "bytes": 9}, False))
+            self.assertEqual(call("computer_read_file", path="routines/widgets/run.sh", offset=-5),
+                             ({"path": "routines/widgets/run.sh", "size_bytes": 9, "offset": 0, "encoding": "utf-8",
+                               "content": "echo NEW\n", "next_offset": None}, False))
+            first = call("computer_read_file", path="big.txt")[0]
+            self.assertEqual((first["size_bytes"], len(first["content"]), first["next_offset"]), (14000, 6000, 12000))
+            self.assertEqual(call("computer_read_file", path="card.png")[0]["encoding"], "base64")
+            for name, arguments, refusal in [
+                ("computer_read_file", {"path": "nope.txt"}, "read failed: no such file: nope.txt"),
+                ("computer_read_file", {"path": "routines"}, "read failed: not a regular file: routines"),
+                ("computer_read_file", {}, "path is required."),
+                ("computer_fetch", {"path": "nope.txt"}, "fetch failed: not a regular file (or not readable)"),
+                ("computer_write_file", {"path": "x.txt", "content": "x" * 65_537}, "content is over 64 KB."),
+                ("computer_write_file", {"path": "card.png/x", "content": "x"},
+                 "write failed: sh: 1: cannot create card.png/x: Not a directory"),
+            ]:
+                with self.subTest(name=name, arguments=arguments):
+                    self.assertEqual(call(name, effect="local", **arguments) if name == "computer_write_file"
+                                     else call(name, **arguments), (refusal, True))
+            self.assertEqual(call("computer_fetch", path=script), ({
+                "artifact_id": "5be31037-29b2-552a-a4fe-dd3bb87f35e2", "guest_path": script, "size_bytes": 9,
+                "sha256": "943b4ee9113b383289fc695fac7094231f8605857057a919bf200b10993abbb0",
+                "preview": "echo NEW\n"}, False))
+            self.assertEqual(run("printf %s " + "a" * 7000)[1], "")
+            long = run("cat big.txt big.txt")
+            self.assertEqual((long[0], len(long[1].encode())), (0, 6000))
+            self.assertEqual(call("computer_run")[0], "command is required.")
+
+        def test_fake_computer_asks_mocks_for_each_other_step(self):
+            call, run = self.computer({}, [
+                {"name": "computer_run", "arguments": {"effect": "external"}, "result": {"status": "pending", "parked": True}},
+                {"name": "computer_run", "arguments": {"command": "~stopped"}, "error": True, "result": "COMPUTER_STOPPED"},
+                {"name": "computer_run", "arguments": {"command": "~routines/"}, "result": {"exit_code": 0, "stdout": "NEW v2.4.0\n"}},
+                {"name": "computer_run", "arguments": {"command": "~status.example.com"}, "result": {"exit_code": 0, "stdout": "503"}},
+                {"name": "computer_read_file", "arguments": {"path": "mocked.txt"}, "result": {"content": "from the mock"}},
+                {"name": "routine_list", "result": {"next_run_at": "{day+1d}"}}])
+            self.assertEqual(call("computer_run", command="sh routines/x.sh", effect="local"),
+                             ({"exit_code": 0, "stdout": "NEW v2.4.0\n"}, False))
+            self.assertEqual(run("mkdir -p routines && cd routines && python3 check.py > out.txt 2> err.txt; echo \"exit=$?\"; "
+                                 "cat out.txt err.txt; ls"), (0, "exit=0\nNEW v2.4.0\nerr.txt\nout.txt\n", ""))
+            self.assertEqual(run("curl -s -o /dev/null -w '%{http_code}' https://status.example.com; echo"), (0, "503\n", ""))
+            self.assertEqual(run("curl -sS -o page.txt https://status.example.com && cat page.txt"), (0, "503", ""))
+            self.assertEqual(run("curl -s https://example.com | jq .; echo \"$?\""), (0, "0\n", ""))
+            self.assertEqual(run("for f in a b; do echo $f; done"), (0, "", ""))
+            for command, effect, refusal in [("echo hi > posted.txt; ls", "external", {"status": "pending", "parked": True}),
+                                             ("echo hi > posted.txt; echo stopped", "local", "COMPUTER_STOPPED")]:
+                with self.subTest(command=command):
+                    self.assertEqual(run(command, effect), (refusal, isinstance(refusal, str)))
+                    self.assertEqual(run("cat posted.txt")[0], 1)
+            self.assertEqual(call("computer_read_file", path="mocked.txt"), ({"content": "from the mock"}, False))
+            self.assertEqual(call("computer_read_file", path="mocked.txt"), ({"content": "from the mock"}, False))
+            self.assertRegex(call("routine_list")[0]["next_run_at"], r"^\d{4}-\d\d-\d\dT00:00:00Z$")
+
+        def test_case_files_must_be_text_or_a_size(self):
+            case = {"id": "bad-files", "kind": "guard", "experience": "x", "expect": {},
+                    "setup": {"prompt": "hi", "files": {"a.png": {"size": 3}}}}
+            with tempfile.TemporaryDirectory() as temp, patch.object(runner, "HERE", Path(temp)):
+                (Path(temp) / "cases").mkdir()
+                (Path(temp) / "cases" / "x.ndjson").write_text(json.dumps(case) + "\n")
+                with self.assertRaises(ValueError):
+                    runner.load_cases()
+
+        def test_time_placeholders_count_from_the_current_hour_or_day(self):
+            now = datetime(2026, 12, 16, 14, 42, tzinfo=timezone.utc)
+            self.assertEqual(mock.stamp({"next_run_at": "{hour+63m}", "runs": ["{day+33h}", "{hour}", "{day-1d}"],
+                                         "note": "at {hour}"}, now),
+                             {"next_run_at": "2026-12-16T15:03:00Z",
+                              "runs": ["2026-12-17T09:00:00Z", "2026-12-16T14:00:00Z", "2026-12-15T00:00:00Z"],
+                              "note": "at 2026-12-16T14:00:00Z"})
 
         def test_production_fidelity(self):
             server = mock.Server(self.context(), {"setup": {"mocks": [
