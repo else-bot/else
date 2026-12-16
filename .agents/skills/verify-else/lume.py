@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """One disposable Lume macOS VM per verification run, driven inside the guest only.
 
-  lume.py run --base NAME --base-storage PATH --api-binary PATH --desktop-binary PATH
+  lume.py run --base NAME --base-storage PATH --api-binary PATH --desktop-app PATH/else.bot.app
               [--age-i18n PATH] [--output PATH] [--session work] [--welcome] [--cpu 4] [--memory 8GB]
   lume.py snapshot|click|type|key --run PATH --name NAME [--x X --y Y | --label L | --value V] [--role R]
               [--text T] [--key K --mod M] [--foreground] [--window-title T]
@@ -74,6 +74,29 @@ def now():
 def sha256(path):
     with open(path, "rb") as source:
         return hashlib.file_digest(source, "sha256").hexdigest()
+
+
+# The NSH app is a bundle, not one executable. The host and the guest launcher run this
+# same source, so the guest's copy is compared with what was staged.
+TREE_DIGEST = r'''
+def tree_digest(top):
+    import hashlib, os
+    from pathlib import Path
+    top, entries = Path(top), hashlib.sha256()
+    for path in sorted(top.rglob("*")):
+        relative = path.relative_to(top).as_posix()
+        if path.is_symlink():
+            entries.update(f"L {relative} {os.readlink(path)}\n".encode())
+        elif path.is_file():
+            with open(path, "rb") as source:
+                digest = hashlib.file_digest(source, "sha256").hexdigest()
+            entries.update(f"F {relative} {path.stat().st_mode & 0o111:o} {digest}\n".encode())
+    return entries.hexdigest()
+'''
+exec(TREE_DIGEST)
+# Where the packaged desktop lives in the payload, and its runner inside the bundle.
+DESKTOP_APP = "app/else.bot.app"
+DESKTOP_RUNNER = DESKTOP_APP + "/Contents/MacOS/elsebot"
 
 
 class Run:
@@ -267,6 +290,16 @@ def native_binary(path):
     return path
 
 
+def native_app(path):
+    """The `nsh package --target macos` bundle, given the bundle or its runner."""
+    path = path.resolve()
+    if path.is_file() and path.parent.name == "MacOS" and path.parent.parent.name == "Contents":
+        path = path.parents[2]
+    require(path.is_dir() and path.suffix == ".app", f"{path} is not an app bundle; pass else.bot.app from `nsh package`")
+    native_binary(path / "Contents/MacOS/elsebot")
+    return path
+
+
 def host_triple():
     version = subprocess.check_output(["rustc", "-vV"], text=True, timeout=30)
     return next(line.split(":", 1)[1].strip() for line in version.splitlines() if line.startswith("host:"))
@@ -310,13 +343,19 @@ def stage_payload(run, api, desktop, age):
              "media/branding/icons/else-bot.icns": ROOT / "media/branding/icons/else-bot.icns",
              ".agents/skills/verify-else/verify.py": SKILL / "verify.py",
              ".agents/skills/verify-else/fake-codex.py": SKILL / "fake-codex.py",
-             "bin/else-api": api, "bin/else-desktop": desktop}
+             "bin/else-api": api}
     hashes = {}
     for relative, source in files.items():
         target = run.setup / "payload" / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, target)
         hashes[relative] = {"sha256": sha256(target), "bytes": target.stat().st_size}
+    # The whole bundle: the runner reads its nsh/ resources and is signed with them.
+    bundle = run.setup / "payload" / DESKTOP_APP
+    bundle.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["/usr/bin/ditto", str(desktop), str(bundle)], check=True)
+    hashes[DESKTOP_APP] = {"sha256": tree_digest(bundle),
+                           "bytes": sum(p.stat().st_size for p in bundle.rglob("*") if p.is_file() and not p.is_symlink())}
     resources = None
     if age:
         shutil.copytree(age, run.setup / "age-i18n")
@@ -332,7 +371,7 @@ def start_script(manifest, welcome):
     lines = ["set -eu", f"share={shlex.quote(SHARE)}", f"guest={shlex.quote(guest)}",
              f"test \"$(cat \"$share/run-id\")\" = {shlex.quote(manifest['run_id'])}",
              "mkdir \"$guest\"", "/usr/bin/ditto \"$share/payload\" \"$guest/root\"",
-             "chmod +x \"$guest/root/bin/else-api\" \"$guest/root/bin/else-desktop\" "
+             f"chmod +x \"$guest/root/bin/else-api\" \"$guest/root/{DESKTOP_RUNNER}\" "
              "\"$guest/root/.agents/skills/verify-else/fake-codex.py\""]
     if age:
         lines += ["/usr/bin/ditto \"$share/age-i18n\" \"$guest/age-i18n\"",
@@ -341,7 +380,8 @@ def start_script(manifest, welcome):
     lines += ["python=$(/usr/local/bin/uv python find 3.14 2>/dev/null || "
               "{ /usr/local/bin/uv python install 3.14 >\"$guest/uv.log\" 2>&1 && /usr/local/bin/uv python find 3.14; })",
               "export PATH=\"$(dirname \"$python\"):$PATH\"",
-              f"exec \"$python\" - \"$guest\" {shlex.quote(session)} {'1' if welcome else '0'} <<'PY'", LAUNCHER, "PY"]
+              f"exec \"$python\" - \"$guest\" {shlex.quote(session)} {'1' if welcome else '0'} <<'PY'",
+              TREE_DIGEST + LAUNCHER, "PY"]
     return "\n".join(lines) + "\n"
 
 
@@ -352,7 +392,7 @@ guest, session, welcome = Path(sys.argv[1]), sys.argv[2], sys.argv[3] == "1"
 root, evidence = guest / "root", guest / "evidence"
 argv = [sys.executable, str(root / ".agents/skills/verify-else/verify.py"), "--backend", "process",
         "--session", session, "--output", str(evidence), "--api-binary", str(root / "bin/else-api"),
-        "--desktop-binary", str(root / "bin/else-desktop"), "--fixture-provider"] + (["--welcome"] if welcome else [])
+        "--desktop-binary", str(root / "app/else.bot.app/Contents/MacOS/elsebot"), "--fixture-provider"] + (["--welcome"] if welcome else [])
 with (guest / "launch.log").open("w") as log:
     child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
 (guest / "helper.pid").write_text(str(child.pid))
@@ -372,7 +412,7 @@ while True:
 digest = lambda p: hashlib.sha256(Path(p).read_bytes()).hexdigest()
 print(json.dumps({"helper_pid": child.pid, "api_pid": api["pid"], "api_url": api["url"], "desktop_pid": desktop["pid"],
                   "desktop_binary": desktop["binary"], "bundle_id": desktop["bundle_id"], "python": sys.executable,
-                  "sha256": {"bin/else-api": digest(root / "bin/else-api"), "bin/else-desktop": digest(root / "bin/else-desktop")}}))
+                  "sha256": {"bin/else-api": digest(root / "bin/else-api"), "app/else.bot.app": tree_digest(root / "app/else.bot.app")}}))
 """
 
 
@@ -478,7 +518,7 @@ def run_vm(args):
     require((platform.system(), platform.machine()) == ("Darwin", "arm64"), "Lume verification requires macOS arm64")
     require(Path(LUME).is_file(), f"lume is not installed at {LUME}")
     require(NAME.fullmatch(args.session), "--session must be a simple name")
-    api, desktop = native_binary(args.api_binary), native_binary(args.desktop_binary)
+    api, desktop = native_binary(args.api_binary), native_app(args.desktop_app)
     age = age_resources(api, args.age_i18n)
     run_id = uuid.uuid4().hex
     checkout = ROOT.resolve()
@@ -539,7 +579,7 @@ def run_vm(args):
         ok, stdout, stderr = guest.sh(start_script(manifest, args.welcome), timeout=600)
         require(ok, f"guest session failed to start: {stderr[-1500:]}")
         started = json.loads(stdout.strip().splitlines()[-1])
-        for binary in ("bin/else-api", "bin/else-desktop"):
+        for binary in ("bin/else-api", DESKTOP_APP):
             require(started["sha256"][binary] == manifest["payload"][binary]["sha256"], f"guest {binary} hash differs")
         manifest["guest"].update(started)
         set_phase(run, manifest, "ready")
@@ -670,7 +710,7 @@ def act(args):
     window, before = snapshot(mcp, pid, args.window_title, evidence, "before" if args.command != "snapshot" else "snapshot")
     if args.command == "snapshot":
         return 0
-    # Foreground moves the guest's pointer; GPUI mouse handlers ignore the background AX press.
+    # Foreground moves the guest's pointer, for controls that ignore a background AX press.
     delivery = {"delivery_mode": "foreground" if args.foreground else "background"}
     target = {"kind": "window", "pid": pid, "window_id": window["window_id"]}
     if args.command == "click":
@@ -737,7 +777,8 @@ def parser():
     start.add_argument("--base", required=True, help="stopped prepared base VM; only read and cloned")
     start.add_argument("--base-storage", type=Path, required=True)
     start.add_argument("--api-binary", type=Path, required=True)
-    start.add_argument("--desktop-binary", type=Path, required=True)
+    start.add_argument("--desktop-app", type=Path, required=True,
+                       help="else.bot.app from `nsh package --target macos` (or its Contents/MacOS/elsebot)")
     start.add_argument("--age-i18n", type=Path, help="age i18n directory the debug API was compiled against")
     start.add_argument("--output", type=Path, help="new run directory, default .else-dev/lume/<unique>")
     start.add_argument("--session", default="work")

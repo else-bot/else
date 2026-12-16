@@ -1,13 +1,20 @@
 # Desktop visual fixtures
 
-Capture a fixed set of 24 native GPUI screenshots in an isolated Omarchy desktop.
-The scripts live here; generated state, logs, builds and images live in the ignored
-`.else-dev/visual-desktop/` directory. Python 3, Bash, omabox and prebuilt API and
-desktop executables are required. Run commands from the repository root on Linux.
+Capture a fixed set of 24 screenshots of the NSH desktop app (`apps/desktop`) in an
+isolated Omarchy desktop. The scripts live here; generated state, logs, builds and
+images live in the ignored `.else-dev/visual-desktop/` directory. Python 3, Bash,
+omabox, a prebuilt API and a packaged desktop are required. Run commands from the
+repository root on Linux.
+
+The desktop is packaged with the NSH CLI version `install.sh` pins (`NSH_VERSION`),
+on a host with GTK 4.14+ and WebKitGTK 6.0 and their development packages (Debian 13,
+Ubuntu 24.04 or newer); see [the verification guide](../../.agents/skills/verify-else/native-desktop.md#linux)
+for the packages. `scripts/package-desktop.sh` finds that CLI and prints the runner.
 
 ## Start, seed and capture
 
 ```bash
+scripts/package-desktop.sh .else-dev/visual-desktop/package
 BOX=$(scripts/visual-desktop/up.sh)
 scripts/visual-desktop/shoot.sh "$BOX" .else-dev/visual-desktop/shots/r0 --no-build
 ```
@@ -18,9 +25,10 @@ the running JSON manifest, seeds the session, and prints only the box name to
 stdout. A healthy recorded session is reused and reseeded. The manifest and
 launcher PID are in `session.json` and `up.pid`. The scripts leave the box running.
 
-The default executables are `.else-dev/.build/debug/else-api` and
-`.else-dev/.build/debug/else-desktop`. Set `API_BINARY` and `DESKTOP_BINARY` to use
-other prebuilt executables. Set `HARNESS_STATE_DIR` to choose another evidence
+The default executables are `.else-dev/.build/debug/else-api` and the packaged
+runner `.else-dev/visual-desktop/package/else.bot/elsebot`, which reads the `nsh/`
+directory beside it; `dev.py run` mounts that whole directory into the box. Set
+`API_BINARY` and `DESKTOP_BINARY` (a packaged `elsebot`) to use other builds. Set `HARNESS_STATE_DIR` to choose another evidence
 directory; use the same value for every command in that session.
 
 Reseed the current session without starting another box:
@@ -35,11 +43,13 @@ Or seed a separately managed dev session explicitly:
 scripts/visual-desktop/reseed.sh box-1 /home/sbx/else-dev/SESSION
 ```
 
-To rebuild the desktop before capturing, omit `--no-build`. The build stays under
-the harness state directory. To capture an already built replacement, set
-`HARNESS_DESKTOP_BINARY=/absolute/path/to/else-desktop` and use `--no-build`.
-Both paths copy the executable into the box and relaunch it with the original
-desktop environment. The API keeps running so its pending cards survive.
+To repackage the desktop before capturing, omit `--no-build`. The package and its
+Cargo build stay under the harness state directory. To capture an already packaged
+replacement, set `HARNESS_DESKTOP_BINARY=/absolute/path/to/else.bot/elsebot` and use
+`--no-build`. Both paths copy the package directory into the box and relaunch its
+runner with the original desktop environment. `relaunch.py` stops only the runner
+whose PID `dev.py run` recorded in `session.json` (or the one it last started), never
+a process found by name. The API keeps running so its pending cards survive.
 
 Use a new `HARNESS_STATE_DIR` for a fresh fixture after the previous session has
 ended. Each new directory owns its own detached launcher; do not use this to
@@ -110,14 +120,20 @@ Use a fresh output directory for each comparison round.
   Elapsed times, server ports, timestamps and working animation frames vary.
   This harness supplies screenshots for visual review, not exact pixel equality.
 - Shortcuts drive Settings (`Ctrl+,`), the bot panel (`Ctrl+Shift+B`), new bot
-  (`Ctrl+Shift+N`), dismissal and sidebar navigation. Named AT-SPI nodes drive
-  Settings navigation, House shape and History where available. GPUI currently
-  reports physical bounds; `tree_point.py` divides them by `TREE_SCALE` (default 2).
-- Controls missing accessible nodes use documented logical coordinates in
-  `shoot.sh`: main sidebar anchor `(130,75)`, Details `(1163,28)`, Computer
-  `(1253,28)`, rules summary `(1260,334)` and Backups `(340,495)`. The purple
-  swatch is anchored to the House shape node. Settings has fallback rows at x=340. Transcript and panel scrolling
-  also use fixed anchors and wheel deltas. Recalibrate these after layout changes
-  and visually inspect every PNG before scoring.
+  (`Ctrl+Shift+N`), dismissal and sidebar navigation; they are the app menu's
+  bindings in `apps/desktop/app/menu.tsx`. Named AT-SPI nodes drive Settings
+  navigation, House shape and History where available. GTK is expected to
+  report logical bounds, so `tree_point.py` divides by `TREE_SCALE` (default 1;
+  the GPUI app needed 2). This has not been checked in a box yet: compare the
+  first `click_named` point with a screenshot and set `TREE_SCALE=2` if it lands
+  at double the distance. The window class is the app id, `bot.else.desktop`.
+- The fixed logical coordinates in `shoot.sh` were calibrated on the GPUI app and
+  have not been recalibrated against the NSH layout: main sidebar anchor
+  `(130,75)`, Details `(1163,28)`, Computer `(1253,28)`, rules summary
+  `(1260,334)` and Backups `(340,495)`. The purple swatch is anchored to the House
+  shape node. Settings has fallback rows at x=340. Transcript and panel scrolling
+  also use fixed anchors and wheel deltas. Check them against a fresh screenshot,
+  prefer a named AT-SPI node wherever the NSH app exposes one, and visually
+  inspect every PNG before scoring.
 - `up.py` checks a unique source anchor before mounting its dev-runner mirror.
   If `dev.py` changes shape, update that adapter instead of running stale code.

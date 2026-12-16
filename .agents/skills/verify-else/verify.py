@@ -398,10 +398,9 @@ def native_session(name, args):
         bundle_id = None
         try:
             if args.desktop_binary:
+                # A packaged NSH runner (else.bot/elsebot or else.bot.app/Contents/MacOS/elsebot),
+                # run in place so it finds its nsh/ resources.
                 binary = args.desktop_binary.resolve()
-                if platform.system() == "Darwin":
-                    bundle_id = "bot.else.verification." + uuid.uuid4().hex
-                    binary = dev.publish_app(binary, evidence / "apps", bundle_id, "Else Verification")
                 env = {**api.env, "ELSE_API_URL": api.url, "ELSE_OWNER_TOKEN_FILE": str(api.data / "owner-token"),
                        "ELSE_DESKTOP_CONFIG_FILE": str(evidence / "desktop/desktop.json")}
                 with (evidence / "desktop.log").open("w") as log:

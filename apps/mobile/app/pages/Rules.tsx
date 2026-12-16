@@ -10,7 +10,7 @@ import { ActionRow, Card, Footnote, LinkRow, Section, separated } from "../compo
 import { nav } from "../nav";
 import { useBot } from "./Details";
 
-const NO_RULES: RulesState = { loaded: false, rules: [], history: [] };
+const NO_RULES: RulesState = { loaded: false, version: 0, markdown: "", rules: [], history: [] };
 
 export function Rules(props: { bot: string }) {
   const bot = props.bot;
@@ -71,6 +71,7 @@ const NO_VERSION: VersionState = {
   found: false,
   title: "",
   byline: "",
+  undone: null,
   words: null,
   diff: [],
   restore: null,

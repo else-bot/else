@@ -12,12 +12,46 @@ use uuid::Uuid;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
     /// The bot waits on the owner: an answer, an approval, a key.
-    NeedsYou(String),
+    NeedsYou {
+        need: Need,
+        preview: String,
+    },
     Working,
     Problem(String),
     /// The newest reply's preview.
     Preview(String),
     Empty,
+}
+
+/// What a waiting bot asks of the owner, as the desktop's sidebar names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Need {
+    Answer,
+    Approval,
+    Takeover,
+    Credentials,
+}
+
+impl Need {
+    /// The sidebar's short label ("Needs approval").
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Answer => "Answer needed",
+            Self::Approval => "Needs approval",
+            Self::Takeover => "Needs your help",
+            Self::Credentials => "Needs credentials",
+        }
+    }
+
+    /// Its name for TSX (`"approval"`), which picks the icon.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Answer => "answer",
+            Self::Approval => "approval",
+            Self::Takeover => "takeover",
+            Self::Credentials => "credentials",
+        }
+    }
 }
 
 /// Where the owner is in reading a bot's chat, whether or not the list
@@ -41,6 +75,8 @@ pub struct BotRow {
     pub reading: Reading,
     pub muted: bool,
     pub last_message_at: Option<DateTime<Utc>>,
+    /// Since when it has waited on the owner, when the server says.
+    pub waiting_since: Option<DateTime<Utc>>,
 }
 
 impl BotRow {
@@ -48,11 +84,23 @@ impl BotRow {
         let status = match &bot.sidebar_status {
             Some(
                 SidebarStatus::WaitingForAnswer { preview, .. }
-                | SidebarStatus::NeedsApproval { preview, .. }
-                | SidebarStatus::NeedsTakeover { preview, .. }
-                | SidebarStatus::NeedsCredentials { preview, .. }
                 | SidebarStatus::NeedsYou { preview, .. },
-            ) => Status::NeedsYou(one_line(preview)),
+            ) => Status::NeedsYou {
+                need: Need::Answer,
+                preview: one_line(preview),
+            },
+            Some(SidebarStatus::NeedsApproval { preview, .. }) => Status::NeedsYou {
+                need: Need::Approval,
+                preview: one_line(preview),
+            },
+            Some(SidebarStatus::NeedsTakeover { preview, .. }) => Status::NeedsYou {
+                need: Need::Takeover,
+                preview: one_line(preview),
+            },
+            Some(SidebarStatus::NeedsCredentials { preview, .. }) => Status::NeedsYou {
+                need: Need::Credentials,
+                preview: one_line(preview),
+            },
             Some(SidebarStatus::Failed) => Status::Problem("The last reply failed".into()),
             Some(SidebarStatus::Uncertain) => {
                 Status::Problem("The last reply's outcome is unknown".into())
@@ -86,25 +134,34 @@ impl BotRow {
             reading,
             muted: bot.muted,
             last_message_at: bot.last_message_at,
+            waiting_since: bot.waiting().and_then(|waiting| waiting.since),
+        }
+    }
+
+    /// What it asks of the owner, while it waits on them.
+    pub fn need(&self) -> Option<Need> {
+        match self.status {
+            Status::NeedsYou { need, .. } => Some(need),
+            _ => None,
         }
     }
 
     pub fn needs_you(&self) -> bool {
-        matches!(self.status, Status::NeedsYou(_))
+        matches!(self.status, Status::NeedsYou { .. })
     }
 
     pub fn subtitle(&self) -> String {
         match &self.status {
-            Status::NeedsYou(text) => {
-                if text.is_empty() {
+            Status::NeedsYou { preview, .. } => {
+                if preview.is_empty() {
                     "Waiting for you".into()
                 } else {
-                    text.clone()
+                    preview.clone()
                 }
             }
             Status::Working => "Working…".into(),
             Status::Problem(text) | Status::Preview(text) => text.clone(),
-            Status::Empty => "No messages yet".into(),
+            Status::Empty => "No replies yet".into(),
         }
     }
 }
@@ -135,8 +192,14 @@ pub enum Line {
         collapsible: bool,
     },
     /// A bot, keyed by its section, since a waiting bot also shows in its
-    /// category.
-    Bot { key: String, row: BotRow },
+    /// category. `group` is the category section it is listed in (`None`
+    /// inside: Unassigned), which a bot dropped on it moves to; none for
+    /// the main bot, the waiting ones, and a list without categories.
+    Bot {
+        key: String,
+        row: BotRow,
+        group: Option<Option<Uuid>>,
+    },
 }
 
 /// The bot list as the desktop's sidebar lays it out (else_client::layout):
@@ -152,14 +215,15 @@ pub fn lines(
 ) -> Vec<Line> {
     let layout = Layout::new(categories, bots, main).without_empty_unassigned();
     let grouped = !categories.is_empty();
-    let bot = |section: &str, bot: &Bot| Line::Bot {
+    let bot = |section: &str, bot: &Bot, group: Option<Option<Uuid>>| Line::Bot {
         key: format!("{section}-{}", bot.id),
         row: BotRow::of(bot),
+        group,
     };
     let mut lines: Vec<Line> = layout
         .pinned
         .filter(|b| b.is_active())
-        .map(|b| bot("main", b))
+        .map(|b| bot("main", b, None))
         .into_iter()
         .collect();
     let waiting: Vec<&Bot> = layout
@@ -177,7 +241,7 @@ pub fn lines(
             collapsible: false,
         });
     }
-    lines.extend(waiting.iter().map(|b| bot("waiting", b)));
+    lines.extend(waiting.iter().map(|b| bot("waiting", b, None)));
     for group in &layout.groups {
         let active: Vec<&Bot> = group
             .bots
@@ -211,11 +275,11 @@ pub fn lines(
                 active
                     .iter()
                     .filter(|b| !waiting.iter().any(|w| w.id == b.id))
-                    .map(|b| bot(&section, b)),
+                    .map(|b| bot(&section, b, None)),
             );
             continue;
         }
-        lines.extend(active.iter().map(|b| bot(&section, b)));
+        lines.extend(active.iter().map(|b| bot(&section, b, Some(category))));
     }
     lines
 }
@@ -235,6 +299,18 @@ pub fn time_label(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
         2..=6 => at.format("%A").to_string(),
         _ if at.year() == now.year() => at.format("%-d %b").to_string(),
         _ => at.format("%-d/%-m/%y").to_string(),
+    }
+}
+
+/// How long a bot has waited on the owner, as the desktop's sidebar shows
+/// it at the end of its name's line: "now", "5m", "3h", "25d".
+pub fn waited(since: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    let minutes = (now - since).num_minutes().max(0);
+    match minutes {
+        0 => "now".to_owned(),
+        1..60 => format!("{minutes}m"),
+        60..1440 => format!("{}h", minutes / 60),
+        _ => format!("{}d", minutes / 1440),
     }
 }
 
@@ -315,6 +391,40 @@ mod tests {
     }
 
     #[test]
+    fn a_wait_reads_in_its_largest_whole_unit() {
+        let now: DateTime<Utc> = "2026-12-09T12:00:00Z".parse().unwrap();
+        for (since, label) in [
+            ("2026-12-09T12:00:30Z", "now"),
+            ("2026-12-09T11:59:30Z", "now"),
+            ("2026-12-09T11:55:00Z", "5m"),
+            ("2026-12-09T09:00:00Z", "3h"),
+            ("2026-11-14T12:00:00Z", "25d"),
+        ] {
+            assert_eq!(waited(since.parse().unwrap(), now), label, "{since}");
+        }
+    }
+
+    #[test]
+    fn a_waiting_bot_names_what_it_needs() {
+        for (kind, label) in [
+            ("waiting_for_answer", Some("Answer needed")),
+            ("needs_you", Some("Answer needed")),
+            ("needs_approval", Some("Needs approval")),
+            ("needs_takeover", Some("Needs your help")),
+            ("needs_credentials", Some("Needs credentials")),
+            ("failed", None),
+        ] {
+            let status = if kind == "failed" {
+                json!({ "kind": kind })
+            } else {
+                json!({ "kind": kind, "preview": "Which account?" })
+            };
+            let row = BotRow::of(&bot("Inbox", json!({ "sidebar_status": status })));
+            assert_eq!(row.need().map(Need::label), label, "{kind}");
+        }
+    }
+
+    #[test]
     fn categories_group_the_list_and_a_collapsed_one_keeps_its_header() {
         let growth: Category = serde_json::from_value(json!({
             "id": "00000000-0000-0000-0000-0000000000c1", "name": "Growth", "position": 0,
@@ -343,6 +453,16 @@ mod tests {
                 "Ledger"
             ]
         );
+        // A bot dropped on a category's bot lands in that category; the main
+        // bot and the waiting ones belong to none.
+        let groups: Vec<_> = open
+            .iter()
+            .filter_map(|line| match line {
+                Line::Bot { group, .. } => Some(*group),
+                Line::Header { .. } => None,
+            })
+            .collect();
+        assert_eq!(groups, [None, None, Some(Some(growth.id)), Some(None)]);
         let folded = lines(
             &bots,
             std::slice::from_ref(&growth),

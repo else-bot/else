@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 use nsh_core::prelude::*;
 
-use super::details::{DetailsItem, ItemKind, Lines, TriggerActions, item};
+use super::details::{DetailsItem, ItemKind, ItemSwitch, Lines, TriggerActions, item};
 use crate::api::ClientError;
 use crate::session;
 
@@ -190,8 +190,26 @@ impl TriggerKind {
             Self::Mail | Self::Social => ("Delete Trigger", DELETE_TRIGGER),
             Self::Webhook => ("Delete Webhook", DELETE_WEBHOOK),
         };
+        // The desktop's meta line says a trigger that is off is paused,
+        // as the GPUI panel does.
+        let meta = lines
+            .lines
+            .iter()
+            .map(|line| {
+                if line == "Off" {
+                    "Paused".to_owned()
+                } else {
+                    line.clone()
+                }
+            })
+            .collect();
         DetailsItem {
             sheet_title: sheet,
+            meta,
+            switch: Some(ItemSwitch {
+                on,
+                ..ItemSwitch::default()
+            }),
             trigger: Some(TriggerActions {
                 kind: self,
                 on,
