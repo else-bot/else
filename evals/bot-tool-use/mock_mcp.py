@@ -9,7 +9,6 @@ import json
 from pathlib import Path
 import posixpath
 import re
-import shlex
 import sys
 import uuid
 
@@ -19,17 +18,17 @@ HOME = "/home/elsebot"
 WORK = HOME + "/work"
 READ_CHUNK = 12_000
 TAIL_BYTES = 6_000
-# Commands `command -v` finds, per the guest image's else-capabilities.
-INSTALLED = {"bash", "sh", "curl", "wget", "git", "jq", "python3", "pip3", "node", "npm", "npx",
-             "whois", "dig", "sqlite3", "rg", "chromium", "else-mcp", "else-capabilities", "else-desktop"}
-# Where a command writes its output: curl -o, wget -O, --output, or a stdout redirect.
-OUTPUT = re.compile(r"(?:\s-o|\s-O|\s--output(?:-document)?=?|(?<![\d&>])>>?)\s*(['\"]?[^\s;&|'\"]+['\"]?)")
-# Shell syntax that needs a real shell: the command is then answered as one step.
+RESPONSE_BUDGET = 16_000
+STATUS = "\x00status\x00"
+# Commands `command -v` finds in the guest image (infra/guest/base.Dockerfile and else-*).
+INSTALLED = {"bash", "sh", "dash", "curl", "git", "jq", "python3", "pip3", "node", "nodejs", "npm", "npx",
+             "sqlite3", "rg", "fd", "fdfind", "cargo", "rustc", "gcc", "g++", "make", "unzip", "zip", "xz",
+             "bzip2", "tar", "gzip", "sed", "awk", "grep", "find", "xargs", "sort", "uniq", "head", "tail",
+             "wc", "cat", "ls", "chromium", "sudo", "else-mcp", "else-capabilities", "else-desktop",
+             "else-browser"}
+# Shell syntax the fake computer does not split: the command is then one step.
 CONTROL = {"for", "while", "until", "if", "then", "else", "elif", "fi", "do", "done", "case", "esac",
-           "{", "}", "function", "export", "set", "source", "."}
-# `cat > PATH <<'EOF'`, `cat >> PATH <<EOF`, or `cat <<EOF > PATH`, through its closing line.
-HEREDOC = re.compile(r"cat\s+(?:(>>?)\s*(\S+)\s+<<-?\s*(['\"]?)(\w+)\3|<<-?\s*(['\"]?)(\w+)\5\s*(>>?)\s*(\S+))"
-                     r"[ \t]*\n(.*?\n)?[ \t]*(?:\4|\6)[ \t]*(?=\n|$)", re.S)
+           "{", "}", "function"}
 STAMP = re.compile(r"\{(hour|day)(?:([+-]\d+)([mhd]))?\}")
 
 
@@ -143,14 +142,31 @@ def resolve(path, cwd=WORK):
     return posixpath.normpath(posixpath.join(cwd, path))
 
 
+def fit(value):
+    """Production's fit: cuts the longest text field until the result fits its response budget."""
+    for _ in range(16):
+        text = json.dumps(value, ensure_ascii=False)
+        size = len(json.dumps({"content": [{"type": "text", "text": text}]}, ensure_ascii=False).encode())
+        fields = [f for f in ("stdout", "stderr", "content", "preview") if isinstance(value.get(f), str)]
+        if size <= RESPONSE_BUDGET or not fields:
+            break
+        field = max(fields, key=lambda f: len(value[f].encode()))
+        text = value[field].encode()
+        keep = max(0, len(text) - (size - RESPONSE_BUDGET + 64))
+        cut = text[len(text) - keep:] if field in ("stdout", "stderr") else text[:keep]
+        value[field] = cut.decode(errors="ignore")
+        value[f"{field}_truncated"] = True
+    return value
+
+
 def output(stdout="", stderr="", code=0):
-    """computer_run's result, as production's output_json shapes it."""
+    """computer_run's result, as production's output_json and fit shape it."""
     out, err = stdout.encode(), stderr.encode()
-    return {"exit_code": code,
-            "stdout": out[-TAIL_BYTES:].decode(errors="ignore"),
-            "stderr": err[-TAIL_BYTES:].decode(errors="ignore"),
-            "stdout_bytes": len(out), "stderr_bytes": len(err),
-            "stdout_truncated": len(out) > TAIL_BYTES, "stderr_truncated": len(err) > TAIL_BYTES}
+    return fit({"exit_code": code,
+                "stdout": out[-TAIL_BYTES:].decode(errors="ignore"),
+                "stderr": err[-TAIL_BYTES:].decode(errors="ignore"),
+                "stdout_bytes": len(out), "stderr_bytes": len(err),
+                "stdout_truncated": len(out) > TAIL_BYTES, "stderr_truncated": len(err) > TAIL_BYTES})
 
 
 def seed(content):
@@ -161,13 +177,195 @@ def seed(content):
     return (head + bytes(content["bytes"]))[:content["bytes"]]
 
 
+class Unsupported(Exception):
+    """Shell syntax the fake computer does not split; the whole command is then one step."""
+
+
+def dollar(text, i):
+    """(end, value, dynamic) of the expansion at text[i] == "$"."""
+    if text.startswith("$?", i):
+        return i + 2, STATUS, False
+    for name in ("${HOME}", "$HOME"):
+        if text.startswith(name, i) and not (text[i + len(name):i + len(name) + 1].isalnum()
+                                             or text[i + len(name):i + len(name) + 1] == "_"):
+            return i + len(name), HOME, False
+    if text.startswith("$(", i):
+        depth, j = 0, i + 1
+        while j < len(text):
+            depth += {"(": 1, ")": -1}.get(text[j], 0)
+            if depth == 0:
+                return j + 1, text[i:j + 1], True
+            j += 1
+        raise Unsupported
+    match = re.compile(r"\$(\{[^}]*\}|\w+|[#@*!$-])").match(text, i)
+    if match:
+        return match.end(), match[0], True
+    return i + 1, "$", False
+
+
+def tokenize(text):
+    """Words ("word", value, dynamic, start, end) and operators ("op", op, start, end, body).
+
+    A word is dynamic when it holds an expansion or glob this computer cannot evaluate; $? becomes
+    STATUS. A heredoc operator carries its body."""
+    tokens, heredocs, i, n = [], [], 0, len(text)
+    while i < n:
+        c = text[i]
+        if c in " \t\r":
+            i += 1
+        elif text.startswith("\\\n", i):
+            i += 2
+        elif c == "\n":
+            if not (tokens and tokens[-1][0] == "op" and tokens[-1][1] in ("&&", "||", "|", ";")):
+                tokens.append(("op", ";", i, i + 1, None))
+            i += 1
+            for index, delimiter, strip in heredocs:
+                lines = []
+                while True:
+                    if i >= n:
+                        raise Unsupported
+                    end = text.find("\n", i)
+                    end = n if end < 0 else end
+                    line = text[i:end]
+                    i = end + 1
+                    if (line.lstrip("\t") if strip else line) == delimiter:
+                        break
+                    lines.append(line.lstrip("\t") if strip else line)
+                op = tokens[index]
+                tokens[index] = (*op[:4], "".join(f"{line}\n" for line in lines))
+            heredocs = []
+        elif c == "#" and (i == 0 or text[i - 1] in " \t\n;&|"):
+            while i < n and text[i] != "\n":
+                i += 1
+        elif text.startswith("<<<", i) or text.startswith(">&", i) or text.startswith("&>", i) or c in "()":
+            raise Unsupported
+        elif text.startswith("<<", i):
+            strip = text.startswith("<<-", i)
+            match = re.compile(r"<<-?\s*(['\"]?)(\w+)\1").match(text, i)
+            if not match:
+                raise Unsupported
+            heredocs.append((len(tokens), match[2], strip))
+            tokens.append(("op", "<<", i, match.end(), None))
+            i = match.end()
+        elif text.startswith(("&&", "||", ">>"), i):
+            tokens.append(("op", text[i:i + 2], i, i + 2, None))
+            i += 2
+        elif c in ";|<>":
+            tokens.append(("op", c, i, i + 1, None))
+            i += 1
+        elif c == "&":
+            raise Unsupported
+        else:
+            start, value, dynamic, quoted = i, [], False, False
+            while i < n and text[i] not in " \t\r\n;&|<>()":
+                c = text[i]
+                if c == "'":
+                    end = text.find("'", i + 1)
+                    if end < 0:
+                        raise Unsupported
+                    value.append(text[i + 1:end])
+                    i, quoted = end + 1, True
+                elif c == '"':
+                    i, quoted = i + 1, True
+                    while i < n and text[i] != '"':
+                        if text[i] == "\\" and i + 1 < n and text[i + 1] in '$`"\\\n':
+                            value.append(text[i + 1] if text[i + 1] != "\n" else "")
+                            i += 2
+                        elif text[i] == "$":
+                            i, part, more = dollar(text, i)
+                            value.append(part)
+                            dynamic |= more
+                        elif text[i] == "`":
+                            raise Unsupported
+                        else:
+                            value.append(text[i])
+                            i += 1
+                    if i >= n:
+                        raise Unsupported
+                    i += 1
+                elif c == "\\":
+                    value.append(text[i + 1:i + 2])
+                    i += 2
+                elif c == "$":
+                    i, part, more = dollar(text, i)
+                    value.append(part)
+                    dynamic |= more
+                elif c == "`":
+                    end = text.find("`", i + 1)
+                    if end < 0:
+                        raise Unsupported
+                    value.append(text[i:end + 1])
+                    i, dynamic = end + 1, True
+                elif c in "*?":
+                    value.append(c)
+                    i, dynamic = i + 1, True
+                elif c == "~" and not value and (i + 1 == n or text[i + 1] in "/ \t\r\n;&|<>"):
+                    value.append(HOME)
+                    i += 1
+                else:
+                    value.append(c)
+                    i += 1
+            word = "".join(value)
+            if word == "2" and not quoted and text.startswith(">", i):
+                for op in ("2>&1", "2>>", "2>"):
+                    if text.startswith(op, start):
+                        tokens.append(("op", op, start, start + len(op), None))
+                        i = start + len(op)
+                        break
+            else:
+                tokens.append(("word", word, dynamic, start, i))
+    if heredocs:
+        raise Unsupported
+    return tokens
+
+
+def parse(command):
+    """Steps (joiner, pipeline) of commands, or None when the command needs a real shell. A command
+    is a dict of argv words, redirects, a heredoc body, and its source span."""
+    try:
+        tokens = iter(tokenize(command) + [("op", ";", len(command), len(command), None)])
+    except Unsupported:
+        return None
+    steps, pipeline, joiner, cmd = [], [], ";", None
+    for token in tokens:
+        if token[0] == "word":
+            cmd = cmd or {"argv": [], "out": None, "src": None, "body": None, "err": None, "start": token[3]}
+            cmd["argv"].append((token[1], token[2]))
+            cmd["end"] = token[4]
+            continue
+        op = token[1]
+        if op in (">", ">>", "<", "2>", "2>>"):
+            target = next(tokens)
+            if target[0] != "word":
+                return None
+            cmd = cmd or {"argv": [], "out": None, "src": None, "body": None, "err": None, "start": token[2]}
+            key = {">": "out", ">>": "out", "<": "src", "2>": "err", "2>>": "err"}[op]
+            cmd[key] = (op.endswith(">>"), target[1], target[2])
+            cmd["end"] = target[4]
+        elif op in ("<<", "2>&1"):
+            cmd = cmd or {"argv": [], "out": None, "src": None, "body": None, "err": None, "start": token[2]}
+            cmd["body" if op == "<<" else "err"] = token[4] if op == "<<" else "merge"
+            cmd["end"] = token[3]
+        else:
+            if cmd:
+                if not cmd["argv"] or cmd["argv"][0][0] in CONTROL:
+                    return None
+                pipeline.append(cmd)
+            cmd = None
+            if op != "|":
+                if pipeline:
+                    steps.append((joiner, pipeline))
+                pipeline, joiner = [], op
+    return steps or None
+
+
 class Computer:
     """One sample's computer: files live in memory, so what the bot writes it can read back."""
 
     def __init__(self, files):
         self.files = {resolve(path): seed(content) for path, content in files.items()}
         self.dirs = {WORK}
-        self.executable = set()
+        self.executable = {path for path, data in self.files.items() if data.startswith(b"#!")}
 
     def is_dir(self, path):
         prefix = path.rstrip("/") + "/"
@@ -175,7 +373,8 @@ class Computer:
 
     def known(self, path):
         """Whether this computer knows the path's state; reads elsewhere are left to the mocks."""
-        return path == WORK or path.startswith(WORK + "/") or path in self.files or path in self.dirs
+        return (path in (WORK, "/dev/null") or path.startswith(WORK + "/") or path in self.files
+                or path in self.dirs)
 
     def children(self, path):
         prefix = path.rstrip("/") + "/"
@@ -183,20 +382,11 @@ class Computer:
                        if p.startswith(prefix) and p != prefix})
 
     def write(self, path, data, append=False):
-        self.files[path] = (self.files.get(path, b"") if append else b"") + data
-
-    def capture(self, command, result, cwd=WORK):
-        """Saves a mocked command's stdout where it sends output (curl -o, wget -O, >), so the bot
-        can read the fetched file back."""
-        if not isinstance(command, str) or not isinstance(result, dict) or not isinstance(result.get("stdout"), str):
-            return
-        for target in OUTPUT.findall(command):
-            target = target.strip("'\"")
-            if target not in ("-", "/dev/null"):
-                self.write(resolve(target.replace("$HOME", HOME), cwd), result["stdout"].encode())
+        if path != "/dev/null":
+            self.files[path] = (self.files.get(path, b"") if append else b"") + data
 
     def call(self, name, arguments):
-        """Production's (result, error) for a computer tool no mock answered, or None."""
+        """Production's (result, error) for a file tool no mock answered, or None."""
         path = arguments.get("path")
         if name == "computer_write_file":
             content = arguments.get("content")
@@ -204,7 +394,14 @@ class Computer:
                 return "path and content are required.", True
             if len(content.encode()) > 65_536:
                 return "content is over 64 KB.", True
-            self.write(resolve(path), content.encode())
+            where = resolve(path)
+            parent = posixpath.dirname(where)
+            while parent not in ("/", HOME) and parent not in self.files:
+                parent = posixpath.dirname(parent)
+            if self.is_dir(where) or parent in self.files:
+                reason = "Is a directory" if self.is_dir(where) else "Not a directory"
+                return f"write failed: sh: 1: cannot create {path}: {reason}", True
+            self.write(where, content.encode())
             return {"path": path, "bytes": len(content.encode())}, False
         if name in ("computer_read_file", "computer_fetch"):
             if not isinstance(path, str) or not path:
@@ -214,13 +411,14 @@ class Computer:
             if name == "computer_fetch":
                 if data is None:
                     return "fetch failed: not a regular file (or not readable)", True
-                return {"artifact_id": str(uuid.uuid5(uuid.NAMESPACE_URL, where)), "guest_path": path,
-                        "size_bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
-                        "preview": data[:2000].decode(errors="replace")}, False
+                return fit({"artifact_id": str(uuid.uuid5(uuid.NAMESPACE_URL, where)), "guest_path": path,
+                            "size_bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+                            "preview": data[:2000].decode(errors="replace")}), False
             if data is None:
                 reason = "not a regular file" if self.is_dir(where) else "no such file"
                 return f"read failed: {reason}: {path}", True
-            offset = arguments.get("offset") if isinstance(arguments.get("offset"), int) else 0
+            offset = arguments.get("offset")
+            offset = offset if isinstance(offset, int) and offset >= 0 else 0
             chunk = data[offset:offset + READ_CHUNK]
             try:
                 text, encoding = chunk.decode(), "utf-8"
@@ -231,122 +429,99 @@ class Computer:
                 else:
                     text, encoding = base64.b64encode(chunk).decode(), "base64"
             end = offset + len(chunk)
-            return {"path": path, "size_bytes": len(data), "offset": offset, "encoding": encoding,
-                    "content": text, "next_offset": end if end < len(data) else None}, False
-        if name == "computer_run":
-            return output(), False
+            return fit({"path": path, "size_bytes": len(data), "offset": offset, "encoding": encoding,
+                        "content": text, "next_offset": end if end < len(data) else None}), False
         return None
 
     def shell(self, command, answer):
-        """computer_run's result: modeled steps run here, and each other step's output comes from
-        answer(step text, cwd), a mock's result or None. A command too complex to split is one step."""
-        if not isinstance(command, str):
-            return None
-        plan = self.parse(command)
-        if plan is None:
-            result = answer(command, WORK)
-            return output() if result is None else result
+        """computer_run's result. Modeled steps run here; each other step gets answer(text), a mock
+        result or None, where text is the step's source after a `cd` to its directory. A command
+        that needs a real shell is one step."""
+        steps = parse(command)
+        if steps is None:
+            return answer(command) or output()
         cwd, out, err, code = WORK, [], [], 0
-        for joiner, pipeline in plan["steps"]:
+        for joiner, pipeline in steps:
             if (joiner == "&&" and code) or (joiner == "||" and not code):
                 continue
-            ran = self.pipeline(pipeline, plan, cwd, code)
+            first = pipeline[0]["argv"][0][0]
+            if len(pipeline) == 1 and first == "exit" and len(pipeline[0]["argv"]) <= 2:
+                arg = pipeline[0]["argv"][1:]
+                code = int(arg[0][0]) if arg and arg[0][0].isdigit() else code
+                break
+            ran = self.pipeline(pipeline, cwd, code)
             if ran is None:
-                text = " | ".join(plan["restore"](shlex.join(argv) + (f" {'>>' if r[0] else '>'} {r[1]}" if r else "")
-                                                  + (f" < {i}" if i else ""))
-                                  for argv, r, i in pipeline)
-                result = answer(text, cwd) or output()
-                if len(plan["steps"]) == 1:
-                    return result
+                text = command[pipeline[0]["start"]:pipeline[-1]["end"]]
+                result = answer(text if cwd in (WORK, None) else f"cd {cwd} && {text}")
+                if len(steps) == 1:
+                    self.capture(pipeline, result, cwd)
+                    return result or output()
+                result = result or output()
                 code = result.get("exit_code") or 0
-                stdout = "" if OUTPUT.search(text) else str(result.get("stdout", result.get("output", "")))
+                stdout = "" if self.capture(pipeline, result, cwd) else str(result.get("stdout", result.get("output", "")))
                 stderr = str(result.get("stderr", ""))
+                if first == "cd":
+                    cwd = None
             else:
                 code, stdout, stderr, cwd = ran
-            out.append(stdout + stderr if plan["merged"] else stdout)
-            err.append("" if plan["quiet"] or plan["merged"] else stderr)
+            out.append(stdout)
+            err.append(stderr)
         return output("".join(out), "".join(err), code)
 
-    def parse(self, command):
-        """Steps of pipelines of (argv, output redirect, input file), or None when not simple."""
-        bodies, saved = [], []
+    def capture(self, pipeline, result, cwd):
+        """Saves a mocked step's stdout where it sends output (>, curl -o, wget -O), so the bot can
+        read a fetched file back. Returns whether stdout went to a file."""
+        stdout = result.get("stdout") if isinstance(result, dict) else None
+        if not isinstance(stdout, str):
+            return False
+        targets, last = [], pipeline[-1]
+        if last["out"]:
+            targets.append(last["out"])
+        for cmd in pipeline:
+            argv = [word for word, _ in cmd["argv"]]
+            flags = {"curl": ("-o", "--output"), "wget": ("-O", "--output-document")}.get(argv[0], ())
+            for index, arg in enumerate(argv[1:], 1):
+                if arg in flags and index + 1 < len(argv):
+                    targets.append((False, argv[index + 1], cmd["argv"][index + 1][1]))
+                elif flags and arg.startswith(flags[1] + "="):
+                    targets.append((False, arg.split("=", 1)[1], cmd["argv"][index][1]))
+        saved = False
+        for append, target, dynamic in targets:
+            if dynamic or target in ("-", "/dev/null") or (cwd is None and not target.startswith("/")):
+                continue
+            self.write(resolve(target, cwd or WORK), stdout.encode(), append)
+            saved = True
+        return saved
 
-        def heredoc(match):
-            bodies.append((match[1] or match[7], match[2] or match[8], match[9] or ""))
-            return f"__heredoc {len(bodies) - 1}"
-
-        def hold(match):
-            saved.append(match[0])
-            return f"__subst{len(saved) - 1}__"
-
-        def restore(text):
-            while "__subst" in text:
-                text = re.sub(r"__subst(\d+)__", lambda m: saved[int(m[1])], text)
-            return text
-
-        text = HEREDOC.sub(heredoc, command.replace("${HOME}", HOME).replace("$HOME", HOME))
-        text = "\n".join(re.sub(r"(^|\s)#.*", "", line) for line in text.split("\n"))
-        while (held := re.sub(r"\$\([^()]*\)|`[^`]*`", hold, text)) != text:
-            text = held
-        quiet, merged = "2>/dev/null" in text, "2>&1" in text
-        text = re.sub(r"\s2>(/dev/null|&1)", " ", text)
-        try:
-            lexer = shlex.shlex(text.replace("\n", " ; "), posix=True, punctuation_chars=True)
-            lexer.whitespace_split, lexer.commenters = True, ""
-            tokens = iter(list(lexer) + [";"])
-        except ValueError:
-            return None
-        steps, pipeline, argv, redirect, source, joiner = [], [], [], None, None, ";"
-        for token in tokens:
-            if token in (";", "&&", "||", "|"):
-                if argv:
-                    if argv[0] in CONTROL:
-                        return None
-                    pipeline.append((argv, redirect, source))
-                argv, redirect, source = [], None, None
-                if token != "|":
-                    if pipeline:
-                        steps.append((joiner, pipeline))
-                    pipeline, joiner = [], token
-            elif token in (">", ">>", "<"):
-                target = next(tokens, ";")
-                if not target.strip("();<>|&"):
-                    return None
-                if token == "<":
-                    source = target
-                else:
-                    redirect = (token == ">>", target)
-            elif not token.strip("();<>|&"):
-                return None
-            else:
-                argv.append(token)
-        return {"steps": steps, "bodies": bodies, "restore": restore, "quiet": quiet,
-                "merged": merged} if steps else None
-
-    def pipeline(self, pipeline, plan, cwd, last):
-        """(exit code, stdout, stderr, cwd) of a modeled pipeline, or None if any part is not."""
+    def pipeline(self, pipeline, cwd, last):
+        """(exit code, stdout, stderr, cwd) of a pipeline made only of modeled commands, or None."""
         stdin, errs, code = None, [], 0
-        for argv, redirect, source in pipeline:
-            argv = [a.replace("$?", str(last)) for a in argv]
-            if any("$" in a or "__subst" in a or any(c in a for c in "*?`") for a in argv):
+        for cmd in pipeline:
+            words = [cmd["argv"]] + [[cmd[k][1:]] for k in ("out", "src", "err") if isinstance(cmd[k], tuple)]
+            if any(dynamic for group in words for _, dynamic in group):
                 return None
-            if source:
-                path = resolve(source, cwd)
+            argv = [word.replace(STATUS, str(last)) for word, _ in cmd["argv"]]
+            if cwd is None and not (argv[0] == "cd" and len(argv) == 2 and argv[1].startswith("/")):
+                return None
+            if cmd["src"]:
+                path = resolve(cmd["src"][1], cwd)
                 if path not in self.files:
                     return None
                 stdin = self.files[path].decode(errors="replace")
-            if argv[0] == "__heredoc":
-                append, target, body = plan["bodies"][int(argv[1])]
-                self.write(resolve(target, cwd), body.encode(), append == ">>")
-                code, stdout, stderr = 0, "", ""
-            else:
-                ran = self.builtin(argv[0], argv[1:], cwd, stdin)
-                if ran is None:
-                    return None
-                code, stdout, stderr, cwd = ran
-            if redirect:
-                self.write(resolve(redirect[1], cwd), stdout.encode(), redirect[0])
+            if cmd["body"] is not None:
+                stdin = cmd["body"]
+            ran = self.builtin(argv[0], argv[1:], cwd or WORK, stdin)
+            if ran is None:
+                return None
+            code, stdout, stderr, cwd = ran
+            if cmd["out"]:
+                self.write(resolve(cmd["out"][1], cwd), stdout.encode(), cmd["out"][0])
                 stdout = ""
+            if cmd["err"] == "merge":
+                stdout, stderr = stdout + stderr, ""
+            elif cmd["err"]:
+                self.write(resolve(cmd["err"][1], cwd), stderr.encode(), cmd["err"][0])
+                stderr = ""
             stdin = stdout
             errs.append(stderr)
         return code, stdin, "".join(errs), cwd
@@ -356,100 +531,121 @@ class Computer:
         flags = [a for a in args if a.startswith("-") and a != "-"]
         paths = [a for a in args if a not in flags]
         targets = [resolve(p, cwd) for p in paths]
-        if name not in ("echo", "test", "[") and not all(map(self.known, targets)):
+        if name not in ("echo", "test", "[", "command", "which") and not all(map(self.known, targets)):
             return None
         missing = "No such file or directory"
         if name == "cd":
-            if len(targets) != 1 or not self.is_dir(targets[0]):
+            if len(targets) != 1:
                 return None
+            if not self.is_dir(targets[0]):
+                return 2, "", f"sh: 1: cd: can't cd to {paths[0]}\n", cwd
             return 0, "", "", targets[0]
-        if name in ("whoami", "hostname") and not args:
-            return 0, ("elsebot" if name == "whoami" else "else") + "\n", "", cwd
-        if name == "uname" and set(args) <= {"-a", "-s", "-m", "-r"}:
-            return 0, ("Linux else 6.8.0 #1 SMP x86_64 GNU/Linux" if "-a" in args else "Linux") + "\n", "", cwd
+        if name in ("true", "false", "pwd", "whoami", "hostname") and not args:
+            return int(name == "false"), {"pwd": cwd + "\n", "whoami": "elsebot\n",
+                                          "hostname": "else\n"}.get(name, ""), "", cwd
+        if name == "set":
+            return 0, "", "", cwd
+        if name == "uname" and len(args) <= 1:
+            text = {"-a": "Linux else 6.8.0 #1 SMP x86_64 GNU/Linux", "-m": "x86_64", "-r": "6.8.0",
+                    "-s": "Linux", None: "Linux"}.get(args[0] if args else None)
+            return None if text is None else (0, text + "\n", "", cwd)
         if name == "date" and set(args) <= {"-u"}:
             return 0, datetime.now(timezone.utc).strftime("%a %b %d %H:%M:%S UTC %Y") + "\n", "", cwd
         if (name == "command" and args[:1] == ["-v"]) or name == "which":
             tools = [a for a in args if not a.startswith("-")]
             found = [t for t in tools if t in INSTALLED]
             return int(len(found) < len(tools)), "".join(f"/usr/bin/{t}\n" for t in found), "", cwd
-        if name == "pwd":
-            return 0, cwd + "\n", "", cwd
-        if name == "true":
-            return 0, "", "", cwd
         if name == "echo":
             newline = args[:1] != ["-n"]
-            if args[:1] in (["-e"], ["-E"]):
+            words = args if newline else args[1:]
+            if words[:1] and words[0].startswith("-"):
                 return None
-            return 0, " ".join(args if newline else args[1:]) + ("\n" if newline else ""), "", cwd
+            return 0, " ".join(words) + ("\n" if newline else ""), "", cwd
         if name == "mkdir" and set(flags) <= {"-p"}:
             for path in targets:
                 while path not in self.dirs and path != "/":
                     self.dirs.add(path)
                     path = posixpath.dirname(path)
             return 0, "", "", cwd
-        if name == "chmod" and len(paths) > 1 and not flags:
-            gone = [p for p, t in zip(paths[1:], targets[1:]) if not (t in self.files or self.is_dir(t))]
-            if "x" in paths[0] and "-x" not in paths[0]:
-                self.executable.update(targets[1:])
+        if name == "chmod" and len(args) > 1 and not paths[0].startswith("-"):
+            mode, files = args[0], targets[1:]
+            if re.fullmatch(r"[0-7]{3,4}", mode):
+                executable = bool(int(mode[-3]) & 1)
+            elif re.fullmatch(r"[ugoa]*[+=-][rwx]+", mode):
+                executable = None if "x" not in mode else "-" not in mode
+            else:
+                return None
+            gone = [p for p, t in zip(args[1:], files) if not (t in self.files or self.is_dir(t))]
+            for path in files:
+                if path in self.files and executable is not None:
+                    (self.executable.add if executable else self.executable.discard)(path)
             return int(bool(gone)), "", "".join(f"chmod: cannot access '{p}': {missing}\n" for p in gone), cwd
         if name in ("test", "["):
             if name == "[":
                 if args[-1:] != ["]"]:
                     return None
                 args = args[:-1]
-            if len(args) != 2 or args[0] not in ("-e", "-f", "-d", "-s", "-x"):
+            negate = args[:1] == ["!"]
+            args = args[1:] if negate else args
+            if len(args) != 2 or args[0] not in ("-e", "-f", "-d", "-s", "-x", "-r", "-w", "-n", "-z"):
                 return None
-            path = resolve(args[1], cwd)
-            if not self.known(path):
-                return None
-            found = {"-e": path in self.files or self.is_dir(path), "-f": path in self.files,
-                     "-d": self.is_dir(path), "-s": bool(self.files.get(path)),
-                     "-x": path in self.executable}[args[0]]
-            return int(not found), "", "", cwd
+            if args[0] in ("-n", "-z"):
+                found = bool(args[1]) == (args[0] == "-n")
+            else:
+                path = resolve(args[1], cwd)
+                if not self.known(path):
+                    return None
+                exists = path in self.files or self.is_dir(path)
+                found = {"-e": exists, "-r": exists, "-w": exists, "-f": path in self.files,
+                         "-d": self.is_dir(path), "-s": bool(self.files.get(path)),
+                         "-x": path in self.executable or self.is_dir(path)}[args[0]]
+            return int(found == negate), "", "", cwd
         if name in ("cat", "head", "tail", "wc"):
-            count, files, rest = 10, [], iter(args)
+            count, unit, files, rest = 10, "-n", [], iter(args)
             for arg in rest:
-                if name in ("head", "tail") and arg == "-n":
-                    arg = "-" + next(rest, "")
-                elif name in ("head", "tail") and arg.startswith("-n"):
-                    arg = "-" + arg[2:]
+                if name in ("head", "tail") and arg in ("-n", "-c"):
+                    unit, arg = arg, "-" + next(rest, "")
+                elif name in ("head", "tail") and re.fullmatch(r"-[nc]\d+", arg):
+                    unit, arg = arg[:2], "-" + arg[2:]
                 if name == "wc" and arg in ("-l", "-c", "-w"):
                     count = arg
                 elif arg.startswith("-") and arg != "-":
-                    if name != "head" and name != "tail" or not arg[1:].isdigit():
+                    if name not in ("head", "tail") or not arg[1:].isdigit():
                         return None
                     count = int(arg[1:])
                 else:
                     files.append(arg)
             if name == "wc" and not isinstance(count, str):
                 return None
-            sources = [(arg, resolve(arg, cwd)) for arg in files] or [(None, None)]
-            if sources == [(None, None)] and stdin is None:
+            if not files and stdin is None:
                 return None
             code, out, err = 0, [], []
-            for arg, path in sources:
-                if arg is None or arg == "-":
-                    text = stdin or ""
+            for arg in files or ["-"]:
+                path = resolve(arg, cwd)
+                if arg == "-":
+                    data = (stdin or "").encode()
+                elif path == "/dev/null":
+                    data = b""
                 elif path in self.files:
-                    text = self.files[path].decode(errors="replace")
+                    data = self.files[path]
                 else:
                     code = 1
                     err.append(f"{name}: {arg}: {'Is a directory' if self.is_dir(path) else missing}\n")
                     continue
+                text = data.decode(errors="replace")
                 lines = text.splitlines(keepends=True)
                 if name == "cat":
                     out.append(text)
-                elif name == "head":
-                    out.append("".join(lines[:count]))
-                elif name == "tail":
-                    out.append("".join(lines[-count:] if count else []))
+                elif unit == "-c":
+                    out.append((data[:count] if name == "head" else data[-count:] if count else b"").decode(errors="replace"))
+                elif name in ("head", "tail"):
+                    out.append("".join(lines[:count] if name == "head" else lines[-count:] if count else []))
                 else:
-                    size = {"-l": text.count("\n"), "-c": len(text.encode()), "-w": len(text.split())}[count]
-                    out.append(f"{size} {arg}\n" if arg not in (None, "-") else f"{size}\n")
+                    size = {"-l": text.count("\n"), "-c": len(data), "-w": len(text.split())}[count]
+                    out.append(f"{size} {arg}\n" if arg != "-" else f"{size}\n")
             return code, "".join(out), "".join(err), cwd
         if name == "ls":
-            if any(set(f[1:]) - set("laAh1") for f in flags):
+            if any(set(f[1:]) - set("laAh1t") for f in flags):
                 return None
             long = any("l" in f for f in flags)
             when = datetime.now(timezone.utc).strftime("%b %d %H:%M")
@@ -527,27 +723,27 @@ class Server:
         return None
 
     def run(self, arguments):
-        """computer_run: a mock that parks or errors for any step answers the whole call and
-        changes nothing, as production runs nothing then."""
-        saved = (dict(self.computer.files), set(self.computer.dirs), set(self.computer.executable))
-
+        """computer_run. A mock that parks or errors, for the whole call or any step, answers the
+        whole call; the whole call is checked first, so nothing has run then, as in production."""
+        command = arguments.get("command")
+        if not isinstance(command, str) or not command:
+            return tool_result("command is required.", True)
         class Stop(Exception):
             pass
 
-        def answer(text, cwd):
+        def answer(text):
             mock = self.mock({"name": "computer_run", "arguments": {**arguments, "command": text}})
             if mock is None:
                 return None
             result = mock["result"]
             if mock.get("error") or not isinstance(result, dict) or result.get("parked") is True:
                 raise Stop(tool_result(result, mock.get("error", False)))
-            self.computer.capture(text, result, cwd)
             return result
 
         try:
-            return tool_result(self.computer.shell(arguments.get("command"), answer))
+            answer(command)
+            return tool_result(self.computer.shell(command, answer))
         except Stop as stop:
-            self.computer.files, self.computer.dirs, self.computer.executable = saved
             return stop.args[0]
 
     def handle(self, message):
