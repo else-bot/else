@@ -19,6 +19,14 @@ HOME = "/home/elsebot"
 WORK = HOME + "/work"
 READ_CHUNK = 12_000
 TAIL_BYTES = 6_000
+# Commands `command -v` finds, per the guest image's else-capabilities.
+INSTALLED = {"bash", "sh", "curl", "wget", "git", "jq", "python3", "pip3", "node", "npm", "npx",
+             "whois", "dig", "sqlite3", "rg", "chromium", "else-mcp", "else-capabilities", "else-desktop"}
+# Where a command writes its output: curl -o, wget -O, --output, or a stdout redirect.
+OUTPUT = re.compile(r"(?:\s-o|\s-O|\s--output(?:-document)?=?|(?<![\d&>])>>?)\s*(['\"]?[^\s;&|'\"]+['\"]?)")
+# Shell syntax that needs a real shell: the command is then answered as one step.
+CONTROL = {"for", "while", "until", "if", "then", "else", "elif", "fi", "do", "done", "case", "esac",
+           "{", "}", "function", "export", "set", "source", "."}
 # `cat > PATH <<'EOF'`, `cat >> PATH <<EOF`, or `cat <<EOF > PATH`, through its closing line.
 HEREDOC = re.compile(r"cat\s+(?:(>>?)\s*(\S+)\s+<<-?\s*(['\"]?)(\w+)\3|<<-?\s*(['\"]?)(\w+)\5\s*(>>?)\s*(\S+))"
                      r"[ \t]*\n(.*?\n)?[ \t]*(?:\4|\6)[ \t]*(?=\n|$)", re.S)
@@ -107,20 +115,24 @@ def tool_result(value, error=False):
 
 
 def stamp(value, now):
-    """Replaces each "{hour}", "{hour+63m}" or "{day+33h}" string with that UTC time, counted from
-    the start of the current hour or day, so fixtures never go stale."""
+    """Replaces each "{hour}", "{hour+63m}" or "{day+33h}" in a string with that UTC time, counted
+    from the start of the current hour or day, so fixtures never go stale."""
     if isinstance(value, dict):
         return {key: stamp(item, now) for key, item in value.items()}
     if isinstance(value, list):
         return [stamp(item, now) for item in value]
-    if isinstance(value, str) and (match := STAMP.fullmatch(value)):
+    if not isinstance(value, str):
+        return value
+
+    def at(match):
         start = now.replace(minute=0, second=0, microsecond=0)
         if match[1] == "day":
             start = start.replace(hour=0)
         unit = {"m": "minutes", "h": "hours", "d": "days"}.get(match[3])
         offset = timedelta(**{unit: int(match[2])}) if unit else timedelta()
         return (start + offset).strftime("%Y-%m-%dT%H:%M:%SZ")
-    return value
+
+    return STAMP.sub(at, value)
 
 
 def resolve(path, cwd=WORK):
@@ -173,6 +185,16 @@ class Computer:
     def write(self, path, data, append=False):
         self.files[path] = (self.files.get(path, b"") if append else b"") + data
 
+    def capture(self, command, result, cwd=WORK):
+        """Saves a mocked command's stdout where it sends output (curl -o, wget -O, >), so the bot
+        can read the fetched file back."""
+        if not isinstance(command, str) or not isinstance(result, dict) or not isinstance(result.get("stdout"), str):
+            return
+        for target in OUTPUT.findall(command):
+            target = target.strip("'\"")
+            if target not in ("-", "/dev/null"):
+                self.write(resolve(target.replace("$HOME", HOME), cwd), result["stdout"].encode())
+
     def call(self, name, arguments):
         """Production's (result, error) for a computer tool no mock answered, or None."""
         path = arguments.get("path")
@@ -215,75 +237,119 @@ class Computer:
             return output(), False
         return None
 
-    def shell(self, command):
-        """Runs a command made only of simple file reads and writes, or returns None for the mocks.
-
-        Steps before the first unmodeled one still take effect, as they would have run."""
+    def shell(self, command, answer):
+        """computer_run's result: modeled steps run here, and each other step's output comes from
+        answer(step text, cwd), a mock's result or None. A command too complex to split is one step."""
         if not isinstance(command, str):
             return None
-        bodies = []
+        plan = self.parse(command)
+        if plan is None:
+            result = answer(command, WORK)
+            return output() if result is None else result
+        cwd, out, err, code = WORK, [], [], 0
+        for joiner, pipeline in plan["steps"]:
+            if (joiner == "&&" and code) or (joiner == "||" and not code):
+                continue
+            ran = self.pipeline(pipeline, plan, cwd, code)
+            if ran is None:
+                text = " | ".join(plan["restore"](shlex.join(argv) + (f" {'>>' if r[0] else '>'} {r[1]}" if r else "")
+                                                  + (f" < {i}" if i else ""))
+                                  for argv, r, i in pipeline)
+                result = answer(text, cwd) or output()
+                if len(plan["steps"]) == 1:
+                    return result
+                code = result.get("exit_code") or 0
+                stdout = "" if OUTPUT.search(text) else str(result.get("stdout", result.get("output", "")))
+                stderr = str(result.get("stderr", ""))
+            else:
+                code, stdout, stderr, cwd = ran
+            out.append(stdout + stderr if plan["merged"] else stdout)
+            err.append("" if plan["quiet"] or plan["merged"] else stderr)
+        return output("".join(out), "".join(err), code)
+
+    def parse(self, command):
+        """Steps of pipelines of (argv, output redirect, input file), or None when not simple."""
+        bodies, saved = [], []
 
         def heredoc(match):
             bodies.append((match[1] or match[7], match[2] or match[8], match[9] or ""))
             return f"__heredoc {len(bodies) - 1}"
 
-        command = HEREDOC.sub(heredoc, command.replace("${HOME}", HOME).replace("$HOME", HOME))
-        command = "\n".join(re.sub(r"(^|\s)#.*", "", line) for line in command.split("\n"))
-        # Each command's stderr redirect applies to the whole line, which is close enough for reads.
-        quiet, merged = "2>/dev/null" in command, "2>&1" in command
-        command = re.sub(r"\s2>(/dev/null|&1)", " ", command)
+        def hold(match):
+            saved.append(match[0])
+            return f"__subst{len(saved) - 1}__"
+
+        def restore(text):
+            while "__subst" in text:
+                text = re.sub(r"__subst(\d+)__", lambda m: saved[int(m[1])], text)
+            return text
+
+        text = HEREDOC.sub(heredoc, command.replace("${HOME}", HOME).replace("$HOME", HOME))
+        text = "\n".join(re.sub(r"(^|\s)#.*", "", line) for line in text.split("\n"))
+        while (held := re.sub(r"\$\([^()]*\)|`[^`]*`", hold, text)) != text:
+            text = held
+        quiet, merged = "2>/dev/null" in text, "2>&1" in text
+        text = re.sub(r"\s2>(/dev/null|&1)", " ", text)
         try:
-            lexer = shlex.shlex(command.replace("\n", " ; "), posix=True, punctuation_chars=True)
+            lexer = shlex.shlex(text.replace("\n", " ; "), posix=True, punctuation_chars=True)
             lexer.whitespace_split, lexer.commenters = True, ""
-            tokens = list(lexer)
+            tokens = iter(list(lexer) + [";"])
         except ValueError:
             return None
-        steps, pipeline, argv, redirect, joiner = [], [], [], None, ";"
-        tokens = iter(tokens + [";"])
+        steps, pipeline, argv, redirect, source, joiner = [], [], [], None, None, ";"
         for token in tokens:
             if token in (";", "&&", "||", "|"):
                 if argv:
-                    pipeline.append((argv, redirect))
-                argv, redirect = [], None
+                    if argv[0] in CONTROL:
+                        return None
+                    pipeline.append((argv, redirect, source))
+                argv, redirect, source = [], None, None
                 if token != "|":
                     if pipeline:
                         steps.append((joiner, pipeline))
                     pipeline, joiner = [], token
-            elif token in (">", ">>"):
+            elif token in (">", ">>", "<"):
                 target = next(tokens, ";")
                 if not target.strip("();<>|&"):
                     return None
-                redirect = (token == ">>", target)
-            elif not token.strip("();<>|&") or any(c in token for c in "$*?`"):
+                if token == "<":
+                    source = target
+                else:
+                    redirect = (token == ">>", target)
+            elif not token.strip("();<>|&"):
                 return None
             else:
                 argv.append(token)
-        if not steps:
-            return None
-        cwd, out, err, code = WORK, [], [], 0
-        for joiner, pipeline in steps:
-            if (joiner == "&&" and code) or (joiner == "||" and not code):
-                continue
-            stdin = None
-            for argv, redirect in pipeline:
-                if argv[0] == "__heredoc":
-                    append, target, body = bodies[int(argv[1])]
-                    self.write(resolve(target, cwd), body.encode(), append == ">>")
-                    code, stdout, stderr = 0, "", ""
-                else:
-                    ran = self.builtin(argv[0], argv[1:], cwd, stdin)
-                    if ran is None:
-                        return None
-                    code, stdout, stderr, cwd = ran
-                if redirect:
-                    self.write(resolve(redirect[1], cwd), stdout.encode(), redirect[0])
-                    stdout = ""
-                stdin = stdout
-                err.append("" if quiet or merged else stderr)
-                if merged:
-                    stdin += stderr
-            out.append(stdin)
-        return output("".join(out), "".join(err), code)
+        return {"steps": steps, "bodies": bodies, "restore": restore, "quiet": quiet,
+                "merged": merged} if steps else None
+
+    def pipeline(self, pipeline, plan, cwd, last):
+        """(exit code, stdout, stderr, cwd) of a modeled pipeline, or None if any part is not."""
+        stdin, errs, code = None, [], 0
+        for argv, redirect, source in pipeline:
+            argv = [a.replace("$?", str(last)) for a in argv]
+            if any("$" in a or "__subst" in a or any(c in a for c in "*?`") for a in argv):
+                return None
+            if source:
+                path = resolve(source, cwd)
+                if path not in self.files:
+                    return None
+                stdin = self.files[path].decode(errors="replace")
+            if argv[0] == "__heredoc":
+                append, target, body = plan["bodies"][int(argv[1])]
+                self.write(resolve(target, cwd), body.encode(), append == ">>")
+                code, stdout, stderr = 0, "", ""
+            else:
+                ran = self.builtin(argv[0], argv[1:], cwd, stdin)
+                if ran is None:
+                    return None
+                code, stdout, stderr, cwd = ran
+            if redirect:
+                self.write(resolve(redirect[1], cwd), stdout.encode(), redirect[0])
+                stdout = ""
+            stdin = stdout
+            errs.append(stderr)
+        return code, stdin, "".join(errs), cwd
 
     def builtin(self, name, args, cwd, stdin):
         """(exit code, stdout, stderr, cwd) of one modeled command, or None if it is not modeled."""
@@ -297,6 +363,16 @@ class Computer:
             if len(targets) != 1 or not self.is_dir(targets[0]):
                 return None
             return 0, "", "", targets[0]
+        if name in ("whoami", "hostname") and not args:
+            return 0, ("elsebot" if name == "whoami" else "else") + "\n", "", cwd
+        if name == "uname" and set(args) <= {"-a", "-s", "-m", "-r"}:
+            return 0, ("Linux else 6.8.0 #1 SMP x86_64 GNU/Linux" if "-a" in args else "Linux") + "\n", "", cwd
+        if name == "date" and set(args) <= {"-u"}:
+            return 0, datetime.now(timezone.utc).strftime("%a %b %d %H:%M:%S UTC %Y") + "\n", "", cwd
+        if (name == "command" and args[:1] == ["-v"]) or name == "which":
+            tools = [a for a in args if not a.startswith("-")]
+            found = [t for t in tools if t in INSTALLED]
+            return int(len(found) < len(tools)), "".join(f"/usr/bin/{t}\n" for t in found), "", cwd
         if name == "pwd":
             return 0, cwd + "\n", "", cwd
         if name == "true":
@@ -431,19 +507,48 @@ class Server:
         if key := too_long(schema, arguments):
             return tool_result(f"{key} exceeds maxLength {schema['inputSchema']['properties'][key]['maxLength']}.", True)
         call = {"name": name, "arguments": arguments}
-        if name == "computer_run" and (ran := self.computer.shell(arguments.get("command"))):
-            return tool_result(ran)
-        for mock in self.mocks:
-            if matches(call, {k: v for k, v in mock.items() if k not in ("result", "error")}):
-                result = dict(mock["result"]) if isinstance(mock["result"], dict) else mock["result"]
-                # Production's with_next: a parked result without guidance gets the default.
-                if (isinstance(result, dict) and result.get("parked") is True and "next" not in result
-                        and name in self.context.get("parking_tools", ())):
-                    result["next"] = self.context.get("parked_next", "")
-                return tool_result(result, mock.get("error", False))
+        if name == "computer_run":
+            return self.run(arguments)
+        if mock := self.mock(call):
+            return tool_result(mock["result"], mock.get("error", False))
         if answer := self.computer.call(name, arguments):
             return tool_result(*answer)
         return tool_result({"status": "ok"})
+
+    def mock(self, call):
+        """The first mock matching the call, with production's default next on a parked result."""
+        for mock in self.mocks:
+            if matches(call, {k: v for k, v in mock.items() if k not in ("result", "error")}):
+                result = dict(mock["result"]) if isinstance(mock["result"], dict) else mock["result"]
+                if (isinstance(result, dict) and result.get("parked") is True and "next" not in result
+                        and call["name"] in self.context.get("parking_tools", ())):
+                    result["next"] = self.context.get("parked_next", "")
+                return {**mock, "result": result}
+        return None
+
+    def run(self, arguments):
+        """computer_run: a mock that parks or errors for any step answers the whole call and
+        changes nothing, as production runs nothing then."""
+        saved = (dict(self.computer.files), set(self.computer.dirs), set(self.computer.executable))
+
+        class Stop(Exception):
+            pass
+
+        def answer(text, cwd):
+            mock = self.mock({"name": "computer_run", "arguments": {**arguments, "command": text}})
+            if mock is None:
+                return None
+            result = mock["result"]
+            if mock.get("error") or not isinstance(result, dict) or result.get("parked") is True:
+                raise Stop(tool_result(result, mock.get("error", False)))
+            self.computer.capture(text, result, cwd)
+            return result
+
+        try:
+            return tool_result(self.computer.shell(arguments.get("command"), answer))
+        except Stop as stop:
+            self.computer.files, self.computer.dirs, self.computer.executable = saved
+            return stop.args[0]
 
     def handle(self, message):
         method = message.get("method")

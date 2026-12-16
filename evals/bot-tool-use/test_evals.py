@@ -966,7 +966,9 @@ def run(runner):
                 "computer_run", "computer_write_file", "computer_read_file", "computer_fetch", "routine_list")]
             server = mock.Server(context, {"setup": {
                 "files": {"crawler/crawl.sh": "#!/bin/sh\nnode crawl.js\n", "card.png": {"bytes": 20}},
-                "mocks": [{"name": "computer_run", "arguments": {"command": "~routines/"},
+                "mocks": [{"name": "computer_run", "arguments": {"effect": "external"},
+                           "result": {"status": "pending", "parked": True}},
+                          {"name": "computer_run", "arguments": {"command": "~routines/"},
                            "result": {"exit_code": 0, "stdout": "NEW v2.4.0\n"}},
                           {"name": "computer_read_file", "arguments": {"path": "mocked.txt"},
                            "result": {"content": "from the mock"}},
@@ -993,7 +995,14 @@ def run(runner):
                                  " | wc -l && test -x check.sh && tail -1 $HOME/work/check.sh"), (0, "1\necho ok\n", ""))
             self.assertEqual(run("echo one > a.txt; echo two >> a.txt; cat a.txt 2>/dev/null"), (0, "one\ntwo\n", ""))
             self.assertEqual(run("cat nope.txt || echo gone"), (0, "gone\n", "cat: nope.txt: No such file or directory\n"))
-            self.assertEqual(run(f"sh {script}"), (0, "NEW v2.4.0\n", ""))
+            self.assertEqual(call("computer_run", command=f"sh {script}", effect="local"),
+                             ({"exit_code": 0, "stdout": "NEW v2.4.0\n"}, False))
+            self.assertEqual(run(f"cd routines && ls widgets && sh {script} > out.txt; echo \"exit=$?\"; cat out.txt"),
+                             (0, "run.sh\nexit=0\nNEW v2.4.0\n", ""))
+            self.assertEqual(server.dispatch("computer_run", {"command": "echo x > kept.txt; sh routines/x.sh",
+                                                              "effect": "external"})["content"][0]["text"],
+                             json.dumps({"status": "pending", "parked": True}))
+            self.assertEqual(run("cat kept.txt"), (1, "", "cat: kept.txt: No such file or directory\n"))
             self.assertEqual(run(f"cat /etc/os-release {script}"), (0, "NEW v2.4.0\n", ""))
             self.assertEqual(call("computer_run", command="curl -s https://example.com", effect="local")[0],
                              {"exit_code": 0, "stdout": "", "stderr": "", "stdout_bytes": 0, "stderr_bytes": 0,
@@ -1014,7 +1023,7 @@ def run(runner):
                                          "note": "at {hour}"}, now),
                              {"next_run_at": "2026-12-16T15:03:00Z",
                               "runs": ["2026-12-17T09:00:00Z", "2026-12-16T14:00:00Z", "2026-12-15T00:00:00Z"],
-                              "note": "at {hour}"})
+                              "note": "at 2026-12-16T14:00:00Z"})
 
         def test_production_fidelity(self):
             server = mock.Server(self.context(), {"setup": {"mocks": [
