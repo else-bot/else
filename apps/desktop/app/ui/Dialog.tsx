@@ -3,10 +3,9 @@
 // the GPUI app's does. Confirmations that cannot be undone use the
 // platform's alert (`confirm`) instead.
 import type { JSX } from "nsh";
-import { cleanup, effect, keymap, signal, Text, untracked, View } from "nsh";
+import { cleanup, effect, signal, Text, untracked, View } from "nsh";
 import { AlertDialog, Dialog as BaseDialog } from "nsh/base";
 import { IconButton } from "./Button";
-import { fieldFocused } from "./Field";
 
 // How many of the app's dialogs show.
 const openDialogs = signal(0);
@@ -41,19 +40,8 @@ export function Dialog(props: {
   /** Near the top of the window, as GPUI places a dialog it does not centre. */
   top?: boolean;
   testID?: string;
-  /** Closing asks first (unsaved edits): the platform alert it opens is
-   * drawn under the dialog while a field in it holds the focus, so Escape
-   * then only leaves the field, and the next Escape asks. */
-  asks?: boolean;
 }) {
   useModal(() => props.open);
-  // Escape in a focused field only leaves the field in NSH; GPUI's dialogs
-  // closed on that first Escape, so this one takes it while a field has the
-  // focus. Elsewhere Escape goes to the dialog (and to an open list in it)
-  // as usual.
-  effect(() => {
-    if (props.open && !props.asks && fieldFocused()) keymap.bind("escape", () => props.onOpenChange(false), { when: "always" });
-  });
   return (
     <BaseDialog
       open={props.open}
