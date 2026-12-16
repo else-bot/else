@@ -1,11 +1,13 @@
 //! One routine or reminder: the owner's controls on it, as the desktop's
 //! panel has them: on or off, quiet runs, retrying a failure or clearing
-//! it, and deleting.
+//! it, and deleting; its check and its recent runs, which `bot.updated`
+//! leaves out, so the open page reads them, and again when its last run
+//! changes.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use else_wire::routines::{PausedReason, Routine};
+use else_wire::routines::{LastRun, PausedReason, RecentRun, Routine};
 use nsh_core::prelude::*;
 use uuid::Uuid;
 
@@ -167,6 +169,14 @@ pub struct RoutineView {
     /// Its last run, under its schedule.
     pub last: Option<String>,
     pub task: String,
+    /// The command its check runs first, if it has one.
+    pub check: Option<String>,
+    /// "Reads from Vault: …", the entries its check reads.
+    pub check_secrets: Option<String>,
+    /// Its recent runs, newest first: when, how each ended, what it cost.
+    pub runs: Vec<String>,
+    /// Why the recent runs shown may be stale.
+    pub runs_problem: Option<String>,
     pub enabled: bool,
     pub quiet: bool,
     /// Under the switches.
@@ -209,6 +219,10 @@ fn routine_state(current: Option<&Routine>, loaded: bool) -> RoutineState {
         when,
         last: r.last_run_line().map(|(line, _)| line),
         task: r.prompt.clone(),
+        check: r.check.clone(),
+        check_secrets: r.check_secrets_line(),
+        runs: Vec::new(),
+        runs_problem: None,
         enabled: r.enabled,
         quiet: r.quiet,
         note: note(r),
@@ -237,6 +251,89 @@ fn routine_state(current: Option<&Routine>, loaded: bool) -> RoutineState {
         routine: Some(view),
         request: RequestStatus::default(),
     }
+}
+
+/// The recent runs on screen and the read that replaces them.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct RunHistory {
+    /// The routine's last run when the latest read began; another one
+    /// makes `runs` stale. `None` before the first read.
+    after: Option<Option<LastRun>>,
+    runs: Vec<RecentRun>,
+    read: Read,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Read {
+    #[default]
+    Idle,
+    Pending(Uuid),
+    Done,
+    Failed,
+}
+
+impl RunHistory {
+    /// Whether the runs shown predate `last`.
+    fn stale(&self, last: &Option<LastRun>) -> bool {
+        self.after.as_ref() != Some(last)
+    }
+
+    /// Reads again after `last`; the runs on screen stay until the answer.
+    fn reload(&mut self, last: Option<LastRun>, attempt: Uuid) {
+        self.after = Some(last);
+        self.read = Read::Pending(attempt);
+    }
+
+    /// Takes the answer to `attempt`, unless a later read replaced it.
+    /// A failure keeps the runs on screen.
+    fn answer(&mut self, attempt: Uuid, runs: Option<Vec<RecentRun>>) {
+        if self.read != Read::Pending(attempt) {
+            return;
+        }
+        match runs {
+            Some(runs) => {
+                self.runs = runs;
+                self.read = Read::Done;
+            }
+            None => self.read = Read::Failed,
+        }
+    }
+
+    fn failed(&self) -> bool {
+        self.read == Read::Failed
+    }
+}
+
+/// Reads routine `id`'s recent runs once the page shows it, and again each
+/// time its last run changes. The effect follows the last run alone, and
+/// each read belongs to the page, so a chat update neither reads again nor
+/// cancels a read under way.
+fn follow_runs(held: std::rc::Weak<Scope<OpenBot>>, bot: Uuid, id: Uuid) -> Signal<RunHistory> {
+    let history = signal(RunHistory::default());
+    let page = Owner::current();
+    let last = computed(move || {
+        let page = held.upgrade()?;
+        find_routine(&page, id).map(|routine| routine.last_run)
+    });
+    effect(move || {
+        let Some(last) = last.get() else { return };
+        if !history.with_untracked(|h| h.stale(&last)) {
+            return;
+        }
+        let Ok(server) = session::current() else {
+            return;
+        };
+        let attempt = Uuid::new_v4();
+        history.update(|h| h.reload(last, attempt));
+        let client = server.client.clone();
+        page.run(|| {
+            spawn(async move {
+                let runs = client.routine_runs(bot, id).await.ok();
+                session::try_update(history, |h| h.answer(attempt, runs));
+            });
+        });
+    });
+    history
 }
 
 fn find_routine(page: &OpenBot, id: Uuid) -> Option<Routine> {
@@ -303,9 +400,11 @@ impl BotRoutines {
     ) -> Result<Memo<RoutineState>, String> {
         let id = parse_id(&routine, "routine")?;
         let page = bot::leased(lease)?;
+        let bot = page.bot;
         let request = page.change(id);
         let held = Rc::downgrade(page.scope());
         Ok(page.page().run(move || {
+            let history = follow_runs(held.clone(), bot, id);
             computed(move || {
                 let Some(held) = held.upgrade() else {
                     return RoutineState::default();
@@ -313,6 +412,13 @@ impl BotRoutines {
                 let loaded = held.chat(|c| matches!(c, Chat::Ready(_))).unwrap_or(false);
                 let current = find_routine(&held, id);
                 let mut state = routine_state(current.as_ref(), loaded);
+                if let (Some(view), Some(routine)) = (state.routine.as_mut(), current.as_ref()) {
+                    history.with(|h| {
+                        view.runs = routine.recent_run_lines(&h.runs);
+                        view.runs_problem =
+                            h.failed().then(|| "Couldn't load recent runs.".to_owned());
+                    });
+                }
                 state.request = request.with(RequestStatus::of);
                 state
             })
@@ -445,5 +551,78 @@ mod tests {
             note(&routine(json!({}))),
             "With Only Post News, a run with nothing new stays silent."
         );
+    }
+
+    fn run(status: &str) -> RecentRun {
+        serde_json::from_value(json!({
+            "due_at": "2026-12-16T09:00:00Z", "status": status, "skip_reason": null,
+            "check": null, "duration_ms": null, "input_tokens": null, "output_tokens": null,
+            "tool_calls": null,
+        }))
+        .unwrap()
+    }
+
+    fn last(status: &str) -> Option<LastRun> {
+        serde_json::from_value(json!({
+            "due_at": "2026-12-16T09:00:00Z", "status": status, "skip_reason": null,
+            "turn_id": null, "error": null, "finished_at": null,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn the_runs_read_again_only_after_another_last_run() {
+        let mut history = RunHistory::default();
+        assert!(history.stale(&None), "never read yet");
+        history.reload(None, Uuid::new_v4());
+        assert!(!history.stale(&None));
+        assert!(history.stale(&last("completed")));
+    }
+
+    #[test]
+    fn a_reload_keeps_the_runs_shown_until_its_answer_and_ignores_an_older_one() {
+        let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut history = RunHistory::default();
+        history.reload(last("running"), first);
+        history.answer(first, Some(vec![run("running")]));
+
+        history.reload(last("completed"), second);
+        assert_eq!(history.runs, [run("running")]);
+        history.answer(first, Some(Vec::new()));
+        assert_eq!(
+            history.runs,
+            [run("running")],
+            "an answer the reload replaced"
+        );
+        history.answer(second, Some(vec![run("completed")]));
+        assert_eq!(history.runs, [run("completed")]);
+    }
+
+    #[test]
+    fn a_failed_read_keeps_the_runs_shown() {
+        let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut history = RunHistory::default();
+        history.reload(last("completed"), first);
+        history.answer(first, Some(vec![run("completed")]));
+
+        history.reload(last("completed"), second);
+        history.answer(second, None);
+        assert!(history.failed());
+        assert_eq!(history.runs, [run("completed")]);
+    }
+
+    #[test]
+    fn the_page_shows_the_check_and_the_vault_entries_it_reads() {
+        let checked = routine(json!({ "check": "gh pr list", "check_secrets": ["GH_TOKEN"] }));
+        let view = routine_state(Some(&checked), true).routine.unwrap();
+        assert_eq!(view.check.as_deref(), Some("gh pr list"));
+        assert_eq!(
+            view.check_secrets.as_deref(),
+            Some("Reads from Vault: GH_TOKEN")
+        );
+        let plain = routine_state(Some(&routine(json!({}))), true)
+            .routine
+            .unwrap();
+        assert_eq!((plain.check, plain.check_secrets), (None, None));
     }
 }

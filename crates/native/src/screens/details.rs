@@ -405,7 +405,7 @@ pub(super) fn item(
 }
 
 /// A routine's meta line, as the GPUI panel writes it: when it runs, its
-/// time zone, its own model and whether it posts only news.
+/// time zone, its own model, its check and whether it posts only news.
 pub fn routine_meta(routine: &Routine, providers: &[ProviderInfo], quiet: bool) -> Vec<String> {
     let mut meta = routine.when();
     meta.push(routine.timezone.clone());
@@ -419,6 +419,7 @@ pub fn routine_meta(routine: &Routine, providers: &[ProviderInfo], quiet: bool) 
                 .map_or_else(|| model_label(&choice.model), |m| m.label.clone()),
         );
     }
+    meta.extend(routine.check_label());
     if quiet && !reminder {
         meta.push("Quiet".to_owned());
     }
@@ -872,6 +873,13 @@ mod tests {
         assert!(
             !routine_meta(&reminder, &[], true).contains(&"Quiet".to_owned()),
             "a reminder runs once: it has no quiet runs"
+        );
+        let checked = routine(json!({
+            "check": "gh pr list", "check_secrets": ["GH_TOKEN", "SLACK"], "quiet": true,
+        }));
+        assert_eq!(
+            routine_meta(&checked, &[], true)[1..],
+            ["UTC", "Check · 2 Vault entries", "Quiet"]
         );
     }
 

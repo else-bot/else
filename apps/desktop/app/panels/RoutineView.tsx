@@ -1,5 +1,5 @@
 // One routine or reminder: when it runs, its task, its switches, Retry
-// Now, Clear Failures and Delete (`BotRoutines`).
+// Now, Clear Failures and Delete; its check and recent runs (`BotRoutines`).
 import { effect, Scroll, Text, untracked, View } from "nsh";
 import { BotRoutines, type RoutineState } from "else-native";
 import { Button } from "../ui/Button";
@@ -45,6 +45,23 @@ export function RoutineView(props: { bot: string; routine: string; onGone: () =>
                 {view().task}
               </Text>
             </Group>
+            <If when={view().check}>
+              {(check) => (
+                <Group title="Check" note={view().checkSecrets}>
+                  <Text class="select-text px-3 py-2 font-mono text-xs leading-[18px] text-foreground">{check()}</Text>
+                </Group>
+              )}
+            </If>
+            <If when={view().runsProblem}>{(problem) => <Problem text={problem()} />}</If>
+            <If when={view().runs.length > 0}>
+              <Group title="Recent runs">
+                <View>
+                  {divided(
+                    view().runs.map((line) => <Text class="px-3 py-2 text-xs text-muted-foreground">{line}</Text>),
+                  )}
+                </View>
+              </Group>
+            </If>
             <Group note={view().note}>
               <View class="px-3 py-2">
                 <Switch
