@@ -17,7 +17,8 @@
 //! transaction reserves the check's job in the bot's computer, and the
 //! caller launches it. Once the job ends, [`settle_checks`] skips the run
 //! when the check found nothing new, or queues its turn with what the
-//! check reported (see [`CheckEnd`]).
+//! check reported (see [`CheckEnd`]). [`prune_outputs`] later drops the
+//! output of runs past the routine's latest few.
 //!
 //! A reminder is a routine due once, at `run_at`. Admitting it leaves it
 //! with no due time; a run that completes deletes it, and one that fails or
@@ -57,7 +58,7 @@ pub use admit::{
 };
 pub(crate) use admit::{RunOn, queue_saved_task};
 pub(crate) use checks::stop_checks;
-pub use checks::{Check, RunningCheck, SETTLE_BATCH, running_checks, settle_checks};
+pub use checks::{Check, RunningCheck, SETTLE_BATCH, prune_outputs, running_checks, settle_checks};
 pub use recent::{RecentRun, recent_runs};
 pub(crate) use review::behind_unreviewed_run;
 pub use review::{REVIEW_ATTEMPTS, review_ended};

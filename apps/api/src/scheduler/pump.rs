@@ -33,6 +33,10 @@ pub(super) async fn all(scheduler: &Scheduler, launch: &(dyn Fn(Check) + Send + 
         routines::settle_checks(pool, registry, routines::SETTLE_BATCH).await,
     );
     logged(
+        "pruning routine check outputs",
+        routines::prune_outputs(pool).await,
+    );
+    logged(
         "settling watcher checks",
         watchers::settle_checks(pool, now, watchers::BATCH).await,
     );
