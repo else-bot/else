@@ -12,10 +12,6 @@ test("a tap on a closed row opens it", async () => {
   expect(done(app)).toBe("opened");
 });
 
-// The headless engine places views at their layout boxes, transforms aside,
-// so an open row still covers its actions there and a press on one fails as
-// covered. Screen readers reach a side's actions only while it is open, so
-// that is what the test reads.
 test("a swipe past half leaves the actions open and a tap on the row closes them", async () => {
   const app = await fixture();
   const actionsShown = () => app.accessibility("label:Mute") !== null;
@@ -26,6 +22,13 @@ test("a swipe past half leaves the actions open and a tap on the row closes them
   await app.press("label:Row");
   expect(actionsShown()).toBe(false);
   expect(done(app)).toBe("");
+});
+
+test("a tap on an open row's action runs it", async () => {
+  const app = await fixture();
+  await app.drag("label:Row", { x: -100 });
+  await app.press("label:Mute");
+  await app.waitUntil(() => done(app) === "ran mute");
 });
 
 test("a short swipe springs back and runs nothing", async () => {
