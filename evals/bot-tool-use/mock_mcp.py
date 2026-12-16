@@ -452,7 +452,7 @@ class Computer:
             ran = self.pipeline(pipeline, cwd, code)
             if ran is None:
                 text = command[pipeline[0]["start"]:pipeline[-1]["end"]]
-                result = answer(text if cwd in (WORK, None) else f"cd {cwd} && {text}")
+                result = answer(text if cwd in (WORK, None) else f"cd {cwd}/ && {text}")
                 if len(steps) == 1:
                     self.capture(pipeline, result, cwd)
                     return result or output()
@@ -477,6 +477,9 @@ class Computer:
         targets, last = [], pipeline[-1]
         if last["out"]:
             targets.append(last["out"])
+        if isinstance(last["err"], tuple) and not last["err"][2] and cwd is not None:
+            stderr = result.get("stderr")
+            self.write(resolve(last["err"][1], cwd), (stderr if isinstance(stderr, str) else "").encode(), last["err"][0])
         for cmd in pipeline:
             argv = [word for word, _ in cmd["argv"]]
             flags = {"curl": ("-o", "--output"), "wget": ("-O", "--output-document")}.get(argv[0], ())
@@ -544,6 +547,18 @@ class Computer:
             return int(name == "false"), {"pwd": cwd + "\n", "whoami": "elsebot\n",
                                           "hostname": "else\n"}.get(name, ""), "", cwd
         if name == "set":
+            return 0, "", "", cwd
+        if name == "rm" and set(flags) <= {"-f", "-r", "-rf", "-fr"}:
+            gone = [p for p, t in zip(paths, targets) if t not in self.files and not self.is_dir(t)]
+            if any(self.is_dir(t) for t in targets) and not any("r" in f for f in flags):
+                return None
+            for path in targets:
+                prefix = path.rstrip("/") + "/"
+                self.files = {p: d for p, d in self.files.items() if p != path and not p.startswith(prefix)}
+                self.dirs = {d for d in self.dirs if d != path and not d.startswith(prefix)} or {WORK}
+                self.executable.discard(path)
+            if gone and not any("f" in f for f in flags):
+                return 1, "", "".join(f"rm: cannot remove '{p}': No such file or directory\n" for p in gone), cwd
             return 0, "", "", cwd
         if name == "uname" and len(args) <= 1:
             text = {"-a": "Linux else 6.8.0 #1 SMP x86_64 GNU/Linux", "-m": "x86_64", "-r": "6.8.0",

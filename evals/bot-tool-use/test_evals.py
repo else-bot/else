@@ -1005,6 +1005,8 @@ def run(runner):
                 ("cd nodir && cat a.txt", (2, "", "sh: 1: cd: can't cd to nodir\n")),
                 ("echo secret > /dev/null; cat /dev/null; whoami; uname -m", (0, "elsebot\nx86_64\n", "")),
                 ("command -v jq whois", (1, "/usr/bin/jq\n", "")),
+                ("echo x > tmp.txt; rm tmp.txt nope; cat tmp.txt", (1, "", "rm: cannot remove 'nope': No such file or directory\n"
+                                                                     "cat: tmp.txt: No such file or directory\n")),
             ]:
                 with self.subTest(command=command):
                     when = datetime.now(timezone.utc).strftime("%b %d %H:%M")
@@ -1055,8 +1057,8 @@ def run(runner):
                 {"name": "routine_list", "result": {"next_run_at": "{day+1d}"}}])
             self.assertEqual(call("computer_run", command="sh routines/x.sh", effect="local"),
                              ({"exit_code": 0, "stdout": "NEW v2.4.0\n"}, False))
-            self.assertEqual(run("mkdir -p routines/w && cd routines/w && ./check.sh > out.txt; echo \"exit=$?\"; "
-                                 "cat out.txt; ls"), (0, "exit=0\nNEW v2.4.0\nout.txt\n", ""))
+            self.assertEqual(run("mkdir -p routines && cd routines && python3 check.py > out.txt 2> err.txt; echo \"exit=$?\"; "
+                                 "cat out.txt err.txt; ls"), (0, "exit=0\nNEW v2.4.0\nerr.txt\nout.txt\n", ""))
             self.assertEqual(run("curl -s -o /dev/null -w '%{http_code}' https://status.example.com; echo"), (0, "503\n", ""))
             self.assertEqual(run("curl -sS -o page.txt https://status.example.com && cat page.txt"), (0, "503", ""))
             self.assertEqual(run("curl -s https://example.com | jq .; echo \"$?\""), (0, "0\n", ""))
