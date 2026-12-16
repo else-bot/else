@@ -4,19 +4,21 @@
 // Enter walks to the next older match and Shift+Enter back, while the
 // field has the focus; Escape closes it. Each match the field moves to is
 // brought into the transcript (which loads the messages around it first)
-// and flashed. The search is Rust's (`Search`).
+// and flashed, and every match in the transcript is marked (`findMarks`).
+// The search is Rust's (`Search`).
 import { cleanup, computed, effect, keymap, signal, Text, untracked, View } from "nsh";
 import { Input } from "nsh/base";
 import { Chats, type FindTarget, type FindView, Search } from "else-native";
 import { message, useScope } from "else-native/scope";
 import { controlling } from "../computer";
 import { closeFind, focusComposer } from "../store";
+import { shareFind } from "./findMarks";
 import { revealMessage } from "./reveal";
 import { IconButton } from "../ui/Button";
 import { alertProblem, modalShown } from "../ui/Dialog";
 import { Icon } from "../ui/Icon";
 
-const IDLE: FindView = { label: "", canStep: false, target: null };
+const IDLE: FindView = { label: "", canStep: false, target: null, query: null };
 
 /** How long typing must pause before the search runs. */
 const DEBOUNCE_MS = 150;
@@ -30,6 +32,7 @@ export function FindBar(props: { bot: string }) {
     IDLE,
   );
   const view = computed<FindView>(() => (scope.failed() ? { ...IDLE, label: "Search failed" } : scope.state()));
+  cleanup(shareFind(bot, view));
   const query = signal("");
   const focused = signal(false);
   let timer: ReturnType<typeof setTimeout> | undefined;

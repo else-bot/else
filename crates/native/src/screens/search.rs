@@ -230,8 +230,9 @@ pub enum Finding {
     /// Waiting for the server.
     Searching,
     /// `total` matches in `hits`' messages, newest first; `current` is the
-    /// one shown, counted from the newest.
+    /// one shown, counted from the newest. `query` is what was searched.
     Found {
+        query: String,
         hits: Vec<SearchHit>,
         total: usize,
         current: usize,
@@ -264,8 +265,9 @@ pub fn step(current: usize, total: usize, older: bool) -> usize {
 
 impl Finding {
     /// What the server found for a search.
-    fn of(hits: SearchHits) -> Self {
+    fn of(query: String, hits: SearchHits) -> Self {
         Self::Found {
+            query,
             total: hits.total,
             hits: hits.hits,
             current: 0,
@@ -284,10 +286,21 @@ impl Finding {
         }
     }
 
-    /// The message of the match shown.
-    pub fn target(&self) -> Option<SearchHit> {
+    /// The message of the match shown, and which of its matches it is,
+    /// counted from its end.
+    pub fn target(&self) -> Option<(SearchHit, usize)> {
         match self {
-            Self::Found { hits, current, .. } => locate(hits, *current).map(|(hit, _)| hit),
+            Self::Found { hits, current, .. } => locate(hits, *current),
+            _ => None,
+        }
+    }
+
+    /// What was searched, while something matched.
+    fn query(&self) -> Option<&str> {
+        match self {
+            Self::Found {
+                query, total: 1.., ..
+            } => Some(query),
             _ => None,
         }
     }
@@ -311,6 +324,9 @@ pub struct FindTarget {
     pub item: String,
     /// Where that message is in the chat.
     pub seq: f64,
+    /// Which of that message's matches it is, counted from its end, as the
+    /// server counts them newest first.
+    pub from_end: f64,
     /// Changes with each step, so stepping back to the same message
     /// shows it again.
     pub step: u32,
@@ -325,6 +341,34 @@ pub struct FindView {
     pub can_step: bool,
     /// The match to show.
     pub target: Option<FindTarget>,
+    /// What was searched, while something matched: the transcript marks
+    /// its matches (`Search.matches`).
+    pub query: Option<String>,
+}
+
+/// A range of a message's plain text, in UTF-16 code units as JS strings
+/// index it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, JsObject)]
+pub struct TextRange {
+    pub start: f64,
+    pub end: f64,
+}
+
+/// Where `query` shows in `text`, matched as the server matches a search
+/// (case, accents and width folded), in UTF-16 code units.
+pub fn matches(query: &str, text: &str) -> Vec<TextRange> {
+    let Some(needle) = else_plain_text::find::Needle::new(query) else {
+        return Vec::new();
+    };
+    let utf16 = |byte: usize| text[..byte].encode_utf16().count() as f64;
+    needle
+        .find(text)
+        .into_iter()
+        .map(|range| TextRange {
+            start: utf16(range.start),
+            end: utf16(range.end),
+        })
+        .collect()
 }
 
 impl FindView {
@@ -332,11 +376,13 @@ impl FindView {
         Self {
             label: finding.label(),
             can_step: matches!(finding, Finding::Found { total: 1.., .. }),
-            target: finding.target().map(|hit| FindTarget {
+            target: finding.target().map(|(hit, from_end)| FindTarget {
                 item: hit.item_id.to_string(),
                 seq: hit.seq as f64,
+                from_end: from_end as f64,
                 step: steps,
             }),
+            query: finding.query().map(str::to_owned),
         }
     }
 }
@@ -488,8 +534,8 @@ impl Search {
         finding.set(Finding::Searching);
         page.owner().run(|| {
             spawn(async move {
-                let found = match server.client.clone().search(bot, wanted).await {
-                    Ok(hits) => Finding::of(hits),
+                let found = match server.client.clone().search(bot, wanted.clone()).await {
+                    Ok(hits) => Finding::of(wanted, hits),
                     Err(_) => Finding::Failed,
                 };
                 if round.try_get() == Some(this) {
@@ -503,6 +549,12 @@ impl Search {
             })
         });
         Ok(())
+    }
+
+    /// Where `query` shows in a message's plain text
+    /// (`TextView.plainText`), as the server counts it.
+    pub fn matches(query: String, text: String) -> Vec<TextRange> {
+        matches(&query, &text)
     }
 
     /// Shows the next match toward older messages, or toward newer ones,
@@ -686,20 +738,23 @@ mod tests {
 
     #[test]
     fn enter_walks_to_older_matches_and_wraps_and_shift_enter_back() {
-        let mut found = Finding::of(SearchHits {
-            total: 3,
-            hits: vec![hit_of(9, 2), hit_of(5, 1)],
-        });
+        let mut found = Finding::of(
+            "x".into(),
+            SearchHits {
+                total: 3,
+                hits: vec![hit_of(9, 2), hit_of(5, 1)],
+            },
+        );
         assert_eq!(found.label(), "1 of 3");
-        assert_eq!(found.target().map(|h| h.seq), Some(9));
+        assert_eq!(found.target().map(|(h, _)| h.seq), Some(9));
         assert!(found.step(true));
         assert_eq!(
-            (found.label().as_str(), found.target().map(|h| h.seq)),
+            (found.label().as_str(), found.target().map(|(h, _)| h.seq)),
             ("2 of 3", Some(9))
         );
         assert!(found.step(true));
         assert_eq!(
-            (found.label().as_str(), found.target().map(|h| h.seq)),
+            (found.label().as_str(), found.target().map(|(h, _)| h.seq)),
             ("3 of 3", Some(5))
         );
         assert!(found.step(true));
@@ -717,11 +772,44 @@ mod tests {
     }
 
     #[test]
+    fn a_match_is_marked_as_the_server_counts_it_in_js_string_offsets() {
+        let range = |start: f64, end: f64| TextRange { start, end };
+        // The emoji is two UTF-16 units: the second match starts at 8, not 9.
+        assert_eq!(
+            matches("cafe", "Café 🗺 CAFÉ"),
+            [range(0.0, 4.0), range(8.0, 12.0)]
+        );
+        assert_eq!(matches("  ", "anything"), []);
+    }
+
+    #[test]
+    fn the_field_names_the_match_within_its_message_and_what_was_searched() {
+        let mut found = Finding::of(
+            "plan".into(),
+            SearchHits {
+                total: 3,
+                hits: vec![hit_of(9, 2), hit_of(5, 1)],
+            },
+        );
+        let view = FindView::of(&found, 0);
+        assert_eq!(view.query.as_deref(), Some("plan"));
+        assert_eq!(view.target.map(|t| t.from_end), Some(0.0));
+        found.step(true);
+        assert_eq!(
+            FindView::of(&found, 1).target.map(|t| t.from_end),
+            Some(1.0)
+        );
+    }
+
+    #[test]
     fn nothing_to_step_through_stays_put() {
-        let mut none = Finding::of(SearchHits {
-            total: 0,
-            hits: vec![],
-        });
+        let mut none = Finding::of(
+            "x".into(),
+            SearchHits {
+                total: 0,
+                hits: vec![],
+            },
+        );
         assert!(!none.step(true));
         assert_eq!(none.label(), "No matches");
         assert_eq!(none.target(), None);

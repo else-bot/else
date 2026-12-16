@@ -1164,6 +1164,7 @@ dependencies = [
  "base64 0.23.1",
  "chrono",
  "else-client",
+ "else-plain-text",
  "else-tailnet",
  "else-wire",
  "futures-util",
@@ -1184,6 +1185,14 @@ dependencies = [
  "url",
  "uuid",
  "xkeysym",
+]
+
+[[package]]
+name = "else-plain-text"
+version = "0.0.30"
+dependencies = [
+ "markdown",
+ "unicode-normalization",
 ]
 
 [[package]]

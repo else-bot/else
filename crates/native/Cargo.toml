@@ -14,6 +14,7 @@ keywords = ["nshm"]
 base64 = "0.23.1"
 else-client = { path = "../client" }
 else-tailnet = { path = "../tailnet" }
+else-plain-text = { path = "../plain-text" }
 else-wire = { path = "../wire" }
 nsh-core = "0.10.0"
 nsh-extra = { version = "0.10.0", features = ["share"] }
