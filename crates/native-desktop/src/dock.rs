@@ -1,5 +1,5 @@
 //! The app icon's badge in the macOS Dock and Cmd+Tab switcher. NSH's
-//! `Notifications.setBadge` takes only a count (NSH 0.9.0 still), while
+//! `Notifications.setBadge` takes only a count (NSH 0.10.0 still), while
 //! the desktop shows `!` beside it when something waits on the owner, so
 //! the label is set on the Dock tile directly.
 

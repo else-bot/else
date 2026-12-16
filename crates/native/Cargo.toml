@@ -15,9 +15,9 @@ base64 = "0.23.1"
 else-client = { path = "../client" }
 else-tailnet = { path = "../tailnet" }
 else-wire = { path = "../wire" }
-nsh-core = "0.9.0"
-nsh-extra = { version = "0.9.0", features = ["share"] }
-nsh-oauth2 = "0.2.0"
+nsh-core = "0.10.0"
+nsh-extra = { version = "0.10.0", features = ["share"] }
+nsh-oauth2 = "0.3.0"
 url = "2.5.8"
 futures-util = "0.3.34"
 image = { version = "0.25.10", default-features = false, features = ["png"] }

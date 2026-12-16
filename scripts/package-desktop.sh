@@ -47,8 +47,9 @@ if [[ -z $nsh ]]; then
   nsh=$HOME/.nsh-$want/bin/nsh
 fi
 case $(uname -s) in
-  Darwin) target=macos runner=else.bot.app/Contents/MacOS/elsebot ;;
-  Linux) target=linux runner=else.bot/elsebot ;;
+  # NSH 0.10 leaves a macOS package unsigned unless told to sign it.
+  Darwin) target=macos runner=else.bot.app/Contents/MacOS/elsebot sign=(--sign -) ;;
+  Linux) target=linux runner=else.bot/elsebot sign=() ;;
   *) echo "the desktop packages only on macOS and Linux" >&2; exit 1 ;;
 esac
 staging=$OUT.new.$$
@@ -56,7 +57,7 @@ trap 'rm -rf "$staging"' EXIT
 (cd "$ROOT/apps/desktop" &&
   PATH="$(dirname "$nsh"):$HOME/.cargo/bin:$PATH" CARGO_INCREMENTAL=0 \
   CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$ROOT/.else-dev/desktop-build} \
-  "$nsh" package --target "$target" -o "$staging") >&2
+  "$nsh" package --target "$target" "${sign[@]}" -o "$staging") >&2
 [[ -x $staging/$runner ]] || { echo "nsh package produced no $runner in $staging" >&2; exit 1; }
 rm -rf "$OUT"
 mv "$staging" "$OUT"

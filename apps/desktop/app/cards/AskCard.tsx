@@ -17,7 +17,7 @@ export function AskCard(props: { bot: string; ask: AskItem }) {
   // Made again only for another card, as a reused cell shows; an update of
   // this one reaches it through its props. A settled card's line can go
   // before its view does: it keeps the last card meanwhile.
-  const ask = computed<AskItem>((previous) => props.ask ?? previous!);
+  const ask = computed<AskItem>((previous?: AskItem) => props.ask ?? previous!);
   const shape = computed(() => (ask() ? `${ask().kind}:${ask().key}` : ""));
   return <View>{() => (shape() ? untracked(() => card(props.bot, ask)) : null)}</View>;
 }
