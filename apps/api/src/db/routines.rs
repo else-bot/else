@@ -55,7 +55,7 @@ pub use admit::{
 };
 pub(crate) use admit::{RunOn, queue_saved_task};
 pub(crate) use checks::stop_checks;
-pub use checks::{Check, SETTLE_BATCH, settle_checks};
+pub use checks::{Check, RunningCheck, SETTLE_BATCH, running_checks, settle_checks};
 pub(crate) use review::behind_unreviewed_run;
 pub use review::{REVIEW_ATTEMPTS, review_ended};
 

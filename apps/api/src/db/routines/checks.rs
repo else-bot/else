@@ -114,12 +114,78 @@ pub(super) async fn admit_check(
     .await?;
     events::bot_updated(&mut tx, bot_id).await?;
     tx.commit().await?;
+    // The check's else-mcp spool, named after its job, is made before the
+    // job starts, and the API serves it while the job runs, also after a
+    // restart. The check removes it on exit unless a call is in it. Without
+    // one, else-mcp fails at once.
+    let spool = computers
+        .and_then(|c| c.project_mounts(bot_id).ok())
+        .and_then(|mounts| mounts.into_iter().next())
+        .map(|mount| crate::mcp::spool_dir(&mount.host, &job_id.to_string(), false));
+    let command = match spool {
+        Some(Ok(_)) => format!(
+            "{}trap 'rmdir \"$ELSE_MCP_DIR\" 2>/dev/null' EXIT\n{}",
+            crate::mcp::spool_export(&job_id.to_string()),
+            check.command()
+        ),
+        Some(Err(error)) => {
+            tracing::warn!(%error, "a routine check's else-mcp spool could not be made");
+            check.command().to_owned()
+        }
+        None => check.command().to_owned(),
+    };
     Ok(Admit::Checking(Check {
         bot_id,
         job_id,
-        command: check.command().to_owned(),
+        command,
         secrets: check.secrets().to_vec(),
     }))
+}
+
+/// A routine's check job that runs, and so may make local shared MCP calls
+/// through `else-mcp` for its run.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct RunningCheck {
+    pub bot_id: Uuid,
+    pub conversation_id: Uuid,
+    pub routine_id: Uuid,
+    pub run_id: Uuid,
+    pub job_id: Uuid,
+}
+
+/// The run still awaits this check, which runs, for a routine that
+/// exists, of an active bot that is not stopping. Stop and deletion skip
+/// the run in their own transactions, so a check read after them is not
+/// live.
+const LIVE: &str = "rr.check_job_id = j.id AND j.status = 'running' AND r.deleted_at IS NULL
+    AND b.status = 'active' AND NOT b.cancel_pending";
+
+/// Every routine check job that runs now.
+pub async fn running_checks(pool: &SqlitePool) -> Result<Vec<RunningCheck>, sqlx::Error> {
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT r.bot_id, r.conversation_id, r.id AS routine_id, rr.id AS run_id,
+                j.id AS job_id
+         FROM routine_runs rr JOIN routines r ON r.id = rr.routine_id
+         JOIN bots b ON b.id = r.bot_id JOIN guest_jobs j ON j.id = rr.check_job_id
+         WHERE {UNSETTLED} AND {LIVE}"
+    )))
+    .fetch_all(pool)
+    .await
+}
+
+impl RunningCheck {
+    /// Whether it still acts for its run; see [`LIVE`].
+    pub async fn live(&self, pool: &SqlitePool) -> Result<bool, sqlx::Error> {
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT EXISTS (SELECT 1 FROM routine_runs rr JOIN routines r ON r.id = rr.routine_id
+                 JOIN bots b ON b.id = r.bot_id JOIN guest_jobs j ON j.id = ?2
+                 WHERE rr.id = ?1 AND {UNSETTLED} AND {LIVE})"
+        )))
+        .bind(self.run_id)
+        .bind(self.job_id)
+        .fetch_one(pool)
+        .await
+    }
 }
 
 /// A Vault entry in `secrets` that no longer exists, if any.

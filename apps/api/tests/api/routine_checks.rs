@@ -558,3 +558,52 @@ async fn a_check_whose_output_fills_its_share_points_the_turn_at_the_whole_outpu
         text.len()
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_may_make_mcp_calls_only_while_its_run_awaits_it() {
+    use else_api::db::routines::{RunningCheck, running_checks};
+    for ends in ["stop", "delete"] {
+        let s = setup("./new-leads.sh").await;
+        let (run, job) = checking(&s).await;
+        let listed = running_checks(&s.h.app.db.pool).await.unwrap();
+        assert_eq!(
+            listed,
+            vec![RunningCheck {
+                bot_id: s.bot.parse().unwrap(),
+                conversation_id: listed[0].conversation_id,
+                routine_id: s.routine,
+                run_id: run,
+                job_id: job,
+            }]
+        );
+        let check = &listed[0];
+        assert!(check.live(&s.h.app.db.pool).await.unwrap());
+
+        let ended = match ends {
+            "stop" => {
+                s.h.app
+                    .owner(
+                        "POST",
+                        &format!("/v1/bots/{}/cancel", s.bot),
+                        Some(json!({ "request_id": Uuid::new_v4() })),
+                    )
+                    .await
+            }
+            _ => {
+                s.h.app
+                    .owner(
+                        "DELETE",
+                        &format!("/v1/bots/{}/routines/{}", s.bot, s.routine),
+                        None,
+                    )
+                    .await
+            }
+        };
+        assert!(ended.status.is_success(), "{ends}: {}", ended.body);
+        assert!(
+            !check.live(&s.h.app.db.pool).await.unwrap(),
+            "after {ends}, its calls are refused"
+        );
+        assert_eq!(running_checks(&s.h.app.db.pool).await.unwrap(), vec![]);
+    }
+}
