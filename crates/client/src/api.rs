@@ -12,7 +12,7 @@ use std::time::Duration;
 use else_wire::notices::{NoticeResponse, OwnerNotice};
 use else_wire::outgoing::{DraftResponse, OutgoingDraft};
 use else_wire::questions::QuestionAnswer;
-use else_wire::routines::{Routine, RoutineEnvelope};
+use else_wire::routines::{RecentRun, Routine, RoutineEnvelope, RoutineRuns};
 use else_wire::rules::RulesFile;
 use else_wire::settings::{
     BotProfile, BotProfileEnvelope, Capabilities, ErrorBody, Onboarded, ProfileChoice,
@@ -970,6 +970,21 @@ impl Client {
             Some(json!({ "version": version, "expected_version": expected })),
         )
         .await
+    }
+
+    /// A routine's latest runs, newest first. Empty for a routine that is
+    /// gone, and from a server older than the route.
+    pub async fn routine_runs(
+        self: Arc<Self>,
+        bot: Uuid,
+        routine: Uuid,
+    ) -> Result<Vec<RecentRun>, ClientError> {
+        let path = format!("/v1/bots/{bot}/routines/{routine}/runs");
+        match self.call::<RoutineRuns>(Method::GET, path, None).await {
+            Ok(found) => Ok(found.runs),
+            Err(ClientError::Api { status: 404, .. }) => Ok(Vec::new()),
+            Err(err) => Err(err),
+        }
     }
 
     /// Forget a routine's failed runs. Repeating it is a no-op.

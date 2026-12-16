@@ -13,7 +13,7 @@ use axum::http::StatusCode;
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use chrono::Utc;
-use else_wire::routines::{Routine as WireRoutine, RoutineEnvelope, Routines};
+use else_wire::routines::{Routine as WireRoutine, RoutineEnvelope, RoutineRuns, Routines};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -34,7 +34,9 @@ use crate::grants::Grant;
 
 pub fn routes() -> Routes {
     Routes {
-        open: Router::new().route("/bots/{bot_id}/routines", get(owner_list)),
+        open: Router::new()
+            .route("/bots/{bot_id}/routines", get(owner_list))
+            .route("/bots/{bot_id}/routines/{routine_id}/runs", get(owner_runs)),
         gated: Router::new()
             .route(
                 "/bots/{bot_id}/routines/{routine_id}",
@@ -101,6 +103,27 @@ async fn owner_list(
     tx.commit().await?;
     Ok(Json(Routines {
         routines: list.iter().map(WireRoutine::from).collect(),
+    }))
+}
+
+/// A routine's latest runs, which the list leaves out so each `bot.updated`
+/// stays small.
+async fn owner_runs(
+    State(state): State<Arc<AppState>>,
+    ApiPath((bot_id, routine_id)): ApiPath<(Uuid, Uuid)>,
+) -> Result<Json<RoutineRuns>, ApiError> {
+    let mut tx = state.db.begin().await?;
+    match bots::status(&mut *tx, bot_id).await? {
+        None => return Err(ApiError::not_found()),
+        Some(BotStatus::Active) => {}
+        Some(_) => return Err(super::turns::bot_deleted()),
+    }
+    let runs = routines::recent_runs(&mut tx, bot_id, routine_id)
+        .await?
+        .ok_or_else(ApiError::not_found)?;
+    tx.commit().await?;
+    Ok(Json(RoutineRuns {
+        runs: runs.iter().map(Into::into).collect(),
     }))
 }
 

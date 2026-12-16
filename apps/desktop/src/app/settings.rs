@@ -22,7 +22,8 @@ use gpui_kit::*;
 use identity::Details;
 use model::ModelState;
 use routines::RoutineChange;
-use std::collections::HashMap;
+use routines::runs::RunHistory;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use triggers::TriggerChange;
 use uuid::Uuid;
@@ -46,6 +47,10 @@ pub(super) struct BotPanel {
     /// The one-click switch to the newer model of the bot's family.
     model_upgrade: Request<()>,
     routines: HashMap<Uuid, Request<RoutineChange>>,
+    /// Recent runs read for routine cards, kept after a card closes.
+    routine_runs: HashMap<Uuid, RunHistory>,
+    /// Routines whose card is open.
+    open_routine_cards: HashSet<Uuid>,
     /// Trigger changes by `TriggerSource::key`.
     triggers: HashMap<Uuid, Request<TriggerChange>>,
     watcher_stops: HashMap<Uuid, WatcherStop>,
@@ -189,6 +194,8 @@ impl BotPanel {
             model: ModelState::Loading(Uuid::nil()),
             model_upgrade: Request::Idle,
             routines: HashMap::new(),
+            routine_runs: HashMap::new(),
+            open_routine_cards: HashSet::new(),
             triggers: HashMap::new(),
             watcher_stops: HashMap::new(),
             open_watcher_log: None,
@@ -210,6 +217,7 @@ impl BotPanel {
             self.width = width;
         }
         self.inputs = inputs;
+        self.sync_routine_runs(cx);
         self.sync_watcher_clock(cx);
         cx.notify();
     }

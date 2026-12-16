@@ -183,26 +183,28 @@ async fn last_run(app: &TestApp, bot: &str) -> Value {
     reply.body["routines"][0]["last_run"].clone()
 }
 
-/// The routine's runs as the owner's list shows them, newest first.
-async fn recent_runs(app: &TestApp, bot: &str) -> Vec<Value> {
-    let reply = app
-        .owner("GET", &format!("/v1/bots/{bot}/routines"), None)
-        .await;
+/// The routine's runs as the owner reads them, newest first.
+async fn recent_runs(s: &Setup) -> Vec<Value> {
+    let reply =
+        s.h.app
+            .owner("GET", &runs_path(&s.bot, s.routine), None)
+            .await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
-    reply.body["routines"][0]["recent_runs"]
-        .as_array()
-        .unwrap()
-        .clone()
+    reply.body["runs"].as_array().unwrap().clone()
 }
 
-/// One run as the owner's list shows it.
-async fn shown_run(app: &TestApp, bot: &str, run: Uuid) -> Value {
+fn runs_path(bot: &str, routine: Uuid) -> String {
+    format!("/v1/bots/{bot}/routines/{routine}/runs")
+}
+
+/// One run as the owner reads it.
+async fn shown_run(s: &Setup, run: Uuid) -> Value {
     let due: DateTime<Utc> = sqlx::query_scalar("SELECT due_at FROM routine_runs WHERE id = ?1")
         .bind(run)
-        .fetch_one(&app.db.pool)
+        .fetch_one(&s.h.app.db.pool)
         .await
         .unwrap();
-    recent_runs(app, bot)
+    recent_runs(s)
         .await
         .into_iter()
         .find(|shown| shown["due_at"].as_str().and_then(|at| at.parse().ok()) == Some(due))
@@ -266,7 +268,7 @@ async fn a_check_that_prints_nothing_skips_the_run_without_waking_the_model() {
             .is_some_and(|ms| ms >= 0),
         "{shown}"
     );
-    let recent = recent_runs(&s.h.app, &s.bot).await;
+    let recent = recent_runs(&s).await;
     assert_eq!(recent.len(), 1, "{recent:?}");
     assert_eq!(
         (
@@ -287,6 +289,78 @@ async fn a_check_that_prints_nothing_skips_the_run_without_waking_the_model() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_bot_update_carries_only_the_last_run_and_the_owner_reads_the_rest() {
+    let s = setup("./new-leads.sh").await;
+    let (first, job) = checking(&s).await;
+    check_ends(&s, job, "done 0\n").await;
+    settled(&s.h.app, first).await;
+    make_due(&s.h.app, s.routine).await;
+    let second = common::until(
+        "admitted the second run",
+        common::poll(|| async {
+            let all = runs(&s.h.app, s.routine).await;
+            (all.len() == 2).then(|| all[1].clone())
+        }),
+    )
+    .await;
+    check_ends(&s, second.check_job_id.unwrap(), "done 0\n").await;
+    settled(&s.h.app, second.id).await;
+
+    let due: Vec<DateTime<Utc>> =
+        sqlx::query_scalar("SELECT due_at FROM routine_runs WHERE routine_id = ?1 ORDER BY due_at")
+            .bind(s.routine)
+            .fetch_all(&s.h.app.db.pool)
+            .await
+            .unwrap();
+    let [first_due, second_due] = [0, 1].map(|i| json!(due[i]).to_string());
+    let update: String = sqlx::query_scalar(
+        "SELECT data FROM bot_events WHERE bot_id = ?1 AND kind = 'bot.updated'
+         ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(s.bot.parse::<Uuid>().unwrap())
+    .fetch_one(&s.h.app.db.pool)
+    .await
+    .unwrap();
+    assert!(update.contains(&second_due), "{update}");
+    assert!(
+        !update.contains(first_due.as_str()),
+        "an earlier run: {update}"
+    );
+    assert_eq!(recent_runs(&s).await.len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_owner_reads_a_current_routines_runs() {
+    let s = setup("./new-leads.sh").await;
+    let path = runs_path(&s.bot, s.routine);
+    let (turn, token) = s.h.running(&s.bot, GATE).await;
+    let bot = s.h.app.call("GET", &path, None, Some(&token)).await;
+    assert_eq!(bot.status, StatusCode::FORBIDDEN, "the bot's own token");
+    s.h.release(turn).await;
+    let other = s.h.app.create_bot("Echo").await;
+    let elsewhere =
+        s.h.app
+            .owner("GET", &runs_path(&other, s.routine), None)
+            .await;
+    assert_eq!(
+        elsewhere.status,
+        StatusCode::NOT_FOUND,
+        "another bot's routine"
+    );
+    let deleted =
+        s.h.app
+            .owner(
+                "DELETE",
+                &format!("/v1/bots/{}/routines/{}", s.bot, s.routine),
+                None,
+            )
+            .await;
+    assert!(deleted.status.is_success(), "{}", deleted.body);
+    let gone = s.h.app.owner("GET", &path, None).await;
+    assert_eq!(gone.status, StatusCode::NOT_FOUND, "a deleted routine");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_woken_run_records_its_check_tokens_tool_calls_and_duration() {
     let s = setup_full(
         "./new-leads.sh",
@@ -295,7 +369,7 @@ async fn a_woken_run_records_its_check_tokens_tool_calls_and_duration() {
     )
     .await;
     let (run, job) = checking(&s).await;
-    let recent = recent_runs(&s.h.app, &s.bot).await;
+    let recent = recent_runs(&s).await;
     assert_eq!(
         (
             recent[0]["check"]["outcome"].as_str(),
@@ -308,7 +382,7 @@ async fn a_woken_run_records_its_check_tokens_tool_calls_and_duration() {
     check_ends(&s, job, "done 0\n2 new leads\n").await;
     let turn = settled(&s.h.app, run).await.turn_id.unwrap();
     s.h.app.wait_turn(turn, &["completed"]).await;
-    let recent = recent_runs(&s.h.app, &s.bot).await;
+    let recent = recent_runs(&s).await;
     assert_eq!(
         (
             recent[0]["status"].as_str(),
@@ -333,7 +407,7 @@ async fn a_failed_run_shows_its_failed_check_time_and_no_reported_tokens() {
     check_ends(&s, job, "done 6\ncurl: (6) Could not resolve host\n").await;
     let turn = settled(&s.h.app, run).await.turn_id.unwrap();
     s.h.app.wait_turn(turn, &["failed"]).await;
-    let shown = shown_run(&s.h.app, &s.bot, run).await;
+    let shown = shown_run(&s, run).await;
     assert_eq!(
         (shown["status"].as_str(), shown["check"]["outcome"].as_str()),
         (Some("failed"), Some("failed"))
@@ -478,7 +552,7 @@ async fn a_check_whose_exit_status_cannot_be_read_wakes_the_run_as_unknown() {
     assert!(text.contains("unknown outcome"), "{text}");
     assert!(text.contains("new lead"), "{text}");
     assert_eq!(
-        recent_runs(&s.h.app, &s.bot).await[0]["check"]["outcome"],
+        recent_runs(&s).await[0]["check"]["outcome"],
         "unknown",
         "neither a pass nor a failure"
     );

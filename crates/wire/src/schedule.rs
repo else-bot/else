@@ -239,11 +239,10 @@ impl Routine {
             .then(|| format!("Reads from Vault: {}", self.check_secrets.join(", ")))
     }
 
-    /// Each recent run on one line, newest first: when it was due, how it
+    /// Each of `runs` on one line, in order: when it was due, how it
     /// ended, and what it cost.
-    pub fn recent_run_lines(&self) -> Vec<String> {
-        self.recent_runs
-            .iter()
+    pub fn recent_run_lines(&self, runs: &[RecentRun]) -> Vec<String> {
+        runs.iter()
             .map(|run| recent_run_line(run, &self.timezone))
             .collect()
     }
@@ -452,7 +451,7 @@ pub fn webhook_pace(minutes: i64) -> String {
 mod tests {
     use super::{describe_cron, describe_hours};
     use super::{watcher_deadline, watcher_last_check, watcher_next};
-    use crate::routines::{ActiveHours, Routine, Watcher};
+    use crate::routines::{ActiveHours, RecentRun, Routine, Watcher};
     use serde_json::json;
 
     #[test]
@@ -776,7 +775,9 @@ mod tests {
             "id": uuid::Uuid::nil(), "name": "Leads", "prompt": "p",
             "cron": "0 9 * * *", "timezone": "Europe/Paris", "enabled": true,
             "next_run_at": null, "updated_at": "2026-11-08T03:00:00Z", "last_run": null,
-            "recent_runs": [
+        }))
+        .unwrap();
+        let runs: Vec<RecentRun> = serde_json::from_value(json!([
                 { "due_at": "2026-11-10T08:00:00Z", "status": "completed", "skip_reason": null,
                   "check": { "outcome": "found", "duration_ms": 2_300 }, "duration_ms": 192_400, "input_tokens": 24_310,
                   "output_tokens": 850, "tool_calls": 7 },
@@ -789,11 +790,10 @@ mod tests {
                 { "due_at": "2026-11-07T08:00:00Z", "status": "skipped",
                   "skip_reason": "queue_full", "check": null, "duration_ms": 0,
                   "input_tokens": 0, "output_tokens": 0, "tool_calls": 0 },
-            ],
-        }))
+        ]))
         .unwrap();
         assert_eq!(
-            routine.recent_run_lines(),
+            routine.recent_run_lines(&runs),
             [
                 "Tue 10 Nov, 09:00 · Completed · check found work in 2s · 3m 12s \
                  · 24.3k in, 850 out tokens · 7 tool calls",

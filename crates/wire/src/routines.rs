@@ -177,9 +177,6 @@ pub struct Routine {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub last_run: Option<LastRun>,
-    /// The latest runs, newest first. Empty from older servers.
-    #[serde(default)]
-    pub recent_runs: Vec<RecentRun>,
     /// Consecutive failed runs the owner has not dismissed.
     #[serde(default)]
     pub failed_runs: i64,
@@ -209,6 +206,12 @@ pub struct RoutineEnvelope {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Routines {
     pub routines: Vec<Routine>,
+}
+
+/// A routine's latest runs, newest first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoutineRuns {
+    pub runs: Vec<RecentRun>,
 }
 
 /// A bot's webhook. An authenticated call wakes the bot with `prompt` at
