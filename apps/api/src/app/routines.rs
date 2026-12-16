@@ -14,7 +14,7 @@ use super::providers::Profile;
 
 mod check;
 
-pub use check::{AfterCheck, CheckEnd, CheckSkip, RoutineCheck, run_prompt};
+pub use check::{AfterCheck, CheckEnd, CheckSkip, RoutineCheck, missing_secret_note, run_prompt};
 
 pub const MAX_NAME_CHARS: usize = 80;
 pub const MAX_PROMPT_BYTES: usize = 8_000;
@@ -39,6 +39,15 @@ pub enum InvalidRoutine {
     Check,
     #[error("check must be at most 8000 bytes")]
     CheckTooLarge,
+    #[error("check_secrets must name at most 4 distinct Vault entries, each a lowercase name")]
+    CheckSecrets,
+    #[error("check_secrets needs a check; pass check too")]
+    SecretsWithoutCheck,
+    #[error(
+        "check_secrets names {0}, which is not a Vault entry; search computer_secrets, or ask the \
+         owner with request_secret"
+    )]
+    UnknownSecret(String),
     #[error("text must not contain NUL characters")]
     Nul,
     #[error(

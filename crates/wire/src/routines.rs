@@ -107,6 +107,9 @@ pub struct Routine {
     #[serde(default)]
     pub prompt_revision: i64,
     pub check: Option<String>,
+    /// Vault entries the check gets in its environment.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub check_secrets: Vec<String>,
     pub cron: String,
     /// When a reminder runs once; `None` for a routine on a cron schedule.
     #[serde(default)]

@@ -24,32 +24,52 @@ struct Setup {
 }
 
 async fn setup(check: &str) -> Setup {
+    setup_with(check, None).await
+}
+
+const TOKEN: &str = "crm-7f3a9c21-token";
+
+/// A routine whose check gets the Vault entry `crm`, saved first, when
+/// `secrets` is set.
+async fn setup_with(check: &str, secrets: Option<Value>) -> Setup {
     let db = Arc::new(TestDb::migrated().await);
     else_api::db::installation::setup(&db.pool).await.unwrap();
     let guest = Arc::new(Guest::new());
-    let manager = Arc::new(ComputerManager::new(
-        db.pool.clone(),
-        guest.clone(),
-        ComputerConfig {
-            idle_after: Duration::from_secs(3600),
-            ..ComputerConfig::default()
-        },
-    ));
+    let key = Arc::new(else_api::credentials::SecretKey::parse(common::SECRET_KEY).unwrap());
+    let manager = Arc::new(
+        ComputerManager::new(
+            db.pool.clone(),
+            guest.clone(),
+            ComputerConfig {
+                idle_after: Duration::from_secs(3600),
+                ..ComputerConfig::default()
+            },
+        )
+        .with_secret_key(key),
+    );
     manager.reconcile_startup().await.unwrap();
     let h = harness(TestApp::builder().db(db).computers(manager.clone())).await;
     let app = &h.app;
     let bot = app.create_bot("Scout").await;
+    if secrets.is_some() {
+        let saved = app
+            .owner(
+                "PUT",
+                "/v1/task-secrets/crm",
+                Some(json!({ "env": { "CRM_TOKEN": TOKEN } })),
+            )
+            .await;
+        assert!(saved.status.is_success(), "{}", saved.body);
+    }
     let (turn, token) = h
         .running(&bot, &format!("{GATE} Watch for new leads every morning."))
         .await;
-    let created = tool(
-        app,
-        &token,
-        "routine_create",
-        json!({ "name": "Leads", "prompt": PROMPT, "check": check, "cron": YEARLY,
-                "timezone": "UTC", "active_hours": "always" }),
-    )
-    .await;
+    let mut args = json!({ "name": "Leads", "prompt": PROMPT, "check": check, "cron": YEARLY,
+                           "timezone": "UTC", "active_hours": "always" });
+    if let Some(secrets) = secrets {
+        args["check_secrets"] = secrets;
+    }
+    let created = tool(app, &token, "routine_create", args).await;
     created.ok();
     assert_eq!(created.result["routine"]["check"], check);
     let routine = created.result["routine"]["id"]
@@ -397,4 +417,120 @@ async fn deleting_a_routine_settles_its_checking_run_and_stops_the_check() {
         },
     )
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_gets_its_vault_entry_and_its_output_reaches_the_turn_masked() {
+    use base64::Engine;
+    let s = setup_with("./new-leads.sh", Some(json!(["crm"]))).await;
+    assert_eq!(
+        last_routine(&s.h.app, &s.bot).await["check_secrets"],
+        json!(["crm"])
+    );
+    let (run, job) = checking(&s).await;
+    let (args, input) = s.guest.launches().pop().expect("the check launched");
+    let encoded = base64::engine::general_purpose::STANDARD.encode(TOKEN);
+    assert!(
+        String::from_utf8_lossy(&input).contains(&format!("CRM_TOKEN {encoded}")),
+        "the check gets the entry's variable"
+    );
+    assert!(args.iter().all(|a| !a.contains(TOKEN)), "never an argument");
+
+    check_ends(&s, job, &format!("done 0\nACME, fetched with {TOKEN}\n")).await;
+    let run = settled(&s.h.app, run).await;
+    let text = task_text(&s.h.app, run.turn_id.expect("the output wakes the run")).await;
+    assert!(
+        text.contains("ACME, fetched with [secret CRM_TOKEN]") && !text.contains(TOKEN),
+        "{text}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_whose_vault_entry_was_deleted_wakes_the_run_with_why_instead_of_running() {
+    let s = setup_with("./new-leads.sh", Some(json!(["crm"]))).await;
+    let deleted = s.h.app.owner("DELETE", "/v1/task-secrets/crm", None).await;
+    assert!(deleted.status.is_success(), "{}", deleted.body);
+
+    make_due(&s.h.app, s.routine).await;
+    let run = common::until(
+        "admitted the run",
+        common::poll(|| async { runs(&s.h.app, s.routine).await.into_iter().last() }),
+    )
+    .await;
+    assert_eq!(run.check_job_id, None, "no check job starts");
+    let text = task_text(&s.h.app, run.turn_id.expect("the run wakes")).await;
+    assert!(text.starts_with(PROMPT), "{text}");
+    assert!(
+        text.contains("needs the Vault entry crm, which no longer exists"),
+        "{text}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn check_secrets_need_a_check_and_entries_that_exist() {
+    let s = setup_with("./new-leads.sh", Some(json!(["crm"]))).await;
+    let (_, token) =
+        s.h.running(&s.bot, &format!("{GATE} Change the lead check."))
+            .await;
+    let update = |args: Value| {
+        let mut args = args;
+        args["routine_id"] = json!(s.routine);
+        tool(&s.h.app, &token, "routine_update", args)
+    };
+
+    let changed = update(json!({ "check": "./leads-v2.sh" })).await;
+    changed.ok();
+    assert_eq!(
+        (
+            &changed.result["routine"]["check"],
+            &changed.result["routine"]["check_secrets"]
+        ),
+        (&json!("./leads-v2.sh"), &json!(["crm"])),
+        "a new command keeps the entries"
+    );
+    for (args, refusal) in [
+        (
+            json!({ "check_secrets": ["missing"] }),
+            "names missing, which is not a Vault entry",
+        ),
+        (
+            json!({ "check": null, "check_secrets": ["crm"] }),
+            "check_secrets needs a check",
+        ),
+    ] {
+        let refused = update(args.clone()).await;
+        assert!(
+            refused.error && refused.body.to_string().contains(refusal),
+            "{args}: {}",
+            refused.body
+        );
+    }
+    let removed = update(json!({ "check": null })).await;
+    removed.ok();
+    assert_eq!(
+        (
+            &removed.result["routine"]["check"],
+            &removed.result["routine"].get("check_secrets")
+        ),
+        (&Value::Null, &None),
+        "removing the check removes its entries"
+    );
+    let refused = update(json!({ "check_secrets": ["crm"] })).await;
+    assert!(
+        refused.error
+            && refused
+                .body
+                .to_string()
+                .contains("check_secrets needs a check"),
+        "{}",
+        refused.body
+    );
+}
+
+async fn last_routine(app: &TestApp, bot: &str) -> Value {
+    let reply = app
+        .owner("GET", &format!("/v1/bots/{bot}/routines"), None)
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    reply.body["routines"][0].clone()
 }

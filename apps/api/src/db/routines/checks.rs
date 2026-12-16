@@ -9,7 +9,7 @@ use uuid::Uuid;
 use super::UNSETTLED;
 use super::admit::{Admit, RunOn, Skip, queue_saved_task, skip};
 use crate::app::routines::{
-    AfterCheck, CHECK_DURATION, CheckEnd, CheckSkip, RoutineModel, run_prompt,
+    AfterCheck, CHECK_DURATION, CheckEnd, CheckSkip, RoutineCheck, RoutineModel, run_prompt,
 };
 use crate::computers::ComputerManager;
 use crate::computers::jobs::JobStatus;
@@ -62,7 +62,7 @@ pub(super) async fn admit_check(
     run_id: Uuid,
     due_at: &str,
     name: &str,
-    command: String,
+    check: &RoutineCheck,
 ) -> Result<Admit, sqlx::Error> {
     let reserved = match computers {
         Some(computers) => {
@@ -71,10 +71,10 @@ pub(super) async fn admit_check(
                     &mut tx,
                     bot_id,
                     None,
-                    &command,
+                    check.command(),
                     None,
                     CHECK_DURATION,
-                    &[],
+                    check.secrets(),
                     None,
                 )
                 .await?
@@ -109,9 +109,26 @@ pub(super) async fn admit_check(
     Ok(Admit::Checking(Check {
         bot_id,
         job_id,
-        command,
-        secrets: Vec::new(),
+        command: check.command().to_owned(),
+        secrets: check.secrets().to_vec(),
     }))
+}
+
+/// A Vault entry in `secrets` that no longer exists, if any.
+pub(super) async fn missing_secret(
+    conn: &mut SqliteConnection,
+    secrets: &[String],
+) -> Result<Option<String>, sqlx::Error> {
+    if secrets.is_empty() {
+        return Ok(None);
+    }
+    sqlx::query_scalar(
+        "SELECT s.value FROM json_each(?1) s
+         WHERE s.value NOT IN (SELECT name FROM task_secrets) LIMIT 1",
+    )
+    .bind(Json(secrets))
+    .fetch_optional(conn)
+    .await
 }
 
 /// Checking runs settled per scheduler scan.

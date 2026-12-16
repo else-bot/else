@@ -9,7 +9,9 @@ use uuid::Uuid;
 
 use crate::app::messages::MAX_QUEUED_TURNS;
 use crate::app::providers::{Availability, Profile};
-use crate::app::routines::{CheckSkip, RoutineModel, Schedule};
+use crate::app::routines::{
+    CheckSkip, RoutineCheck, RoutineModel, Schedule, missing_secret_note, run_prompt,
+};
 use crate::computers::ComputerManager;
 use crate::db::turns::ENDED_STATUSES;
 use crate::db::{bot_profiles, events};
@@ -383,6 +385,7 @@ struct Due {
     active: ActiveColumns,
     model: Option<Json<RoutineModel>>,
     check_command: Option<String>,
+    check_secrets: Json<Vec<String>>,
     due_at: String,
 }
 
@@ -536,7 +539,7 @@ async fn admit(
     let row: Option<Due> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT r.bot_id, r.conversation_id, r.name, r.prompt, r.prompt_revision, r.cron, r.run_at,
                 r.timezone, r.active_days, r.active_start, r.active_end, r.model, r.check_command,
-                r.next_due_at AS due_at
+                r.check_secrets, r.next_due_at AS due_at
          FROM routines r JOIN bots b ON b.id = r.bot_id
          WHERE r.id = ?1 AND r.next_due_at IS NOT NULL AND r.next_due_at <= ?2
            AND b.status = 'active' AND NOT b.cancel_pending
@@ -560,6 +563,7 @@ async fn admit(
         active,
         model,
         check_command,
+        check_secrets,
         due_at,
     }) = row
     else {
@@ -598,11 +602,22 @@ async fn admit(
     .fetch_one(&mut *tx)
     .await?;
     let run_id = Uuid::new_v4();
+    let check = check_command.map(|command| RoutineCheck::stored(command, check_secrets.0));
+    let prompt = match &check {
+        Some(_) if unfinished => prompt,
+        Some(check) => match checks::missing_secret(&mut tx, check.secrets()).await? {
+            None => {
+                return checks::admit_check(
+                    tx, computers, bot_id, id, run_id, &due_at, &name, check,
+                )
+                .await;
+            }
+            Some(secret) => run_prompt(&prompt, Some(&missing_secret_note(&secret))),
+        },
+        None => prompt,
+    };
     let queued = if unfinished {
         Err(Skip::Overlap)
-    } else if let Some(command) = check_command {
-        return checks::admit_check(tx, computers, bot_id, id, run_id, &due_at, &name, command)
-            .await;
     } else {
         let run_on = RunOn::routine(id, &model);
         queue_saved_task(

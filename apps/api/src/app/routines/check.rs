@@ -3,28 +3,54 @@
 //! model.
 
 use super::{CHECK_DURATION, InvalidRoutine, MAX_CHECK_BYTES};
+use crate::db::task_secrets::{MAX_PER_COMMAND, valid_name};
 
-/// A shell command the bot's computer runs before each run, trimmed.
+/// A shell command the bot's computer runs before each run, trimmed, and
+/// the Vault entries whose variables it gets.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RoutineCheck(String);
+pub struct RoutineCheck {
+    command: String,
+    secrets: Vec<String>,
+}
 
 impl RoutineCheck {
-    pub fn parse(raw: &str) -> Result<Self, InvalidRoutine> {
-        if raw.contains('\0') {
+    pub fn parse(command: &str, secrets: &[String]) -> Result<Self, InvalidRoutine> {
+        if command.contains('\0') {
             return Err(InvalidRoutine::Nul);
         }
-        let check = raw.trim();
-        if check.is_empty() {
+        let command = command.trim();
+        if command.is_empty() {
             return Err(InvalidRoutine::Check);
         }
-        if check.len() > MAX_CHECK_BYTES {
+        if command.len() > MAX_CHECK_BYTES {
             return Err(InvalidRoutine::CheckTooLarge);
         }
-        Ok(Self(check.to_owned()))
+        let mut unique = secrets.to_vec();
+        unique.sort();
+        unique.dedup();
+        if unique.len() != secrets.len()
+            || secrets.len() > MAX_PER_COMMAND
+            || !secrets.iter().all(|name| valid_name(name))
+        {
+            return Err(InvalidRoutine::CheckSecrets);
+        }
+        Ok(Self {
+            command: command.to_owned(),
+            secrets: secrets.to_vec(),
+        })
     }
 
-    pub fn as_str(&self) -> &str {
-        &self.0
+    /// A check as stored, already parsed when it was saved.
+    pub fn stored(command: String, secrets: Vec<String>) -> Self {
+        Self { command, secrets }
+    }
+
+    pub fn command(&self) -> &str {
+        &self.command
+    }
+
+    pub fn secrets(&self) -> &[String] {
+        &self.secrets
     }
 }
 
@@ -119,6 +145,16 @@ impl CheckEnd {
     }
 }
 
+/// What a run's turn is told when its check could not start because the
+/// Vault entry `name` it names no longer exists.
+pub fn missing_secret_note(name: &str) -> String {
+    format!(
+        "This routine's check did not run: it needs the Vault entry {name}, which no longer \
+         exists. Run the task without it if you can, and tell the owner to save the entry again \
+         or change the check."
+    )
+}
+
 /// The text a run's turn starts with: the routine's prompt, then what its
 /// check reported, if it has one.
 pub fn run_prompt(prompt: &str, note: Option<&str>) -> String {
@@ -187,14 +223,26 @@ mod tests {
 
     #[test]
     fn checks_are_trimmed_and_bounded() {
+        let check = RoutineCheck::parse("  ./a.sh \n", &["github".to_owned()]).unwrap();
         assert_eq!(
-            RoutineCheck::parse("  ./a.sh \n").unwrap().as_str(),
-            "./a.sh"
+            (check.command(), check.secrets()),
+            ("./a.sh", &["github".to_owned()][..])
         );
-        assert_eq!(RoutineCheck::parse(" \n"), Err(InvalidRoutine::Check));
+        assert_eq!(RoutineCheck::parse(" \n", &[]), Err(InvalidRoutine::Check));
         assert_eq!(
-            RoutineCheck::parse(&"x".repeat(MAX_CHECK_BYTES + 1)),
+            RoutineCheck::parse(&"x".repeat(MAX_CHECK_BYTES + 1), &[]),
             Err(InvalidRoutine::CheckTooLarge)
         );
+        for secrets in [
+            vec!["a".to_owned(), "a".to_owned()],
+            vec!["Bad".to_owned()],
+            (0..5).map(|i| format!("s{i}")).collect(),
+        ] {
+            assert_eq!(
+                RoutineCheck::parse("./a.sh", &secrets),
+                Err(InvalidRoutine::CheckSecrets),
+                "{secrets:?}"
+            );
+        }
     }
 }
