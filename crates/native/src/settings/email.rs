@@ -80,6 +80,8 @@ pub struct InboxRow {
     /// "Gmail · Connected", or "Removing…".
     pub detail: String,
     pub removing: bool,
+    /// Paused, as after a restore: Resume shows.
+    pub resumable: bool,
 }
 
 /// A provider the form offers.
@@ -171,6 +173,8 @@ pub struct Pane {
     /// The browser sign-in under way: cancelling it cancels the server's.
     signin: RefCell<Option<Spawned<()>>>,
     removal: Signal<Request<Uuid>>,
+    /// The inbox whose Resume is under way.
+    resuming: Signal<Option<Uuid>>,
     introduction: Signal<Option<Introduction>>,
     introducing: Signal<bool>,
     feedback: Signal<Option<String>>,
@@ -191,6 +195,7 @@ impl Pane {
             adding: signal(Adding::Open),
             signin: RefCell::default(),
             removal: signal(Request::Idle),
+            resuming: signal(None),
             introduction: signal(None),
             introducing: signal(false),
             feedback: signal(None),
@@ -245,7 +250,10 @@ impl Pane {
                     }
                     .to_owned()
                 }),
-                busy: adding.busy() || removal.busy() || self.introducing.get(),
+                busy: adding.busy()
+                    || removal.busy()
+                    || self.resuming.get().is_some()
+                    || self.introducing.get(),
                 feedback: self.feedback.get(),
                 problem: problem(&adding, &removal, self.error.get(), load.error()),
             }
@@ -346,13 +354,13 @@ fn problem(
 }
 
 fn status(account: &EmailAccount) -> &'static str {
-    if account.state == AccountState::Paused {
-        return "Paused";
-    }
-    match account.health {
-        AccountHealth::Connected => "Connected",
-        AccountHealth::Unchecked => "Checking connection…",
-        AccountHealth::Failing(_) => "Check credentials and server settings",
+    let paused = account.state == AccountState::Paused;
+    match (&account.health, paused) {
+        (AccountHealth::Restored, _) => "Paused after a restore",
+        (_, true) => "Paused",
+        (AccountHealth::Connected, false) => "Connected",
+        (AccountHealth::Unchecked, false) => "Checking connection…",
+        (AccountHealth::Failing(_), false) => "Check credentials and server settings",
     }
 }
 
@@ -366,6 +374,7 @@ fn row(account: &EmailAccount, removing: bool) -> InboxRow {
             format!("{} · {}", account.config.provider.label(), status(account))
         },
         removing,
+        resumable: !removing && account.state == AccountState::Paused,
     }
 }
 
@@ -763,12 +772,50 @@ impl SettingsEmail {
         Ok(())
     }
 
+    /// Resumes paused inbox `id`, as after a restore; its grants and
+    /// triggers stay. Resuming twice is safe, so a lost answer is retried
+    /// by pressing Resume again.
+    pub fn resume(pane: Lease, id: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        let pane = &forms::get::<Opened>(pane)?.pane;
+        let id = Uuid::parse_str(&id).map_err(|_| "This inbox is unknown.".to_owned())?;
+        if pane.resuming.get_untracked().is_some() {
+            return Ok(());
+        }
+        let client = session::current()?.client.clone();
+        let (list, resuming, feedback, error) =
+            (pane.list.clone(), pane.resuming, pane.feedback, pane.error);
+        resuming.set(Some(id));
+        feedback.set(None);
+        error.set(None);
+        session::spawn_held(async move {
+            let result = client.resume_email(id).await;
+            resuming.try_set(None);
+            match result {
+                Ok(resumed) => {
+                    feedback.try_set(Some(format!("{} is resumed.", resumed.config.address)));
+                    list.edit(|all| replace(all, resumed));
+                }
+                Err(err) => {
+                    error.try_set(Some(err.to_string()));
+                }
+            }
+        });
+        Ok(())
+    }
+
     /// Closes the pane; a browser sign-in under way is cancelled.
     pub fn close(pane: Lease, _cx: &mut ModuleCx) {
         if let Ok(opened) = forms::get::<Opened>(pane) {
             opened.pane.stop_signin();
         }
         forms::close(pane);
+    }
+}
+
+/// Puts `resumed` in its row's place.
+fn replace(all: &mut [EmailAccount], resumed: EmailAccount) {
+    if let Some(row) = all.iter_mut().find(|a| a.id == resumed.id) {
+        *row = resumed;
     }
 }
 
@@ -891,6 +938,24 @@ mod tests {
             .detail,
             "Removing…"
         );
+        let restored = row(
+            &account(AccountState::Paused, AccountHealth::Restored),
+            false,
+        );
+        assert_eq!(restored.detail, "Gmail · Paused after a restore");
+        assert!(restored.resumable);
+        assert!(!ok.resumable, "an active inbox has nothing to resume");
+    }
+
+    #[test]
+    fn a_resumed_inbox_replaces_its_paused_row() {
+        let mut all = vec![account(AccountState::Paused, AccountHealth::Restored)];
+        replace(
+            &mut all,
+            account(AccountState::Active, AccountHealth::Unchecked),
+        );
+        assert_eq!(row(&all[0], false).detail, "Gmail · Checking connection…");
+        assert!(!row(&all[0], false).resumable);
     }
 
     #[test]

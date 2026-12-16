@@ -76,13 +76,23 @@ export function EmailPane(props: PaneProps) {
               title={row.address}
               detail={row.detail}
               trailing={
-                <IconButton
-                  icon="trash"
-                  tone="destructive"
-                  label={`Remove ${row.address}`}
-                  disabled={state().busy}
-                  onPress={() => remove(row)}
-                />
+                <View class="flex-row items-center gap-2">
+                  <If when={row.resumable}>
+                    <Button
+                      label="Resume"
+                      accessibilityLabel={`Resume ${row.address}`}
+                      disabled={state().busy}
+                      onPress={() => pane.act((lease) => SettingsEmail.resume(lease, row.id))}
+                    />
+                  </If>
+                  <IconButton
+                    icon="trash"
+                    tone="destructive"
+                    label={`Remove ${row.address}`}
+                    disabled={state().busy}
+                    onPress={() => remove(row)}
+                  />
+                </View>
               }
             />
           ))}
