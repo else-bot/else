@@ -2,12 +2,14 @@
 // main bot, those waiting on the owner, then each category; a category
 // folds away), and New Category. Rows select a bot; the secondary button
 // opens a bot's menu. With the focus in the list, ↑ and ↓ (Ctrl+P and
-// Ctrl+N) move the selection and Enter goes to the composer.
-import { keymap, List, signal, Text, View, type ViewRef } from "nsh";
+// Ctrl+N) move the selection and Enter goes to the composer. As in the
+// GPUI sidebar, a bot drags onto a category (its header or a bot in it) to
+// move there, and a category's header drags onto another to reorder them.
+import { type JSX, keymap, List, signal, Text, untracked, View, type ViewRef } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import { isAvailable, type MenuItem } from "nsh/desktop";
 import { showMenu } from "../ui/ContextMenu";
-import { type BotItem, type BotLine, BotAvatar, Categories, Session } from "else-native";
+import { type BotItem, type BotLine, BotAvatar, Categories, type SectionItem, Session } from "else-native";
 import { botList, link } from "else-native/session";
 import { IconButton, label as shortcutLabel } from "../ui/Button";
 import { openSettings } from "../settings/sheet";
@@ -103,33 +105,163 @@ function ListKeys() {
 
 function Line(props: { line: BotLine }) {
   return (
-    <If when={props.line.header} else={<BotRow bot={props.line.bot!} />}>
-      {(header) => (
-        <BaseButton
-          onPress={() => header().collapsible && Session.toggleSection(header().section)}
-          onContextMenu={(e) => header().section && openCategoryMenu(header().section, e.pagePosition)}
-          accessibilityLabel={`${header().title}, ${header().count}`}
-          accessibilityState={{ expanded: header().collapsible ? !header().collapsed : undefined }}
-          class={`mt-3 h-7 flex-row items-center gap-1 rounded-(--radius) px-2 ${
-            header().collapsible ? "cursor-pointer hover:bg-hover" : ""
-          }`}
-        >
-          <Text class="flex-1 text-xs font-semibold text-muted-foreground">
-            {props.line.key === "waiting" ? "Needs you" : header().title}
-          </Text>
-          <If
-            when={header().collapsible}
-            else={
-              <View class="h-[18px] min-w-[18px] items-center justify-center rounded-full bg-secondary px-1.5">
-                <Text class="text-[11px] font-medium text-muted-foreground">{header().count}</Text>
-              </View>
-            }
-          >
-            <Icon name={header().collapsed ? "chevron-right" : "chevron-down"} tone="muted" size="xs" />
-          </If>
-        </BaseButton>
-      )}
+    <DropZone line={props.line}>
+      <If when={props.line.header} else={<DraggableBot line={props.line} />}>
+        {(header) => (
+          <DraggableCategory category={header().collapsible ? header().section : ""} title={header().title}>
+            <HeaderButton header={header()} line={props.line} />
+          </DraggableCategory>
+        )}
+      </If>
+    </DropZone>
+  );
+}
+
+/** What a sidebar drag carries; the rail's servers drag in the same
+ * window, as `{ kind: "server" }`. */
+type Dragged = { kind: "bot" | "category"; id: string };
+
+const isDragged = (value: unknown): value is Dragged => {
+  const kind = (value as Dragged | null)?.kind;
+  return kind === "bot" || kind === "category";
+};
+
+/** The category a bot is listed in ("" for Unassigned), if it is in one. */
+function categoryOf(bot: string): string | null {
+  return untracked(botList).lines.find((line) => line.bot?.id === bot && line.dropCategory != null)?.dropCategory ?? null;
+}
+
+/** The categories in the owner's order. */
+function categoryOrder(): string[] {
+  return untracked(botList)
+    .lines.filter((line) => line.header && line.dropCategory)
+    .map((line) => line.dropCategory!);
+}
+
+/** Where a drag over `line` lands: into its category (a bot), or before
+ * or after its category (a category's header). */
+type Landing = "into" | "before" | "after";
+
+/** A line a drag can land on: a category's header or a bot in it. */
+function DropZone(props: { line: BotLine; children: JSX.Element }) {
+  const landing = signal<Landing | null>(null);
+  const target = () => props.line.dropCategory;
+  const takes = (value: unknown) => {
+    if (!isDragged(value)) return false;
+    const dragged = value;
+    const category = target();
+    if (category == null) return false;
+    if (dragged.kind === "bot") return categoryOf(dragged.id) !== category;
+    // Categories reorder on their headers; Unassigned stays last.
+    return props.line.header != null && category !== "" && dragged.id !== category;
+  };
+  const enter = (value: unknown) => {
+    const dragged = value as Dragged;
+    if (dragged.kind === "bot") return landing.set("into");
+    const order = categoryOrder();
+    // From above it lands below the target, from below above it, as GPUI's.
+    landing.set(order.indexOf(dragged.id) < order.indexOf(target()!) ? "after" : "before");
+  };
+  const drop = (value: unknown) => {
+    landing.set(null);
+    // A reused cell may hold another line than when the drag asked it.
+    if (!takes(value)) return;
+    const dragged = value as Dragged;
+    const category = target()!;
+    if (dragged.kind === "bot") moveBotTo(dragged.id, category);
+    else moveCategoryOnto(dragged.id, category);
+  };
+  return (
+    <If when={target() != null} else={props.children}>
+      <View
+        canDrop={takes}
+        onDragEnter={({ value }) => enter(value)}
+        onDragLeave={() => landing.set(null)}
+        onDrop={({ value }) => drop(value)}
+        class={`rounded-(--radius) ${landing() === "into" ? "bg-primary/15" : ""}`}
+      >
+        {props.children}
+        <If when={landing() === "before" || landing() === "after"}>
+          <View class={`absolute inset-x-1 h-0.5 rounded-full bg-primary ${landing() === "before" ? "top-2" : "bottom-0"}`} />
+        </If>
+      </View>
     </If>
+  );
+}
+
+/** A bot's row, which drags onto a category while the list has them. */
+function DraggableBot(props: { line: BotLine }) {
+  const bot = () => props.line.bot!;
+  const draggable = () => !bot().main && botList().lines.some((line) => line.header?.collapsible);
+  return (
+    <View
+      dragValue={draggable() ? ({ kind: "bot", id: bot().id } satisfies Dragged) : undefined}
+      dragPreview={<DragPill text={bot().name} />}
+      class="data-dragging:opacity-40"
+    >
+      <BotRow bot={bot()} />
+    </View>
+  );
+}
+
+/** A category's header, which drags onto another to reorder them. */
+function DraggableCategory(props: { category: string; title: string; children: JSX.Element }) {
+  return (
+    <View
+      dragValue={props.category ? ({ kind: "category", id: props.category } satisfies Dragged) : undefined}
+      dragPreview={<DragPill text={props.title} />}
+      class="data-dragging:opacity-40"
+    >
+      {props.children}
+    </View>
+  );
+}
+
+/** What follows the pointer while a bot or a category is dragged. */
+function DragPill(props: { text: string }) {
+  return (
+    <View class="rounded-(--radius) border border-border bg-popover px-3 py-1.5 shadow-md">
+      <Text class="text-[13px] font-medium text-popover-foreground">{props.text}</Text>
+    </View>
+  );
+}
+
+/** Moves `bot` into `category` ("" or null for Unassigned); a refusal says why. */
+function moveBotTo(bot: string, category: string | null) {
+  Categories.moveBotTo(bot, category || null).catch(alertProblem("Couldn't move the bot"));
+}
+
+/** Moves category `dragged` into `target`'s place; a refusal says why. */
+function moveCategoryOnto(dragged: string, target: string) {
+  Categories.moveCategoryOnto(dragged, target).catch(alertProblem("Couldn't move the category"));
+}
+
+function HeaderButton(props: { header: SectionItem; line: BotLine }) {
+  const header = () => props.header;
+  return (
+    <BaseButton
+      onPress={() => header().collapsible && Session.toggleSection(header().section)}
+      onContextMenu={(e) => header().section && openCategoryMenu(header().section, e.pagePosition)}
+      accessibilityLabel={`${header().title}, ${header().count}`}
+      accessibilityState={{ expanded: header().collapsible ? !header().collapsed : undefined }}
+      class={`mt-3 h-7 flex-row items-center gap-1 rounded-(--radius) px-2 ${
+        header().collapsible ? "cursor-pointer hover:bg-hover" : ""
+      }`}
+    >
+      <Text class="flex-1 text-xs font-semibold text-muted-foreground">
+        {props.line.key === "waiting" ? "Needs you" : header().title}
+      </Text>
+      <If
+        when={header().collapsible}
+        else={
+          <View class="h-[18px] min-w-[18px] items-center justify-center rounded-full bg-secondary px-1.5">
+            <Text class="text-[11px] font-medium text-muted-foreground">{header().count}</Text>
+          </View>
+        }
+      >
+        <Icon name={header().collapsed ? "chevron-right" : "chevron-down"} tone="muted" size="xs" />
+      </If>
+    </BaseButton>
   );
 }
 
@@ -278,34 +410,28 @@ async function openBotMenu(bot: BotItem, at?: { x: number; y: number }) {
     { label: "Delete bot…", shortcut: "mod+shift+d", disabled: bot.main, onSelect: () => deleteBot(bot.id) },
   ];
   await showMenu(items, at);
-  move.done();
 }
 
 /** The "Move to" submenu: Unassigned and each category, the bot's checked,
- * from a category picker kept open until the move it starts settles. */
-async function moveItems(bot: string): Promise<{ items: MenuItem[]; movable: boolean; done: () => void }> {
+ * read from a category picker. */
+async function moveItems(bot: string): Promise<{ items: MenuItem[]; movable: boolean }> {
   const form = await Categories.openPicker(bot);
-  const state = await Categories.picker(form);
-  let moving = false;
+  const options = await Categories.picker(form)
+    .then((state) => state().options)
+    .finally(() => Categories.close(form));
   // The categories, then Unassigned below a separator, as the GPUI menu
   // lists them; the bot's own place is checked and cannot be picked.
-  const options = state().options;
   const ordered = [...options.filter((o) => o.id != null), ...options.filter((o) => o.id == null)];
   const items: MenuItem[] = ordered.map((option) => ({
     label: option.label,
     checked: option.picked,
     disabled: option.picked,
-    onSelect: () => {
-      moving = true;
-      // The move's outcome shows in the list; a refusal says why.
-      Categories.pickCategory(form, option.id ?? null)
-        .catch(alertProblem("Couldn't move the bot"))
-        .finally(() => Categories.close(form));
-    },
+    // The move's outcome shows in the list; a refusal says why.
+    onSelect: () => moveBotTo(bot, option.id ?? null),
   }));
   const categories = options.filter((o) => o.id != null).length;
   if (categories > 0 && categories < items.length) items.splice(categories, 0, { type: "separator" });
-  return { items, movable: categories > 0, done: () => moving || Categories.close(form) };
+  return { items, movable: categories > 0 };
 }
 
 /** What the list says while it has no bots. */
