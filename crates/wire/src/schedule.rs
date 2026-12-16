@@ -2,7 +2,8 @@
 //! hours, and a moment in the routine's time zone.
 
 use crate::routines::{
-    ActiveHours, LastRun, PausedReason, Routine, RunStatus, SkipReason, Watcher, WatcherStatus,
+    ActiveHours, CheckOutcome, LastCheck, LastRun, PausedReason, Routine, RunStatus, SkipReason,
+    Watcher, WatcherStatus,
 };
 use chrono::{DateTime, Utc};
 
@@ -207,11 +208,49 @@ impl Routine {
             let detail = error.map_or_else(String::new, |e| format!(" ({e})"));
             return Some((format!("{why}{detail}"), true));
         }
-        let (text, attention) = last_run_status(run, &when, error);
+        let (mut text, attention) = last_run_status(run, &when, error);
+        if let Some(check) = run.check.as_ref().and_then(|check| check_note(run, check)) {
+            text = format!("{text} · {check}");
+        }
         Some((
             text,
             attention && (routine.failed_runs > 0 || run.status == RunStatus::Skipped),
         ))
+    }
+}
+
+/// How a run's check ended and how long it ran, once it ended.
+fn check_note(run: &LastRun, check: &LastCheck) -> Option<String> {
+    let took = check.duration_ms.map(duration);
+    let what = match &check.outcome {
+        CheckOutcome::Running => return None,
+        // The line already says it found nothing new.
+        CheckOutcome::NothingNew if run.skip_reason == Some(SkipReason::NothingNew) => {
+            return took.map(|took| format!("check took {took}"));
+        }
+        CheckOutcome::NothingNew => "nothing new".to_owned(),
+        CheckOutcome::Found => "found work".to_owned(),
+        CheckOutcome::Failed => match check.exit_code {
+            Some(code) => format!("failed with exit code {code}"),
+            None => "failed".to_owned(),
+        },
+        CheckOutcome::Stopped => "stopped".to_owned(),
+        CheckOutcome::Unknown => "unknown outcome".to_owned(),
+        CheckOutcome::NotStarted => "did not start".to_owned(),
+        CheckOutcome::Other(outcome) => outcome.replace('_', " "),
+    };
+    Some(match took {
+        Some(took) => format!("check {what} in {took}"),
+        None => format!("check {what}"),
+    })
+}
+
+fn duration(ms: i64) -> String {
+    match ms / 1000 {
+        0 => "under 1s".to_owned(),
+        s @ 1..60 => format!("{s}s"),
+        s @ 60..3600 => format!("{}m {}s", s / 60, s % 60),
+        s => format!("{}h {}m", s / 3600, s % 3600 / 60),
     }
 }
 
@@ -487,6 +526,53 @@ mod tests {
         .unwrap();
         assert!(!attention, "a run with no news is a normal run");
         assert_eq!(text, "Last run Sun 8 Nov, 03:00: no news");
+    }
+
+    #[test]
+    fn a_routine_card_says_how_its_last_check_ended_and_how_long_it_ran() {
+        let line = |status: &str, skip: Option<&str>, check: serde_json::Value| -> String {
+            let routine: Routine = serde_json::from_value(serde_json::json!({
+                "id": uuid::Uuid::nil(), "name": "Leads", "prompt": "p", "check": "./leads.sh",
+                "cron": "0 9 * * *", "timezone": "UTC", "enabled": true,
+                "next_run_at": null, "updated_at": "2026-11-08T03:00:00Z",
+                "last_run": { "due_at": "2026-11-08T09:00:00Z", "status": status,
+                              "skip_reason": skip, "error": null, "check": check },
+            }))
+            .unwrap();
+            routine.last_run_line().unwrap().0
+        };
+        assert_eq!(
+            line(
+                "skipped",
+                Some("nothing_new"),
+                serde_json::json!({ "outcome": "nothing_new", "duration_ms": 2400 })
+            ),
+            "Last run Sun 8 Nov, 09:00: nothing new · check took 2s"
+        );
+        assert_eq!(
+            line(
+                "completed",
+                None,
+                serde_json::json!({ "outcome": "found", "duration_ms": 95_000 })
+            ),
+            "Last run Sun 8 Nov, 09:00: completed · check found work in 1m 35s"
+        );
+        assert_eq!(
+            line(
+                "completed",
+                None,
+                serde_json::json!({ "outcome": "failed", "exit_code": 6, "duration_ms": 300 })
+            ),
+            "Last run Sun 8 Nov, 09:00: completed · check failed with exit code 6 in under 1s"
+        );
+        assert_eq!(
+            line(
+                "checking",
+                None,
+                serde_json::json!({ "outcome": "running" })
+            ),
+            "Checking for new work (due Sun 8 Nov, 09:00)"
+        );
     }
 
     #[test]

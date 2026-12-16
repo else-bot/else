@@ -76,6 +76,52 @@ pub enum CheckEnd {
     NotStarted,
 }
 
+/// How a check job ended, without its output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckOutcome {
+    NothingNew,
+    Found,
+    Failed(i32),
+    Stopped,
+    Unknown,
+    NotStarted,
+}
+
+impl CheckOutcome {
+    /// `None` while it runs. `printed` is whether its output holds more
+    /// than whitespace; `leased` whether it ever held the computer.
+    pub fn of(
+        status: crate::computers::jobs::JobStatus,
+        exit_code: Option<i32>,
+        printed: bool,
+        leased: bool,
+    ) -> Option<Self> {
+        use crate::computers::jobs::JobStatus;
+        Some(match (status, exit_code) {
+            (JobStatus::Completed, _) if !printed => Self::NothingNew,
+            (JobStatus::Completed, _) => Self::Found,
+            (JobStatus::Failed, Some(exit_code)) => Self::Failed(exit_code),
+            (JobStatus::Failed, None) if !leased => Self::NotStarted,
+            (JobStatus::Failed, None) | (JobStatus::Lost, _) => Self::Unknown,
+            (JobStatus::Cancelled, _) => Self::Stopped,
+            (JobStatus::Starting | JobStatus::Running | JobStatus::Cancelling, _) => return None,
+        })
+    }
+}
+
+impl From<CheckOutcome> for else_wire::routines::CheckOutcome {
+    fn from(outcome: CheckOutcome) -> Self {
+        match outcome {
+            CheckOutcome::NothingNew => Self::NothingNew,
+            CheckOutcome::Found => Self::Found,
+            CheckOutcome::Failed(_) => Self::Failed,
+            CheckOutcome::Stopped => Self::Stopped,
+            CheckOutcome::Unknown => Self::Unknown,
+            CheckOutcome::NotStarted => Self::NotStarted,
+        }
+    }
+}
+
 /// What a run does once its check ends.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AfterCheck {
@@ -99,17 +145,18 @@ impl CheckEnd {
         output: Option<String>,
         leased: bool,
     ) -> Option<Self> {
-        use crate::computers::jobs::JobStatus;
         let output = output.unwrap_or_default();
-        Some(match (status, exit_code) {
-            (JobStatus::Completed, _) if output.trim().is_empty() => Self::Clear,
-            (JobStatus::Completed, _) => Self::Found(output),
-            (JobStatus::Failed, Some(exit_code)) => Self::Failed { exit_code, output },
-            (JobStatus::Failed, None) if !leased => Self::NotStarted,
-            (JobStatus::Failed, None) | (JobStatus::Lost, _) => Self::Unknown(output),
-            (JobStatus::Cancelled, _) => Self::Stopped(output),
-            (JobStatus::Starting | JobStatus::Running | JobStatus::Cancelling, _) => return None,
-        })
+        let printed = !output.trim().is_empty();
+        Some(
+            match CheckOutcome::of(status, exit_code, printed, leased)? {
+                CheckOutcome::NothingNew => Self::Clear,
+                CheckOutcome::Found => Self::Found(output),
+                CheckOutcome::Failed(exit_code) => Self::Failed { exit_code, output },
+                CheckOutcome::Stopped => Self::Stopped(output),
+                CheckOutcome::Unknown => Self::Unknown(output),
+                CheckOutcome::NotStarted => Self::NotStarted,
+            },
+        )
     }
 
     /// `output_file` is where the computer keeps the check's whole output,

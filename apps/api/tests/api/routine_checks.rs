@@ -140,7 +140,11 @@ async fn checking(s: &Setup) -> (Uuid, Uuid) {
         }),
     )
     .await;
-    assert_eq!(last_run(&s.h.app, &s.bot).await["status"], "checking");
+    let shown = last_run(&s.h.app, &s.bot).await;
+    assert_eq!(
+        (&shown["status"], &shown["check"]),
+        (&json!("checking"), &json!({ "outcome": "running" }))
+    );
     (run.id, job)
 }
 
@@ -216,6 +220,13 @@ async fn a_check_that_prints_nothing_skips_the_run_without_waking_the_model() {
         (shown["status"].as_str(), shown["skip_reason"].as_str()),
         (Some("skipped"), Some("nothing_new"))
     );
+    assert_eq!(shown["check"]["outcome"], "nothing_new");
+    assert!(
+        shown["check"]["duration_ms"]
+            .as_i64()
+            .is_some_and(|ms| ms >= 0),
+        "{shown}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -250,6 +261,12 @@ async fn a_failing_check_wakes_the_run_with_its_failure_never_nothing_new() {
     let text = task_text(&s.h.app, turn).await;
     assert!(text.contains("failed with exit code 6"), "{text}");
     assert!(text.contains("Could not resolve host"), "{text}");
+    let shown = last_run(&s.h.app, &s.bot).await;
+    assert_eq!(
+        (&shown["check"]["outcome"], &shown["check"]["exit_code"]),
+        (&json!("failed"), &json!(6)),
+        "{shown}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

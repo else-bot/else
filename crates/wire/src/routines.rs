@@ -47,6 +47,32 @@ wire_state! {
     _ => Unknown
 }
 
+wire_state! {
+    /// How a routine run's check ended, or that it still runs.
+    pub enum CheckOutcome {
+        Running = "running",
+        NothingNew = "nothing_new",
+        Found = "found",
+        Failed = "failed",
+        Stopped = "stopped",
+        Unknown = "unknown",
+        NotStarted = "not_started",
+    }
+    _ => Other(String)
+}
+
+/// A run's check: how it ended and how long it ran.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LastCheck {
+    pub outcome: CheckOutcome,
+    /// Set when it failed with an exit code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    /// From its start to its end; `None` while it runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<i64>,
+}
+
 /// The occurrence a turn runs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoutineRun {
@@ -84,6 +110,9 @@ pub struct LastRun {
     pub turn_id: Option<Uuid>,
     pub error: Option<TurnError>,
     pub finished_at: Option<DateTime<Utc>>,
+    /// The run's check, if its routine had one. Absent from older servers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<LastCheck>,
 }
 
 /// The days (`mon` to `sun`) and the span, end excluded, when a routine's

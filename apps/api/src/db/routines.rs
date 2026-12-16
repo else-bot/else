@@ -41,9 +41,10 @@ use super::events;
 use super::turns::{Phase, TurnStatus};
 use crate::app::providers::Origin;
 use crate::app::routines::{
-    ActiveHours, InvalidRoutine, MAX_PER_BOT, ModelSetting, RoutineCheck, RoutineModel,
-    RoutineName, RoutinePrompt, Schedule,
+    ActiveHours, CheckOutcome, InvalidRoutine, MAX_PER_BOT, ModelSetting, RoutineCheck,
+    RoutineModel, RoutineName, RoutinePrompt, Schedule,
 };
+use crate::computers::jobs::JobStatus;
 use crate::db::bots::{self, BotStatus};
 
 mod admit;
@@ -160,6 +161,55 @@ pub struct LastRun {
     pub error_code: Option<String>,
     pub error_message: Option<String>,
     pub finished_at: Option<DateTime<Utc>>,
+    pub check: Option<LastCheck>,
+}
+
+/// A run's check job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LastCheck {
+    /// `None` while it runs.
+    pub outcome: Option<CheckOutcome>,
+    pub duration_ms: Option<i64>,
+}
+
+impl From<&LastCheck> for else_wire::routines::LastCheck {
+    fn from(check: &LastCheck) -> Self {
+        Self {
+            outcome: check
+                .outcome
+                .map_or(else_wire::routines::CheckOutcome::Running, Into::into),
+            exit_code: match check.outcome {
+                Some(CheckOutcome::Failed(code)) => Some(code),
+                _ => None,
+            },
+            duration_ms: check.duration_ms,
+        }
+    }
+}
+
+/// A run's check job, as the routine list reads it.
+#[derive(sqlx::FromRow)]
+struct CheckColumns {
+    check_status: Option<JobStatus>,
+    check_exit: Option<i32>,
+    check_printed: Option<bool>,
+    check_leased: Option<bool>,
+    check_ms: Option<i64>,
+}
+
+impl CheckColumns {
+    fn last(self) -> Option<LastCheck> {
+        let status = self.check_status?;
+        Some(LastCheck {
+            outcome: CheckOutcome::of(
+                status,
+                self.check_exit,
+                self.check_printed.unwrap_or(false),
+                self.check_leased.unwrap_or(false),
+            ),
+            duration_ms: self.check_ms,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -213,6 +263,7 @@ impl From<&LastRun> for else_wire::routines::LastRun {
                 message: run.error_message.clone(),
             }),
             finished_at: run.finished_at,
+            check: run.check.as_ref().map(Into::into),
         }
     }
 }
@@ -288,6 +339,8 @@ struct Row {
     error_code: Option<String>,
     error_message: Option<String>,
     finished_at: Option<DateTime<Utc>>,
+    #[sqlx(flatten)]
+    check: CheckColumns,
 }
 
 /// Where a run is, decoded from its row; the table's checks keep a turn
@@ -335,6 +388,7 @@ impl From<Row> for Routine {
             error_code: row.error_code,
             error_message: row.error_message,
             finished_at: row.finished_at,
+            check: row.check.last(),
         });
         Self {
             id: row.id,
@@ -413,11 +467,19 @@ const SELECT: &str =
                   AND x.resumes AND NOT x.reviewed) AS retrying,
         lr.due_at AS run_due_at, lr.skip_reason,
         lr.report, lr.turn_id, t.status AS turn_status,
-        t.error_code, t.error_message, t.finished_at
+        t.error_code, t.error_message, t.finished_at,
+        lj.status AS check_status, lj.exit_code AS check_exit,
+        lj.lease_id IS NOT NULL AS check_leased,
+        trim(coalesce(lo.output, lj.output_tail, ''), ' ' || char(9, 10, 13)) <> ''
+            AS check_printed,
+        CAST(round((julianday(lj.finished_at) - julianday(lj.started_at)) * 86400000) AS INTEGER)
+            AS check_ms
     FROM routines r
     LEFT JOIN routine_runs lr ON lr.id = (SELECT x.id FROM routine_runs x
                                           WHERE x.routine_id = r.id ORDER BY x.due_at DESC LIMIT 1)
-    LEFT JOIN turns t ON t.id = lr.turn_id";
+    LEFT JOIN turns t ON t.id = lr.turn_id
+    LEFT JOIN guest_jobs lj ON lj.id = lr.check_job_id
+    LEFT JOIN guest_job_outputs lo ON lo.job_id = lj.id";
 
 /// The same text form SQLite's own timestamps use, so stored instants
 /// compare correctly as text.
