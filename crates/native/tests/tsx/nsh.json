@@ -5,6 +5,6 @@
     "else-native": {
       "path": "../.."
     },
-    "nsh-oauth2": "^0.2.0"
+    "nsh-oauth2": "^0.3.0"
   }
 }

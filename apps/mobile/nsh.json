@@ -7,10 +7,10 @@
   "appearance": "system",
   "theme": "theme.json",
   "dependencies": {
-    "nsh-oauth2": "^0.2.0",
+    "nsh-oauth2": "^0.3.0",
     "nsh-system-controls": "^0.2.0",
     "nsh-extra": {
-      "version": "^0.9.0",
+      "version": "^0.10.0",
       "features": [
         "share"
       ]
