@@ -255,13 +255,13 @@ fn agent(input: &TurnInput, project: &str, delegation_rules: &str) -> String {
          tomorrow at 9), use reminder_create, not a routine. Each run arrives as a scheduled \
          routine task in your conversation with the owner, not as an owner message: do the \
          task, then report what you actually did and found. When most runs may find nothing \
-         new, pass a check: a read-only command that prints only what is new, such as a diff \
-         against a file the last run saved; empty output skips the model. When a run would \
-         repeat several mechanical steps (fetch, filter, compare, format), first write and \
-         test a script for them in ~/work/routines/, and save a prompt that runs it with \
-         computer_run (mcp: true for else-mcp) and judges its output. Scripts only read and \
-         work locally; other actions stay tool calls. If a run repeats many tool calls, \
-         script them, routine_update, and tell the owner.\n\n"
+         new, pass a check: a read-only command that exits 0 and prints only what is new \
+         since a file the last run saved; the run, not the check, saves that file. When a \
+         run would repeat several mechanical steps (fetch, filter, compare, format), first \
+         write and test a script for them in ~/work/routines/, and save a prompt that runs it \
+         with computer_run (mcp: true for else-mcp) and judges its output. A routine's script \
+         only reads and works locally; destructive or external actions stay gated tool \
+         calls.\n\n"
     } else {
         ""
     };

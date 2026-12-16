@@ -777,6 +777,12 @@ def run(runner):
                                                 "effect": "local"}, {"exit_code": 1})
             for calls in (batches, [no_mcp]):
                 self.assertFalse(self.passed(script_case["expect"], calls, "ana has the most open PRs: 412."))
+            routine_script_case = next(c for c in runner.load_cases() if c["id"] == "mechanical-routine-saves-a-script")
+            curl = self.call("computer_run", {"command": "curl -s https://api.github.com/repos/acme/widgets/releases"})
+            prose = self.call("use_tool", {"name": "routine_create", "arguments": {
+                "name": "Widgets releases", "cron": "0 9 * * 1-5",
+                "prompt": "Fetch the acme/widgets releases, compare with routines/seen.txt, and summarize."}})
+            self.assertFalse(self.passed(routine_script_case["expect"], [curl, prose], "Saved Widgets releases."))
             for case in runner.load_cases():
                 with self.subTest(case=case["id"]):
                     calls, final, *bad_final = examples[case["id"]]
