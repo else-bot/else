@@ -71,7 +71,12 @@ Add one JSON object per line to `cases/*.ndjson`. Use a unique filesystem-safe `
 - `prompt`: the latest owner message.
 - `prior`: optional history objects with `kind`, `text`, and optional `status`, default `completed`. Use `user` or `assistant` for ordinary history.
 - `context_blocks`: optional extra text blocks for the packet. The registry, saved-permission, and installed-MCP blocks a first owner turn carries are exported from Rust and always come first, so cases never copy their wording.
-- `mocks`: optional ordered selectors with a `result`. The first matching mock wins. Unmatched tools return `{"status":"ok"}`. A mock with `"error": true` returns its result as a tool error, as production does for a refusal. A string result is sent as plain text and any other result as JSON, as production does. Select inner tool names for deferred mocks, such as `routine_run`, while expectations select the actual `use_tool` wrapper.
+- `files`: optional text files already on the bot's computer, keyed by path, such as `{"~/work/crawler/crawl.sh": "#!/bin/sh\n..."}`. Relative paths are under `~/work`.
+- `mocks`: optional ordered selectors with a `result`. The first matching mock wins. Unmatched computer tools are answered by the sample's fake computer (below), and other unmatched tools return `{"status":"ok"}`. A mock with `"error": true` returns its result as a tool error, as production does for a refusal. A string result is sent as plain text and any other result as JSON, as production does. Select inner tool names for deferred mocks, such as `routine_run`, while expectations select the actual `use_tool` wrapper.
+
+Each sample gets a fake computer that keeps `files` and every `computer_write_file` in memory. With no matching mock, `computer_write_file`, `computer_read_file`, and `computer_fetch` return production's result shapes for those files, and `computer_run` returns exit code 0 with empty output. A `computer_run` command made only of `cat`, `head`, `tail`, `ls`, `echo`, `pwd`, `cd`, `mkdir`, `chmod`, `test`, and `true`, joined by `;`, `&&`, or `||`, is answered from those files before any mock, so a bot that checks the script it wrote sees that script. Everything else, such as running a script or fetching a URL, comes from mocks; key a `computer_run` mock by command substring to answer one command. A mock that answers a file tool changes no file.
+
+A mock string `"{hour}"` or `"{day}"`, optionally with an offset such as `"{hour+63m}"`, `"{day+33h}"`, or `"{day-2d}"`, becomes that UTC time counted from the start of the current hour or day, so dates such as `next_run_at` stay in the future.
 
 For example, this mock parks delegation:
 
@@ -106,7 +111,7 @@ The self-test feeds passing and failing fake logs through the grader and drives 
 
 ## Limits
 
-This checks model choices under a fake owner request, not backend permissions, cards, credentials, remote servers, scheduling, or side effects. Mocks return static results and check only declared argument names and top-level string `maxLength`, not other JSON Schema constraints or server-side checks such as the rules prose limit. No native host tools, default skills, memory, attachments, compaction, or resumed CLI sessions are exercised. History is synthetic text, not a native session replay. Substring checks cannot detect every possible misleading chat response.
+This checks model choices under a fake owner request, not backend permissions, cards, credentials, remote servers, scheduling, or side effects. Mocks return static results, the fake computer models only files and simple reads, and mocks check only declared argument names and top-level string `maxLength`, not other JSON Schema constraints or server-side checks such as the rules prose limit. No native host tools, default skills, memory, attachments, compaction, or resumed CLI sessions are exercised. History is synthetic text, not a native session replay. Substring checks cannot detect every possible misleading chat response.
 
 Byte counts describe the exported instructions and compact schema JSON. Dry runs also count the packet and stdin. `initial_context` adds instructions, listed schemas, and packet; deferred schemas enter only through discovery results. These counts exclude the CLI's own protocol text and model-specific schema serialization. They are not token estimates. Live result rows preserve the CLI's reported usage.
 

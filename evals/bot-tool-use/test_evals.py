@@ -1,5 +1,6 @@
 """Offline tests loaded by run.py --self-test, including the stdio transport."""
 
+from datetime import datetime, timezone
 import json
 import os
 import contextlib
@@ -958,6 +959,49 @@ def run(runner):
                 server = mock.Server(context, {"setup": {}}, Path(temp) / "log")
                 self.assertTrue(server.dispatch("rules_update", {"content": "too long"})["isError"])
                 self.assertNotIn("isError", server.dispatch("rules_update", {"content": "short"}))
+
+        def test_fake_computer_reads_back_what_the_bot_wrote(self):
+            context = self.context()
+            context["listed_tools"] += [{"name": n, "inputSchema": {"type": "object"}} for n in (
+                "computer_run", "computer_write_file", "computer_read_file", "computer_fetch")]
+            server = mock.Server(context, {"setup": {
+                "files": {"crawler/crawl.sh": "#!/bin/sh\nnode crawl.js\n"},
+                "mocks": [{"name": "computer_run", "arguments": {"command": "~routines/"},
+                           "result": {"exit_code": 0, "stdout": "NEW v2.4.0\n"}},
+                          {"name": "computer_read_file", "arguments": {"path": "mocked.txt"},
+                           "result": {"content": "from the mock"}}]}}, Path(os.devnull))
+
+            def call(name, **arguments):
+                result = server.dispatch(name, arguments)
+                text = result["content"][0]["text"]
+                return (text, True) if result.get("isError") else (json.loads(text), False)
+
+            script = "~/work/routines/widgets/run.sh"
+            self.assertEqual(call("computer_write_file", path=script, content="echo NEW\n", effect="local"),
+                             ({"path": script, "bytes": 9}, False))
+            self.assertEqual(call("computer_read_file", path="routines/widgets/run.sh")[0]["content"], "echo NEW\n")
+            self.assertEqual(call("computer_run", command=f"cat {script}", effect="local")[0]["stdout"], "echo NEW\n")
+            self.assertEqual(call("computer_run", command="cd routines && ls widgets && echo hello")[0]["stdout"],
+                             "run.sh\nhello\n")
+            self.assertEqual(call("computer_run", command="head -n 1 ~/work/crawler/crawl.sh")[0]["stdout"], "#!/bin/sh\n")
+            self.assertEqual(call("computer_run", command=f"sh {script}")[0]["stdout"], "NEW v2.4.0\n")
+            self.assertEqual(call("computer_run", command="curl -s https://example.com")[0],
+                             {"exit_code": 0, "stdout": "", "stderr": "", "stdout_bytes": 0, "stderr_bytes": 0,
+                              "stdout_truncated": False, "stderr_truncated": False})
+            missing = call("computer_run", command="cat nope.txt || echo gone")[0]
+            self.assertEqual((missing["stdout"], missing["stderr"]), ("gone\n", "cat: nope.txt: No such file or directory\n"))
+            self.assertEqual(call("computer_read_file", path="nope.txt"), ("read failed: no such file: nope.txt", True))
+            self.assertEqual(call("computer_read_file", path="mocked.txt"), ({"content": "from the mock"}, False))
+            fetched = call("computer_fetch", path=script)[0]
+            self.assertEqual((fetched["size_bytes"], fetched["preview"]), (9, "echo NEW\n"))
+
+        def test_time_placeholders_count_from_the_current_hour_or_day(self):
+            now = datetime(2026, 12, 16, 14, 42, tzinfo=timezone.utc)
+            self.assertEqual(mock.stamp({"next_run_at": "{hour+63m}", "runs": ["{day+33h}", "{hour}", "{day-1d}"],
+                                         "note": "at {hour}"}, now),
+                             {"next_run_at": "2026-12-16T15:03:00Z",
+                              "runs": ["2026-12-17T09:00:00Z", "2026-12-16T14:00:00Z", "2026-12-15T00:00:00Z"],
+                              "note": "at {hour}"})
 
         def test_production_fidelity(self):
             server = mock.Server(self.context(), {"setup": {"mocks": [
