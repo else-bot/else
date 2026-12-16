@@ -62,7 +62,7 @@ pub use recent::RecentRun;
 pub(crate) use review::behind_unreviewed_run;
 pub use review::{REVIEW_ATTEMPTS, review_ended};
 
-use checks::skip_checks;
+use checks::cancel_checks;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct StoredRoutineUpdate {
@@ -785,8 +785,9 @@ struct RoutineSettings {
 /// Apply `patch`. Setting values a routine already has changes nothing, so
 /// a retry never postpones its schedule. A new prompt or check is a new
 /// prompt revision, which ends the routine's destructive grant. Disabling stops
-/// future runs (one already admitted finishes); enabling or a new schedule
-/// counts from `now`, and forgets earlier failed runs.
+/// future runs (one whose turn is queued finishes); disabling or removing the
+/// check also cancels a check still running for a run. Enabling or a new
+/// schedule counts from `now`, and forgets earlier failed runs.
 pub async fn update(
     pool: &SqlitePool,
     by: By,
@@ -855,13 +856,13 @@ pub async fn update(
     let current_check = check_command.map(|command| RoutineCheck::stored(command, check_secrets.0));
     let check = match patch.check {
         Some(change) => {
-            let check = change.apply(current_check)?;
+            let check = change.apply(current_check.clone())?;
             if let Some(check) = &check {
                 known_secrets(&mut tx, check.secrets()).await?;
             }
             check
         }
-        None => current_check,
+        None => current_check.clone(),
     };
     let new_check = check.as_ref().map(RoutineCheck::command);
     let new_secrets = Json(check.as_ref().map_or(&[][..], RoutineCheck::secrets));
@@ -937,6 +938,9 @@ pub async fn update(
     .execute(&mut *tx)
     .await?
     .rows_affected();
+    if (enabled && !new_enabled) || (current_check.is_some() && check.is_none()) {
+        cancel_checks(&mut tx, by.bot_id(), id).await?;
+    }
     if changed > 0 {
         if let By::Turn(caller) = by {
             let (conversation, seq): (Uuid, i64) = sqlx::query_as(
@@ -987,8 +991,9 @@ async fn known_secrets(
     }
 }
 
-/// Delete a routine: it never runs again and leaves the list; a run already
-/// admitted finishes. Deleting it again returns `false`.
+/// Delete a routine: it never runs again and leaves the list; a run whose
+/// turn is queued finishes, and a check still running is cancelled.
+/// Deleting it again returns `false`.
 pub async fn delete(pool: &SqlitePool, by: By, id: Uuid) -> Result<bool, RoutineError> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     authorize_by(&mut tx, by).await?;
@@ -1012,11 +1017,7 @@ pub async fn delete(pool: &SqlitePool, by: By, id: Uuid) -> Result<bool, Routine
             .bind(id)
             .execute(&mut *tx)
             .await?;
-            // A check still running for this routine must not queue a turn
-            // for it; its job is asked to stop.
-            for job in skip_checks(&mut tx, by.bot_id(), Some(id)).await? {
-                crate::computers::jobs::request_cancel(&mut *tx, by.bot_id(), Some(job)).await?;
-            }
+            cancel_checks(&mut tx, by.bot_id(), id).await?;
             events::bot_updated(&mut tx, by.bot_id()).await?;
             tx.commit().await?;
             Ok(true)

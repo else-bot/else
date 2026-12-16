@@ -66,8 +66,9 @@ pub enum CheckEnd {
         exit_code: i32,
         output: String,
     },
-    /// Stopped before it exited: at its deadline, or by a cancel other than
-    /// the owner's Stop (which settles the run itself).
+    /// Stopped before it exited: at its deadline, or by a cancel that did not
+    /// settle the run itself, unlike Stop or deleting, pausing or removing
+    /// the check of its routine.
     Stopped(String),
     /// It ended without a readable exit status, or its computer stopped
     /// first: whether it finished is unknown.

@@ -1,7 +1,8 @@
 //! Serves the `else-mcp` spool of every routine check job that runs, so a
 //! check can make local shared MCP calls before its run has a turn. Each
 //! spool is served until its run stops awaiting the check: the job ended,
-//! the owner stopped the bot, or the routine was deleted. At shutdown the
+//! the owner stopped the bot, or the routine was deleted, paused or lost its
+//! check. At shutdown the
 //! spools stay, with any waiting requests, for the next API to serve.
 
 use std::collections::HashMap;

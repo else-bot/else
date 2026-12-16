@@ -222,6 +222,23 @@ impl Routine {
         ))
     }
 
+    /// The row's note that a check runs first, with how many Vault entries
+    /// it reads; `None` without a check.
+    pub fn check_label(&self) -> Option<String> {
+        self.check.as_ref()?;
+        Some(match self.check_secrets.len() {
+            0 => "Check".to_owned(),
+            1 => "Check · 1 Vault entry".to_owned(),
+            n => format!("Check · {n} Vault entries"),
+        })
+    }
+
+    /// The Vault entries its check reads, by name; `None` when it reads none.
+    pub fn check_secrets_line(&self) -> Option<String> {
+        (self.check.is_some() && !self.check_secrets.is_empty())
+            .then(|| format!("Reads from Vault: {}", self.check_secrets.join(", ")))
+    }
+
     /// Each recent run on one line, newest first: when it was due, how it
     /// ended, and what it cost.
     pub fn recent_run_lines(&self) -> Vec<String> {
@@ -340,6 +357,11 @@ fn last_run_status(run: &LastRun, when: &str, error: Option<String>) -> (String,
             let detail = error.unwrap_or_else(|| status.to_owned());
             (format!("Last run {when} {status}: {detail}"), true)
         }
+        // Someone stopped it: Stop, a pause, a deletion or a removed check.
+        RunStatus::Skipped if run.skip_reason == Some(SkipReason::CheckCancelled) => (
+            format!("Skipped {when}: {}", skip_reason(run.skip_reason)),
+            false,
+        ),
         RunStatus::Skipped => (
             format!("Skipped {when}: {}", skip_reason(run.skip_reason)),
             true,
@@ -587,6 +609,9 @@ mod tests {
         let (text, attention) = skipped("check_unavailable");
         assert!(attention);
         assert!(text.ends_with(": its check could not start"), "{text}");
+        let (text, attention) = skipped("check_cancelled");
+        assert!(!attention, "a check someone stopped needs no action");
+        assert_eq!(text, "Skipped Sun 8 Nov, 03:00: its check was stopped");
         let (text, attention) = routine(serde_json::json!({
             "quiet": true,
             "last_run": { "due_at": "2026-11-08T02:00:00Z", "status": "no_news",
@@ -642,6 +667,50 @@ mod tests {
                 serde_json::json!({ "outcome": "running" })
             ),
             "Checking for new work (due Sun 8 Nov, 09:00)"
+        );
+    }
+
+    #[test]
+    fn a_routine_card_shows_its_check_and_the_vault_entries_it_reads() {
+        let routine = |extra: serde_json::Value| -> Routine {
+            let mut value = serde_json::json!({
+                "id": uuid::Uuid::nil(), "name": "Leads", "prompt": "p",
+                "cron": "0 9 * * *", "timezone": "UTC", "enabled": true,
+                "next_run_at": null, "updated_at": "2026-11-08T03:00:00Z",
+            });
+            value
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            serde_json::from_value(value).unwrap()
+        };
+        let both = routine(serde_json::json!({
+            "check": "./leads.sh", "check_secrets": ["crm", "crm-backup"]
+        }));
+        assert_eq!(both.check.as_deref(), Some("./leads.sh"));
+        assert_eq!(
+            both.check_label().as_deref(),
+            Some("Check · 2 Vault entries")
+        );
+        assert_eq!(
+            both.check_secrets_line().as_deref(),
+            Some("Reads from Vault: crm, crm-backup")
+        );
+        let one = routine(serde_json::json!({ "check": "./leads.sh", "check_secrets": ["crm"] }));
+        assert_eq!(one.check_label().as_deref(), Some("Check · 1 Vault entry"));
+        let bare = routine(serde_json::json!({ "check": "./leads.sh" }));
+        assert_eq!(
+            (bare.check_label().as_deref(), bare.check_secrets_line()),
+            (Some("Check"), None)
+        );
+        let neither = routine(serde_json::json!({}));
+        assert_eq!(
+            (
+                neither.check.as_deref(),
+                neither.check_label(),
+                neither.check_secrets_line()
+            ),
+            (None, None, None)
         );
     }
 
