@@ -249,12 +249,28 @@ fn events_outside_the_turns_policy_end_the_attempt() {
             "{extra}"
         );
     }
-    let mut t = Tracker::new(MODEL, None, ToolSet::Elsebot);
-    let conversation = opened(&mut t);
     for allowed in ["manage_task", "list_resources", "read_resource"] {
+        let mut t = Tracker::new(MODEL, None, ToolSet::Elsebot);
+        let conversation = opened(&mut t);
         let call = json!({"step_type": "tool", "tool_name": allowed, "tool_info": {}});
-        assert_eq!(t.on(&step(&conversation, call)), Ok(vec![]), "{allowed}");
+        assert_eq!(
+            t.on(&step(&conversation, call)),
+            Ok(vec![Event::ToolCalled]),
+            "{allowed}"
+        );
     }
+}
+
+#[test]
+fn a_tool_step_counts_once_though_it_reports_again_with_its_result() {
+    let mut t = Tracker::new(MODEL, None, ToolSet::HostAndElsebot);
+    let conversation = opened(&mut t);
+    let call = |state: &str| json!({"state": state, "step_type": "tool", "tool_name": "run_command", "tool_info": {}});
+    assert_eq!(
+        t.on(&step(&conversation, call("RUNNING"))),
+        Ok(vec![Event::ToolCalled])
+    );
+    assert_eq!(t.on(&step(&conversation, call("DONE"))), Ok(vec![]));
 }
 
 #[test]
@@ -270,7 +286,7 @@ fn a_parked_else_bot_result_parks_the_turn_through_either_call_form() {
         done["step_type"] = json!("tool");
         assert_eq!(
             t.on(&step(&conversation, done)),
-            Ok(vec![Event::Parked]),
+            Ok(vec![Event::ToolCalled, Event::Parked]),
             "{call}"
         );
     }
@@ -278,7 +294,10 @@ fn a_parked_else_bot_result_parks_the_turn_through_either_call_form() {
     let conversation = opened(&mut t);
     let failed = json!({"state": "ERROR", "step_type": "tool", "tool_name": "mcp_elsebot_mcp_request",
         "tool_info": {"error": {"type": "TOOL_ERROR", "message": "denied"}}});
-    assert_eq!(t.on(&step(&conversation, failed)), Ok(vec![]));
+    assert_eq!(
+        t.on(&step(&conversation, failed)),
+        Ok(vec![Event::ToolCalled])
+    );
 }
 
 #[test]

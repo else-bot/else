@@ -285,6 +285,27 @@ fn the_built_in_agent_list_alone_is_not_a_violation_but_its_activity_is() {
     );
 }
 
+#[test]
+fn an_offered_tool_call_counts_once_and_an_unoffered_one_never() {
+    let mut t = tracker();
+    t.on(&init(claude_home::tool_names(), connected())).unwrap();
+    let offered = claude_home::tool_names().remove(0);
+    let call = |id: &str, name: &str| {
+        json!({"type":"assistant","message":{"model":"claude-haiku-5-5","content":[
+            {"type":"tool_use","id":id,"name":name,"input":{}}]}})
+    };
+    assert_eq!(
+        t.on(&call("toolu_1", &offered)),
+        Ok(vec![Event::ToolCalled])
+    );
+    assert_eq!(
+        t.on(&call("toolu_1", &offered)),
+        Ok(vec![]),
+        "a call reported again"
+    );
+    assert_eq!(t.on(&call("toolu_2", "Agent")), Ok(vec![]));
+}
+
 fn heartbeat(parent: &str, tool: &str) -> Value {
     json!({"type":"tool_progress","tool_use_id":format!("{parent}-heartbeat-0"),
         "tool_name":tool,"parent_tool_use_id":parent,"elapsed_time_seconds":30,

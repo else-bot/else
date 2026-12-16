@@ -161,6 +161,7 @@ impl BotPanel {
         let name = routine.name.clone();
         let prompt = routine.prompt.clone();
         let next = routine.next_run();
+        let recent = routine.recent_run_lines();
         let description = HoverCard::new(ElementId::Name(format!("routine-card-{id}").into()))
             .w_full()
             .anchor(Anchor::RightCenter)
@@ -218,7 +219,22 @@ impl BotPanel {
                                     },
                                 )
                             })),
-                    );
+                    )
+                    .when(!recent.is_empty(), |card| {
+                        card.child(
+                            v_flex()
+                                .gap_0p5()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child("Recent runs"),
+                                )
+                                .children(recent.iter().map(|text| {
+                                    line(text.clone(), theme.muted_foreground).whitespace_normal()
+                                })),
+                        )
+                    });
                 let (border, background) = (theme.border, theme.popover);
                 h_flex()
                     .id("routine-preview")

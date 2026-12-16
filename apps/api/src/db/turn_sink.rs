@@ -675,6 +675,18 @@ impl SinkState {
         Ok(())
     }
 
+    /// Recorded even after fencing, like tokens.
+    async fn tool_called(&mut self) {
+        let added =
+            sqlx::query("UPDATE turns SET tool_calls = coalesce(tool_calls, 0) + 1 WHERE id = ?1")
+                .bind(self.turn_id)
+                .execute(&self.pool)
+                .await;
+        if let Err(err) = added {
+            tracing::warn!(turn = %self.turn_id, error = %err, "recording a tool call failed");
+        }
+    }
+
     /// Recorded even after fencing: the provider spent the tokens either way.
     async fn usage(&mut self, usage: crate::app::providers::Usage) {
         let added = sqlx::query(
@@ -805,6 +817,11 @@ impl TurnSink for SqliteSink {
                 Box::pin(async move { state.reported(&settings, &native_turn_id).await })
             })
             .await
+    }
+    async fn tool_called(&self) {
+        self.state
+            .call_async(|state| Box::pin(state.tool_called()))
+            .await;
     }
     async fn usage(&self, usage: crate::app::providers::Usage) {
         self.state

@@ -203,6 +203,9 @@ impl TurnSink for Gated<'_> {
         }
         self.inner.end_message().await
     }
+    async fn tool_called(&self) {
+        self.inner.tool_called().await
+    }
     async fn usage(&self, usage: Usage) {
         self.inner.usage(usage).await
     }

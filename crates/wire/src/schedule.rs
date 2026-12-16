@@ -2,8 +2,8 @@
 //! hours, and a moment in the routine's time zone.
 
 use crate::routines::{
-    ActiveHours, CheckOutcome, LastCheck, LastRun, PausedReason, Routine, RunStatus, SkipReason,
-    Watcher, WatcherStatus,
+    ActiveHours, CheckOutcome, LastCheck, LastRun, PausedReason, RecentRun, Routine, RunStatus,
+    SkipReason, Watcher, WatcherStatus,
 };
 use chrono::{DateTime, Utc};
 
@@ -209,7 +209,11 @@ impl Routine {
             return Some((format!("{why}{detail}"), true));
         }
         let (mut text, attention) = last_run_status(run, &when, error);
-        if let Some(check) = run.check.as_ref().and_then(|check| check_note(run, check)) {
+        if let Some(check) = run
+            .check
+            .as_ref()
+            .and_then(|check| check_note(&run.status, check))
+        {
             text = format!("{text} · {check}");
         }
         Some((
@@ -217,14 +221,23 @@ impl Routine {
             attention && (routine.failed_runs > 0 || run.status == RunStatus::Skipped),
         ))
     }
+
+    /// Each recent run on one line, newest first: when it was due, how it
+    /// ended, and what it cost.
+    pub fn recent_run_lines(&self) -> Vec<String> {
+        self.recent_runs
+            .iter()
+            .map(|run| recent_run_line(run, &self.timezone))
+            .collect()
+    }
 }
 
 /// How a run's check ended and how long it ran, once it ended.
-fn check_note(run: &LastRun, check: &LastCheck) -> Option<String> {
+fn check_note(status: &RunStatus, check: &LastCheck) -> Option<String> {
     let took = check.duration_ms.map(duration);
     let what = match &check.outcome {
         CheckOutcome::Running => return None,
-        _ if run.status == RunStatus::Skipped => {
+        _ if *status == RunStatus::Skipped => {
             return took.map(|took| format!("check took {took}"));
         }
         CheckOutcome::NothingNew => "nothing new".to_owned(),
@@ -253,15 +266,70 @@ fn duration(ms: i64) -> String {
     }
 }
 
-fn last_run_status(run: &LastRun, when: &str, error: Option<String>) -> (String, bool) {
-    let reason = |skip: Option<SkipReason>| match skip {
+fn recent_run_line(run: &RecentRun, timezone: &str) -> String {
+    let status = match &run.status {
+        RunStatus::Checking => "Checking".to_owned(),
+        RunStatus::Queued => "Waiting to start".to_owned(),
+        RunStatus::Running => "Running".to_owned(),
+        RunStatus::Skipped => match run.skip_reason {
+            Some(SkipReason::NothingNew) => "Nothing new".to_owned(),
+            skip => format!("Skipped: {}", skip_reason(skip)),
+        },
+        RunStatus::NoNews => "No news".to_owned(),
+        RunStatus::Completed => "Completed".to_owned(),
+        RunStatus::Interrupted => "Stopped".to_owned(),
+        RunStatus::Failed => "Failed".to_owned(),
+        RunStatus::Uncertain => "Outcome unknown".to_owned(),
+        RunStatus::Other(status) => status.clone(),
+    };
+    let check = match run.status {
+        RunStatus::Skipped => None,
+        _ => run
+            .check
+            .as_ref()
+            .and_then(|check| check_note(&run.status, check)),
+    };
+    let tokens = match (run.input_tokens, run.output_tokens) {
+        (Some(0), Some(0)) => Some("0 tokens".to_owned()),
+        (Some(input), Some(output)) => {
+            Some(format!("{} in, {} out tokens", count(input), count(output)))
+        }
+        _ => None,
+    };
+    let tools = run.tool_calls.map(|calls| match calls {
+        1 => "1 tool call".to_owned(),
+        calls => format!("{calls} tool calls"),
+    });
+    [Some(local_time(run.due_at, timezone)), Some(status), check]
+        .into_iter()
+        .chain([run.duration_ms.map(duration), tokens, tools])
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+fn skip_reason(skip: Option<SkipReason>) -> &'static str {
+    match skip {
         Some(SkipReason::Overlap) => "the previous run was still going",
         Some(SkipReason::QueueFull) => "too many messages were waiting",
         Some(SkipReason::ProviderUnavailable) => "no provider was available",
         Some(SkipReason::CheckCancelled) => "its check was stopped",
         Some(SkipReason::CheckUnavailable) => "its check could not start",
         Some(SkipReason::NothingNew | SkipReason::Unknown) | None => "it could not start",
-    };
+    }
+}
+
+/// A count of tokens, rounded past a thousand: 950, 2.4k, 1.3M.
+fn count(n: i64) -> String {
+    match n {
+        ..1_000 => n.to_string(),
+        // Up to where one decimal would round to "1000.0k".
+        1_000..999_950 => format!("{:.1}k", n as f64 / 1_000.0),
+        _ => format!("{:.1}M", n as f64 / 1_000_000.0),
+    }
+}
+
+fn last_run_status(run: &LastRun, when: &str, error: Option<String>) -> (String, bool) {
     let status = run.status.as_str();
     match run.status {
         RunStatus::Skipped if run.skip_reason == Some(SkipReason::NothingNew) => {
@@ -272,7 +340,10 @@ fn last_run_status(run: &LastRun, when: &str, error: Option<String>) -> (String,
             let detail = error.unwrap_or_else(|| status.to_owned());
             (format!("Last run {when} {status}: {detail}"), true)
         }
-        RunStatus::Skipped => (format!("Skipped {when}: {}", reason(run.skip_reason)), true),
+        RunStatus::Skipped => (
+            format!("Skipped {when}: {}", skip_reason(run.skip_reason)),
+            true,
+        ),
         RunStatus::Checking => (format!("Checking for new work (due {when})"), false),
         RunStatus::Queued | RunStatus::Running => (format!("Running now (due {when})"), false),
         RunStatus::Completed | RunStatus::Other(_) => (format!("Last run {when}: {status}"), false),
@@ -627,6 +698,41 @@ mod tests {
         assert_eq!(
             watcher_last_check(&watcher, now),
             "not checked yet: check did not run: the computer was not available"
+        );
+    }
+
+    #[test]
+    fn recent_runs_show_how_each_ended_and_what_it_cost() {
+        let routine: Routine = serde_json::from_value(json!({
+            "id": uuid::Uuid::nil(), "name": "Leads", "prompt": "p",
+            "cron": "0 9 * * *", "timezone": "Europe/Paris", "enabled": true,
+            "next_run_at": null, "updated_at": "2026-11-08T03:00:00Z", "last_run": null,
+            "recent_runs": [
+                { "due_at": "2026-11-10T08:00:00Z", "status": "completed", "skip_reason": null,
+                  "check": { "outcome": "found", "duration_ms": 2_300 }, "duration_ms": 192_400, "input_tokens": 24_310,
+                  "output_tokens": 850, "tool_calls": 7 },
+                { "due_at": "2026-11-09T08:00:00Z", "status": "skipped",
+                  "skip_reason": "nothing_new", "check": { "outcome": "nothing_new", "duration_ms": 1_200 }, "duration_ms": 1_200,
+                  "input_tokens": 0, "output_tokens": 0, "tool_calls": 0 },
+                { "due_at": "2026-11-08T08:00:00Z", "status": "uncertain", "skip_reason": null,
+                  "check": { "outcome": "unknown" }, "duration_ms": null, "input_tokens": null,
+                  "output_tokens": null, "tool_calls": 1 },
+                { "due_at": "2026-11-07T08:00:00Z", "status": "skipped",
+                  "skip_reason": "queue_full", "check": null, "duration_ms": 0,
+                  "input_tokens": 0, "output_tokens": 0, "tool_calls": 0 },
+            ],
+        }))
+        .unwrap();
+        assert_eq!(
+            routine.recent_run_lines(),
+            [
+                "Tue 10 Nov, 09:00 · Completed · check found work in 2s · 3m 12s \
+                 · 24.3k in, 850 out tokens · 7 tool calls",
+                "Mon 9 Nov, 09:00 · Nothing new · 1s · 0 tokens · 0 tool calls",
+                "Sun 8 Nov, 09:00 · Outcome unknown · check unknown outcome · 1 tool call",
+                "Sat 7 Nov, 09:00 · Skipped: too many messages were waiting · under 1s \
+                 · 0 tokens · 0 tool calls",
+            ]
         );
     }
 }

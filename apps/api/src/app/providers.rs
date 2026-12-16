@@ -641,6 +641,9 @@ pub trait TurnSink: Send + Sync {
     async fn text(&self, chunk: &str) -> Result<(), Fenced>;
     /// End the current agent message: later text starts a new assistant item.
     async fn end_message(&self) -> Result<(), Fenced>;
+    /// Count a tool call the provider started in this turn. Bookkeeping
+    /// only.
+    async fn tool_called(&self) {}
     /// Add the tokens a provider reported for this turn. Bookkeeping only.
     async fn usage(&self, usage: Usage) {
         let _ = usage;

@@ -387,7 +387,15 @@ impl Protocol for TurnEvents<'_> {
                     events.push(Event::Steered(turn));
                 }
             }
-            "item/started" => self.check_item(&params["item"])?,
+            "item/started" => {
+                self.check_item(&params["item"])?;
+                if params["item"]["type"]
+                    .as_str()
+                    .is_some_and(|kind| kind == "mcpToolCall" || HOST_TOOL_ITEMS.contains(&kind))
+                {
+                    events.push(Event::ToolCalled);
+                }
+            }
             "item/agentMessage/delta" => {
                 let item = params["itemId"].as_str().unwrap_or_default().to_owned();
                 if self.current_message.as_ref().is_some_and(|c| *c != item) {

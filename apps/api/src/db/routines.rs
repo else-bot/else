@@ -49,6 +49,7 @@ use crate::db::bots::{self, BotStatus};
 
 mod admit;
 mod checks;
+mod recent;
 mod review;
 
 pub use admit::{
@@ -57,6 +58,7 @@ pub use admit::{
 pub(crate) use admit::{RunOn, queue_saved_task};
 pub(crate) use checks::stop_checks;
 pub use checks::{Check, RunningCheck, SETTLE_BATCH, running_checks, settle_checks};
+pub use recent::RecentRun;
 pub(crate) use review::behind_unreviewed_run;
 pub use review::{REVIEW_ATTEMPTS, review_ended};
 
@@ -234,6 +236,8 @@ pub struct Routine {
     pub updated_at: DateTime<Utc>,
     pub deleted: bool,
     pub last_run: Option<LastRun>,
+    /// The latest runs, newest first.
+    pub recent_runs: Vec<RecentRun>,
     /// Consecutive failed occurrences since the last success, re-enable, or
     /// dismissal.
     pub failed_runs: i64,
@@ -296,6 +300,7 @@ impl From<&Routine> for else_wire::routines::Routine {
             created_at: routine.created_at,
             updated_at: routine.updated_at,
             last_run: routine.last_run.as_ref().map(Into::into),
+            recent_runs: routine.recent_runs.iter().map(Into::into).collect(),
             failed_runs: routine.failed_runs,
             failure_revision: routine.failure_revision,
             paused_reason: routine.paused_reason.clone().map(PausedReason::from),
@@ -410,6 +415,7 @@ impl From<Row> for Routine {
             updated_at: row.updated_at,
             deleted: row.deleted_at.is_some(),
             last_run,
+            recent_runs: Vec::new(),
             failed_runs: row.failed_runs,
             failure_revision: row.failure_revision,
             paused_reason: row.paused_reason,
@@ -458,7 +464,20 @@ fn columns(model: &ModelSetting) -> (Option<Json<&RoutineModel>>, Option<&str>) 
     }
 }
 
-const SELECT: &str =
+/// [`CheckColumns`] of the check job `lj` and its kept output `lo`.
+macro_rules! check_columns {
+    () => {
+        "lj.status AS check_status, lj.exit_code AS check_exit,
+        lj.lease_id IS NOT NULL AS check_leased,
+        trim(coalesce(lo.output, lj.output_tail, ''), char(9, 10, 11, 12, 13, 32)) <> ''
+            AS check_printed,
+        CAST(round((julianday(lj.finished_at) - julianday(lj.started_at)) * 86400000) AS INTEGER)
+            AS check_ms"
+    };
+}
+use check_columns;
+
+const SELECT: &str = concat!(
     "SELECT r.id, r.bot_id, r.name, r.prompt, r.prompt_revision, r.check_command, r.check_secrets, r.cron, r.run_at, r.timezone,
         r.active_days, r.active_start, r.active_end, r.enabled,
         r.model, r.requested_model, r.next_due_at, r.created_at, r.updated_at, r.deleted_at,
@@ -467,19 +486,16 @@ const SELECT: &str =
                   AND x.resumes AND NOT x.reviewed) AS retrying,
         lr.due_at AS run_due_at, lr.skip_reason,
         lr.report, lr.turn_id, t.status AS turn_status,
-        t.error_code, t.error_message, t.finished_at,
-        lj.status AS check_status, lj.exit_code AS check_exit,
-        lj.lease_id IS NOT NULL AS check_leased,
-        trim(coalesce(lo.output, lj.output_tail, ''), char(9, 10, 11, 12, 13, 32)) <> ''
-            AS check_printed,
-        CAST(round((julianday(lj.finished_at) - julianday(lj.started_at)) * 86400000) AS INTEGER)
-            AS check_ms
+        t.error_code, t.error_message, t.finished_at, ",
+    check_columns!(),
+    "
     FROM routines r
     LEFT JOIN routine_runs lr ON lr.id = (SELECT x.id FROM routine_runs x
                                           WHERE x.routine_id = r.id ORDER BY x.due_at DESC LIMIT 1)
     LEFT JOIN turns t ON t.id = lr.turn_id
     LEFT JOIN guest_jobs lj ON lj.id = lr.check_job_id
-    LEFT JOIN guest_job_outputs lo ON lo.job_id = lj.id";
+    LEFT JOIN guest_job_outputs lo ON lo.job_id = lj.id"
+);
 
 /// The same text form SQLite's own timestamps use, so stored instants
 /// compare correctly as text.
@@ -493,17 +509,28 @@ pub async fn list(conn: &mut SqliteConnection, bot_id: Uuid) -> Result<Vec<Routi
         "{SELECT} WHERE r.bot_id = ?1 AND r.deleted_at IS NULL ORDER BY r.created_at, r.id"
     )))
     .bind(bot_id)
-    .fetch_all(conn)
+    .fetch_all(&mut *conn)
     .await?;
-    Ok(rows.into_iter().map(Routine::from).collect())
+    let mut runs = recent::recent_runs(conn, recent::Of::Bot(bot_id)).await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let mut routine = Routine::from(row);
+            routine.recent_runs = runs.remove(&routine.id).unwrap_or_default();
+            routine
+        })
+        .collect())
 }
 
 async fn load(conn: &mut SqliteConnection, id: Uuid) -> Result<Routine, sqlx::Error> {
     let row: Row = sqlx::query_as(sqlx::AssertSqlSafe(format!("{SELECT} WHERE r.id = ?1")))
         .bind(id)
-        .fetch_one(conn)
+        .fetch_one(&mut *conn)
         .await?;
-    Ok(row.into())
+    let mut routine = Routine::from(row);
+    let mut runs = recent::recent_runs(conn, recent::Of::Routine(id)).await?;
+    routine.recent_runs = runs.remove(&id).unwrap_or_default();
+    Ok(routine)
 }
 
 pub(crate) async fn authorized_owner_conversation(

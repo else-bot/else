@@ -2,7 +2,7 @@
 //! policy. Known events must be well formed; unknown event types are
 //! progress notes and are ignored.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 
@@ -51,6 +51,8 @@ pub struct Tracker {
     mcp: bool,
     start: Start,
     calls: HashMap<String, Call>,
+    /// Every tool use counted, by ID, so a repeated report counts once.
+    tool_uses: HashSet<String>,
 }
 
 impl Tracker {
@@ -67,6 +69,7 @@ impl Tracker {
             mcp,
             start: Start::Pending,
             calls: HashMap::new(),
+            tool_uses: HashSet::new(),
         }
     }
 
@@ -167,7 +170,11 @@ impl Tracker {
         }
     }
 
-    fn on_assistant(&mut self, event: &Value) -> Result<(), Violation> {
+    fn on_assistant(
+        &mut self,
+        event: &Value,
+        events: &mut Vec<Event<Terminal>>,
+    ) -> Result<(), Violation> {
         for block in FIELDS.list(&event["message"]["content"], "assistant message")? {
             match FIELDS.required(&block["type"], "content block")? {
                 "server_tool_use" => return Err(Violation::policy("Grok used a backend tool")),
@@ -200,6 +207,9 @@ impl Tracker {
                     "Grok called an unexpected tool: {name}"
                 )));
             };
+            if !matches!(call, Some(Call::Refused(_))) && self.tool_uses.insert(id.to_owned()) {
+                events.push(Event::ToolCalled);
+            }
             if let Some(call) = call {
                 self.calls.insert(id.to_owned(), call);
             }
@@ -294,7 +304,7 @@ impl Protocol for Tracker {
                     _ => {}
                 }
             }
-            "assistant" => self.on_assistant(event)?,
+            "assistant" => self.on_assistant(event, &mut events)?,
             "user" => {
                 if self.on_results(event)? {
                     events.push(Event::Parked);

@@ -771,19 +771,19 @@ fn a_tool_call_outside_the_turns_policy_violates_it() {
     };
     assert_eq!(
         tracker(false).on_event(&mcp("elsebot", "find_tool")),
-        Ok(vec![])
+        Ok(vec![Event::ToolCalled])
     );
     assert_eq!(
         tracker(false).on_event(&call("updateTodosToolCall", json!({}))),
-        Ok(vec![])
+        Ok(vec![Event::ToolCalled])
     );
     assert_eq!(
         tracker(true).on_event(&call("shellToolCall", json!({}))),
-        Ok(vec![])
+        Ok(vec![Event::ToolCalled])
     );
     assert_eq!(
         tracker(false).on_event(&call("getMcpToolsToolCall", json!({"server": "elsebot"}))),
-        Ok(vec![])
+        Ok(vec![Event::ToolCalled])
     );
     for (host, event) in [
         (

@@ -276,6 +276,8 @@ pub enum Event<T> {
     EndMessage,
     /// An else.bot tool parked the turn.
     Parked,
+    /// The provider started a tool call, counted in the turn's totals.
+    ToolCalled,
     /// Tokens the provider reported, added to the turn's totals.
     Usage(crate::app::providers::Usage),
     /// Subscription windows the provider reported for the owner's account.
@@ -505,6 +507,10 @@ where
                 Event::EndMessage => sink.end_message().await,
                 Event::Parked => {
                     life.parked();
+                    Ok(())
+                }
+                Event::ToolCalled => {
+                    sink.tool_called().await;
                     Ok(())
                 }
                 Event::Usage(usage) => {

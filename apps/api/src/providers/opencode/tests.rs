@@ -98,6 +98,11 @@ fn a_turn_with_both_tool_sets_streams_each_step_and_completes_on_a_clean_exit() 
         "each step that wrote text ends its message"
     );
     assert!(!events.contains(&Event::Parked));
+    assert_eq!(
+        events.iter().filter(|e| **e == Event::ToolCalled).count(),
+        2,
+        "the MCP call and the shell call"
+    );
     assert!(t.resumable(&TurnOutcome::Completed));
     assert!(t.resumable(&TurnOutcome::Interrupted));
     assert!(!t.resumable(&TurnOutcome::failed(FailureCode::ProviderFailed, "x")));
