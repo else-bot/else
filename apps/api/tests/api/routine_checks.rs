@@ -670,6 +670,65 @@ async fn check_secrets_need_a_check_and_entries_that_exist() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn saving_a_check_that_reads_new_vault_entries_tells_the_bot_to_mention_them() {
+    let s = setup_with("./new-leads.sh", Some(json!(["crm"]))).await;
+    let saved =
+        s.h.app
+            .owner(
+                "PUT",
+                "/v1/task-secrets/crm-backup",
+                Some(json!({ "env": { "BACKUP_TOKEN": "other" } })),
+            )
+            .await;
+    assert!(saved.status.is_success(), "{}", saved.body);
+    let (_, token) =
+        s.h.running(&s.bot, &format!("{GATE} Watch deals and notes too."))
+            .await;
+    let create = |name: &str, secrets: Option<Value>| {
+        let mut args = json!({ "name": name, "prompt": PROMPT, "check": "./scan.sh",
+                               "cron": YEARLY, "timezone": "UTC", "active_hours": "always" });
+        if let Some(secrets) = secrets {
+            args["check_secrets"] = secrets;
+        }
+        tool(&s.h.app, &token, "routine_create", args)
+    };
+    let with = create("Deals", Some(json!(["crm"]))).await;
+    with.ok();
+    assert_eq!(
+        with.result["next"],
+        "Saved. Tell the owner the schedule and the next run time. Tell the owner that its \
+         check reads the Vault entry crm each time the routine runs, and how often that is."
+    );
+    let without = create("Notes", None).await;
+    without.ok();
+    assert_eq!(
+        without.result["next"],
+        "Saved. Tell the owner the schedule and the next run time."
+    );
+
+    let update = |args: Value| {
+        let mut args = args;
+        args["routine_id"] = json!(s.routine);
+        tool(&s.h.app, &token, "routine_update", args)
+    };
+    let added = update(json!({ "check_secrets": ["crm-backup", "crm"] })).await;
+    added.ok();
+    assert_eq!(
+        added.result["next"],
+        "Tell the owner that its check reads the Vault entries crm-backup, crm each time the \
+         routine runs, and how often that is."
+    );
+    for args in [
+        json!({ "check_secrets": ["crm", "crm-backup"] }),
+        json!({ "check": "./leads-v2.sh" }),
+    ] {
+        let kept = update(args.clone()).await;
+        kept.ok();
+        assert_eq!(kept.result.get("next"), None, "{args}");
+    }
+}
+
 async fn last_routine(app: &TestApp, bot: &str) -> Value {
     let reply = app
         .owner("GET", &format!("/v1/bots/{bot}/routines"), None)

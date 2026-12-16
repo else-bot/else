@@ -154,7 +154,7 @@ async fn owner_update(
         },
         ..Patch::default()
     };
-    let routine = routines::update(
+    let (routine, _) = routines::update(
         &state.db,
         By::Owner { bot_id },
         routine_id,
@@ -240,6 +240,23 @@ fn tool_routine_json(routine: &Routine) -> Value {
         json["active_hours"] = json!("always");
     }
     json
+}
+
+/// Guidance to tell the owner about the Vault entries a saved check reads.
+fn vault_next(routine: &Routine) -> Option<String> {
+    let entries = routine.check.as_ref()?.secrets();
+    (!entries.is_empty()).then(|| {
+        format!(
+            "Tell the owner that its check reads the Vault {} {} each time the routine runs, \
+             and how often that is.",
+            if entries.len() == 1 {
+                "entry"
+            } else {
+                "entries"
+            },
+            entries.join(", ")
+        )
+    })
 }
 
 fn invalid(message: &str) -> Refusal {
@@ -767,6 +784,10 @@ pub(crate) async fn create(state: &AppState, grant: &Grant, args: &Value) -> Too
             } else {
                 "Saved. Tell the owner the schedule and the next run time."
             };
+            let next = match vault_next(&routine).filter(|_| !routine.deleted) {
+                Some(vault) => format!("{next} {vault}"),
+                None => next.to_owned(),
+            };
             let log = format!(
                 "{} {} ({}) {} {}",
                 if created { "created" } else { "existing" },
@@ -906,15 +927,17 @@ pub(crate) async fn update(state: &AppState, grant: &Grant, args: &Value) -> Too
     )
     .await
     {
-        Ok(routine) => {
+        Ok((routine, entries_changed)) => {
             let log = format!(
                 "updated {} ({}) {} {} enabled={}",
                 routine.name, routine.id, routine.cron, routine.timezone, routine.enabled
             );
-            Ok(Done::json(
-                json!({ "routine": tool_routine_json(&routine), "model_note": model_note }),
-            )
-            .logged(log))
+            let mut result =
+                json!({ "routine": tool_routine_json(&routine), "model_note": model_note });
+            if let Some(next) = vault_next(&routine).filter(|_| entries_changed) {
+                result["next"] = json!(next);
+            }
+            Ok(Done::json(result).logged(log))
         }
         Err(err) => Err(Refusal::from(err)),
     }

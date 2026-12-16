@@ -787,14 +787,15 @@ struct RoutineSettings {
 /// prompt revision, which ends the routine's destructive grant. Disabling stops
 /// future runs (one whose turn is queued finishes); disabling or removing the
 /// check also cancels a check still running for a run. Enabling or a new
-/// schedule counts from `now`, and forgets earlier failed runs.
+/// schedule counts from `now`, and forgets earlier failed runs. Also returns
+/// whether the set of Vault entries its check reads changed.
 pub async fn update(
     pool: &SqlitePool,
     by: By,
     id: Uuid,
     patch: Patch,
     now: DateTime<Utc>,
-) -> Result<Routine, RoutineError> {
+) -> Result<(Routine, bool), RoutineError> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     authorize_by(&mut tx, by).await?;
     let current: Option<RoutineSettings> = sqlx::query_as(
@@ -864,6 +865,14 @@ pub async fn update(
         }
         None => current_check.clone(),
     };
+    let entries = |check: &Option<RoutineCheck>| {
+        let mut names = check
+            .as_ref()
+            .map_or_else(Vec::new, |c| c.secrets().to_vec());
+        names.sort();
+        names
+    };
+    let entries_changed = entries(&current_check) != entries(&check);
     let new_check = check.as_ref().map(RoutineCheck::command);
     let new_secrets = Json(check.as_ref().map_or(&[][..], RoutineCheck::secrets));
     let new_enabled = patch.enabled.unwrap_or(enabled);
@@ -977,7 +986,7 @@ pub async fn update(
     }
     let routine = load(&mut tx, id).await?;
     tx.commit().await?;
-    Ok(routine)
+    Ok((routine, entries_changed))
 }
 
 /// Refuse a check that names a Vault entry that does not exist.
