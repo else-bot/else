@@ -32,6 +32,10 @@ const TOKEN: &str = "crm-7f3a9c21-token";
 /// A routine whose check gets the Vault entry `crm`, saved first, when
 /// `secrets` is set.
 async fn setup_with(check: &str, secrets: Option<Value>) -> Setup {
+    setup_full(check, PROMPT, secrets).await
+}
+
+async fn setup_full(check: &str, prompt: &str, secrets: Option<Value>) -> Setup {
     let db = Arc::new(TestDb::migrated().await);
     else_api::db::installation::setup(&db.pool).await.unwrap();
     let guest = Arc::new(Guest::new());
@@ -64,7 +68,7 @@ async fn setup_with(check: &str, secrets: Option<Value>) -> Setup {
     let (turn, token) = h
         .running(&bot, &format!("{GATE} Watch for new leads every morning."))
         .await;
-    let mut args = json!({ "name": "Leads", "prompt": PROMPT, "check": check, "cron": YEARLY,
+    let mut args = json!({ "name": "Leads", "prompt": prompt, "check": check, "cron": YEARLY,
                            "timezone": "UTC", "active_hours": "always" });
     if let Some(secrets) = secrets {
         args["check_secrets"] = secrets;
@@ -179,6 +183,41 @@ async fn last_run(app: &TestApp, bot: &str) -> Value {
     reply.body["routines"][0]["last_run"].clone()
 }
 
+/// The routine's runs as the owner's list shows them, newest first.
+async fn recent_runs(app: &TestApp, bot: &str) -> Vec<Value> {
+    let reply = app
+        .owner("GET", &format!("/v1/bots/{bot}/routines"), None)
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    reply.body["routines"][0]["recent_runs"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+/// One run as the owner's list shows it.
+async fn shown_run(app: &TestApp, bot: &str, run: Uuid) -> Value {
+    let due: DateTime<Utc> = sqlx::query_scalar("SELECT due_at FROM routine_runs WHERE id = ?1")
+        .bind(run)
+        .fetch_one(&app.db.pool)
+        .await
+        .unwrap();
+    recent_runs(app, bot)
+        .await
+        .into_iter()
+        .find(|shown| shown["due_at"].as_str().and_then(|at| at.parse().ok()) == Some(due))
+        .expect("the run is listed")
+}
+
+/// What a run cost: tokens in and out, and tool calls.
+fn cost(run: &Value) -> (Option<i64>, Option<i64>, Option<i64>) {
+    (
+        run["input_tokens"].as_i64(),
+        run["output_tokens"].as_i64(),
+        run["tool_calls"].as_i64(),
+    )
+}
+
 async fn task_text(app: &TestApp, turn: Uuid) -> String {
     sqlx::query_scalar("SELECT text FROM items WHERE turn_id = ?1 AND kind = 'routine'")
         .bind(turn)
@@ -227,6 +266,84 @@ async fn a_check_that_prints_nothing_skips_the_run_without_waking_the_model() {
             .is_some_and(|ms| ms >= 0),
         "{shown}"
     );
+    let recent = recent_runs(&s.h.app, &s.bot).await;
+    assert_eq!(recent.len(), 1, "{recent:?}");
+    assert_eq!(
+        (
+            recent[0]["status"].as_str(),
+            recent[0]["check"]["outcome"].as_str()
+        ),
+        (Some("skipped"), Some("nothing_new"))
+    );
+    assert_eq!(
+        cost(&recent[0]),
+        (Some(0), Some(0), Some(0)),
+        "a skipped run costs nothing"
+    );
+    assert!(
+        recent[0]["duration_ms"].as_i64().is_some(),
+        "the check's time counts: {recent:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_woken_run_records_its_check_tokens_tool_calls_and_duration() {
+    let s = setup_full(
+        "./new-leads.sh",
+        &format!("{PROMPT} [synthetic:usage]"),
+        None,
+    )
+    .await;
+    let (run, job) = checking(&s).await;
+    let recent = recent_runs(&s.h.app, &s.bot).await;
+    assert_eq!(
+        (
+            recent[0]["check"]["outcome"].as_str(),
+            recent[0]["duration_ms"].as_i64()
+        ),
+        (Some("running"), None),
+        "a run still checking has no duration yet"
+    );
+
+    check_ends(&s, job, "done 0\n2 new leads\n").await;
+    let turn = settled(&s.h.app, run).await.turn_id.unwrap();
+    s.h.app.wait_turn(turn, &["completed"]).await;
+    let recent = recent_runs(&s.h.app, &s.bot).await;
+    assert_eq!(
+        (
+            recent[0]["status"].as_str(),
+            recent[0]["check"]["outcome"].as_str()
+        ),
+        (Some("completed"), Some("found"))
+    );
+    assert_eq!(cost(&recent[0]), (Some(2000), Some(30), Some(2)));
+    assert!(recent[0]["duration_ms"].as_i64().is_some(), "{recent:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_run_shows_its_failed_check_time_and_no_reported_tokens() {
+    let s = setup_full(
+        "./new-leads.sh",
+        &format!("{PROMPT} [synthetic:fail]"),
+        None,
+    )
+    .await;
+    let (run, job) = checking(&s).await;
+
+    check_ends(&s, job, "done 6\ncurl: (6) Could not resolve host\n").await;
+    let turn = settled(&s.h.app, run).await.turn_id.unwrap();
+    s.h.app.wait_turn(turn, &["failed"]).await;
+    let shown = shown_run(&s.h.app, &s.bot, run).await;
+    assert_eq!(
+        (shown["status"].as_str(), shown["check"]["outcome"].as_str()),
+        (Some("failed"), Some("failed"))
+    );
+    assert_eq!(
+        cost(&shown),
+        (None, None, Some(0)),
+        "the provider reported no tokens and called no tool"
+    );
+    assert!(shown["duration_ms"].as_i64().is_some(), "{shown}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -360,6 +477,11 @@ async fn a_check_whose_exit_status_cannot_be_read_wakes_the_run_as_unknown() {
     let text = task_text(&s.h.app, turn).await;
     assert!(text.contains("unknown outcome"), "{text}");
     assert!(text.contains("new lead"), "{text}");
+    assert_eq!(
+        recent_runs(&s.h.app, &s.bot).await[0]["check"]["outcome"],
+        "unknown",
+        "neither a pass nor a failure"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

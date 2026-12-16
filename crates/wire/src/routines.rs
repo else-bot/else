@@ -116,6 +116,25 @@ pub struct LastRun {
     pub check: Option<LastCheck>,
 }
 
+/// One of a routine's recent runs and what it cost.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecentRun {
+    pub due_at: DateTime<Utc>,
+    pub status: RunStatus,
+    pub skip_reason: Option<SkipReason>,
+    /// Its check; `None` for a routine without one.
+    pub check: Option<LastCheck>,
+    /// From its admission to its end, so a turn parked on a job counts
+    /// that wait; `None` while it runs.
+    pub duration_ms: Option<i64>,
+    /// Prompt tokens, cached ones included. A skipped run used none; `None`
+    /// is a turn whose provider reported nothing.
+    pub input_tokens: Option<i64>,
+    pub output_tokens: Option<i64>,
+    /// `None` for a turn from before else.bot counted tool calls.
+    pub tool_calls: Option<i64>,
+}
+
 /// The days (`mon` to `sun`) and the span, end excluded, when a routine's
 /// runs may start, in its time zone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -158,6 +177,9 @@ pub struct Routine {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub last_run: Option<LastRun>,
+    /// The latest runs, newest first. Empty from older servers.
+    #[serde(default)]
+    pub recent_runs: Vec<RecentRun>,
     /// Consecutive failed runs the owner has not dismissed.
     #[serde(default)]
     pub failed_runs: i64,

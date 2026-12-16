@@ -318,7 +318,11 @@ impl Tracker {
     /// The CLI reports a failed API call, such as an expired login, as an
     /// assistant message of its own with the model [`SYNTHETIC`]. The result
     /// event that follows carries the same error.
-    fn on_assistant(&mut self, event: &Value) -> Result<(), Violation> {
+    fn on_assistant(
+        &mut self,
+        event: &Value,
+        events: &mut Vec<Event<ResultInfo>>,
+    ) -> Result<(), Violation> {
         self.activity = true;
         let model = FIELDS.text(&event["message"]["model"], "model")?;
         if model != Some(SYNTHETIC) {
@@ -335,7 +339,10 @@ impl Tracker {
             } else {
                 Call::Unoffered(name)
             };
-            self.calls.insert(id.to_owned(), call);
+            let offered = matches!(call, Call::Offered(_));
+            if self.calls.insert(id.to_owned(), call).is_none() && offered {
+                events.push(Event::ToolCalled);
+            }
         }
         Ok(())
     }
@@ -419,7 +426,7 @@ impl Protocol for Tracker {
             },
             "user" => self.on_user(event, &mut events)?,
             "stream_event" => self.on_stream(event, &mut events)?,
-            "assistant" => self.on_assistant(event)?,
+            "assistant" => self.on_assistant(event, &mut events)?,
             "control_request" => events.push(self.on_permission_request(event)?),
             "rate_limit_event" => {
                 let windows = limit_windows(event);

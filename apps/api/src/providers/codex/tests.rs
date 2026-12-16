@@ -827,6 +827,11 @@ async fn a_connector_event_fails_on_any_command_or_file_change() {
             .run(turn_from(Origin::OwnerRequest), &sink, Stop::default())
             .await;
         assert_eq!(outcome, TurnOutcome::Completed, "{kind}");
+        assert_eq!(
+            sink.tool_calls.load(std::sync::atomic::Ordering::Relaxed),
+            1,
+            "the started {kind} counts as one tool call"
+        );
     }
 }
 

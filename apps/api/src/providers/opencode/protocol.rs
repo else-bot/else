@@ -86,7 +86,8 @@ impl Tracker {
         )))
     }
 
-    fn on_tool(&self, part: &Value) -> Result<Option<Event<Exit>>, Violation> {
+    /// OpenCode reports each call once, when it ends.
+    fn on_tool(&self, part: &Value) -> Result<Vec<Event<Exit>>, Violation> {
         let name = FIELDS.required(&part["tool"], "tool call")?;
         let state = &part["state"];
         // A call to a tool the turn was not offered never ran; OpenCode
@@ -96,7 +97,7 @@ impl Tracker {
             .is_some_and(|error| error.starts_with("No tool named "))
             && state["status"] == "error"
         {
-            return Ok(None);
+            return Ok(Vec::new());
         }
         let tool = self.tool(name)?;
         let parked = match (FIELDS.required(&state["status"], "tool call")?, tool) {
@@ -106,7 +107,11 @@ impl Tracker {
             }
             _ => false,
         };
-        Ok(parked.then_some(Event::Parked))
+        let mut events = vec![Event::ToolCalled];
+        if parked {
+            events.push(Event::Parked);
+        }
+        Ok(events)
     }
 
     fn on_event(&mut self, event: &Value) -> Result<Vec<Event<Exit>>, Violation> {

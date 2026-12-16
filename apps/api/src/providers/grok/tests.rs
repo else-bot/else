@@ -278,6 +278,17 @@ fn a_grok_that_fails_before_opening_a_session_reports_its_own_error() {
 }
 
 #[test]
+fn each_tool_use_counts_as_a_tool_call() {
+    let mut t = tracker(true);
+    t.on(&init(true)).unwrap();
+    let call = json!({"type":"assistant","message":{"content":[
+        {"type":"tool_use","name":"run_terminal_command","id":"c1","input":{}},
+        {"type":"tool_use","name":"run_terminal_command","id":"c2","input":{}}]}});
+    assert_eq!(t.on(&call), Ok(vec![Event::ToolCalled, Event::ToolCalled]));
+    assert_eq!(t.on(&call), Ok(vec![]), "a repeated report counts once");
+}
+
+#[test]
 fn malformed_known_events_fail_and_unknown_events_are_ignored() {
     let mut t = tracker(true);
     t.on(&init(true)).unwrap();

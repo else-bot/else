@@ -3,7 +3,7 @@
 //! `result`. Known events must be well formed; unknown events and step
 //! types are progress notes and are ignored.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::{Value, json};
 
@@ -53,6 +53,8 @@ pub struct Tracker {
     /// else.bot tools by the step that called them; a step reports its
     /// call again with its result.
     calls: HashMap<i64, String>,
+    /// Every tool step seen, so each call counts once.
+    tool_steps: HashSet<i64>,
     /// Whether the current reply has streamed text since it began.
     texted: bool,
 }
@@ -65,6 +67,7 @@ impl Tracker {
             tools,
             start: Start::Pending,
             calls: HashMap::new(),
+            tool_steps: HashSet::new(),
             texted: false,
         }
     }
@@ -193,13 +196,18 @@ impl Tracker {
         Ok(events)
     }
 
-    fn on_tool(&mut self, step: &Value, state: &str) -> Result<Option<Event<Terminal>>, Violation> {
+    fn on_tool(&mut self, step: &Value, state: &str) -> Result<Vec<Event<Terminal>>, Violation> {
         let index = step["step_index"]
             .as_i64()
             .ok_or_else(|| FIELDS.malformed("tool step"))?;
         let name = FIELDS.required(&step["tool_name"], "tool step")?;
         let info = &step["tool_info"];
-        if let Some(tool) = self.tool(name, &info["parameters"])? {
+        let tool = self.tool(name, &info["parameters"])?;
+        let mut events = Vec::new();
+        if self.tool_steps.insert(index) {
+            events.push(Event::ToolCalled);
+        }
+        if let Some(tool) = tool {
             self.calls.insert(index, tool);
         }
         let parked = match (state, self.calls.get(&index)) {
@@ -209,7 +217,10 @@ impl Tracker {
             }
             _ => false,
         };
-        Ok(parked.then_some(Event::Parked))
+        if parked {
+            events.push(Event::Parked);
+        }
+        Ok(events)
     }
 }
 

@@ -219,7 +219,7 @@ impl Tracker {
                         "Cursor called a tool this turn does not allow: {kind}"
                     )));
                 }
-                Ok(Vec::new())
+                Ok(vec![Event::ToolCalled])
             }
             "completed" => {
                 let parked = self.calls.get(id).is_some_and(|tool| {

@@ -305,6 +305,7 @@ mod registration_tests {
 #[cfg(test)]
 pub(crate) mod recording {
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use async_trait::async_trait;
 
@@ -313,6 +314,7 @@ pub(crate) mod recording {
     #[derive(Default)]
     pub struct Recorded {
         pub sessions: Mutex<Vec<SessionState>>,
+        pub tool_calls: AtomicUsize,
     }
 
     impl Recorded {
@@ -337,6 +339,9 @@ pub(crate) mod recording {
         }
         async fn end_message(&self) -> Result<(), Fenced> {
             Ok(())
+        }
+        async fn tool_called(&self) {
+            self.tool_calls.fetch_add(1, Ordering::Relaxed);
         }
         async fn session(&self, state: &SessionState) -> Result<(), Fenced> {
             self.sessions.lock().unwrap().push(state.clone());

@@ -14,6 +14,8 @@
 //! - `[synthetic:refuse]` fails before delivery (nothing was sent).
 //! - `[synthetic:policy]` fails before delivery with a policy violation.
 //! - `[synthetic:messages]` follows the reply with a second message.
+//! - `[synthetic:usage]` reports two tool calls, 2000 input and 30 output
+//!   tokens, and a usage window.
 //!
 //! Like a host adapter it keeps a native session per conversation (resumed
 //! while its fingerprint matches), prepares the turn's packet through the
@@ -210,6 +212,7 @@ impl Provider for Synthetic {
         }
         if directives.contains("[synthetic:usage]") {
             for output in [10, 20] {
+                sink.tool_called().await;
                 sink.usage(crate::app::providers::Usage {
                     input: 1000,
                     cached_input: 900,
