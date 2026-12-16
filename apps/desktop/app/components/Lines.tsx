@@ -3,8 +3,8 @@
 // in), notes, the typing line, work between bots, email and the cards the
 // bot waits on. Hovering a message shows its actions (react, reply, copy);
 // the secondary button outside its text opens the same as a menu.
-import { cleanup, Clipboard, computed, type JSX, signal, Text, View } from "nsh";
-import { Button as BaseButton, TextView, type TextViewCodeBlock } from "nsh/base";
+import { cleanup, Clipboard, computed, effect, type JSX, signal, Text, untracked, View } from "nsh";
+import { Button as BaseButton, TextView, type TextViewCodeBlock, type TextViewRef } from "nsh/base";
 import { isAvailable, type MenuItem } from "nsh/desktop";
 import { showMenu } from "../ui/ContextMenu";
 import { BotAvatar, type ChatLine, Chats, type ExchangeItem, Links, type MailItem, type OutcomeItem } from "else-native";
@@ -16,7 +16,8 @@ import { alertProblem } from "../ui/Dialog";
 import { Icon } from "../ui/Icon";
 import { Files } from "./Files";
 import { MailDialog } from "./MailDialog";
-import { flashed, revealMessage } from "./reveal";
+import { cutAtMarks, type Marks, marksIn, plainText } from "./findMarks";
+import { flashed, lastFlash, revealMessage } from "./reveal";
 import { switchModel } from "./switchModel";
 import { viewRuleChange } from "./viewRuleChange";
 
@@ -144,6 +145,11 @@ function openMessageMenu(bot: string, line: ChatLine, at?: { x: number; y: numbe
 
 function OwnerMessage(props: { bot: string; line: ChatLine }) {
   const line = () => props.line;
+  const marks = marksIn(
+    props.bot,
+    () => line().id,
+    () => line().pieces.map((piece) => piece.text).join(""),
+  );
   return (
     <View class="items-end gap-1 py-1.5">
       <If when={line().files.length > 0}>
@@ -165,10 +171,11 @@ function OwnerMessage(props: { bot: string; line: ChatLine }) {
               </BaseButton>
             )}
           </If>
-          {/* Mentions of bots show in bold, the rest exactly as typed. */}
+          {/* Mentions of bots show in bold, the rest exactly as typed; Find
+              marks its matches. */}
           <Text class="select-text text-sm leading-[22px] text-foreground">
-            {line().pieces.map((piece) => (
-              <Text class={piece.mention ? "font-semibold" : ""}>{piece.text}</Text>
+            {cutAtMarks(line().pieces, marks()).map((piece) => (
+              <Text class={`${piece.mention ? "font-semibold" : ""} ${MARK_CLASS[piece.mark]}`}>{piece.text}</Text>
             ))}
           </Text>
         </View>
@@ -224,7 +231,17 @@ export const replyClasses = {
   tableHeaderCell: "font-medium text-muted-foreground",
   blockquote: "border-l-[3px] border-border pl-3 text-muted-foreground",
   link: "text-primary",
+  // Find's matches, as the GPUI app paints them.
+  searchMatch: "bg-warning/30",
+  currentSearchMatch: "bg-warning/65",
 };
+
+/** How long the transcript's animated scroll to a message takes, before a
+ * reply scrolls on to its current match. */
+const REVEAL_AFTER_MS = 400;
+
+/** An owner message's text: plain, a match, the current match. */
+const MARK_CLASS = ["", replyClasses.searchMatch, replyClasses.currentSearchMatch] as const;
 
 /** What every reply's Markdown does: its code blocks carry Copy, and a
  * link opens where it goes (a web page in the browser, a local file in
@@ -238,10 +255,20 @@ export function openLink({ url }: { url: string }) {
  * beside Copy, as the GPUI app's do. While the reply streams in, they keep
  * the text view's own code blocks (with Copy alone), which highlight only
  * the lines that changed. */
-export function ReplyText(props: { markdown: string; streaming?: boolean; class: string }) {
+export function ReplyText(props: {
+  markdown: string;
+  streaming?: boolean;
+  class: string;
+  /** Find's matches in it. */
+  marks?: Marks;
+  ref?: (view: TextViewRef) => void;
+}) {
   return (
     <TextView
+      ref={props.ref}
       markdown={props.markdown}
+      searchMatches={props.marks?.ranges ?? []}
+      currentSearchMatch={props.marks?.current ?? null}
       options={{ streaming: props.streaming ?? false }}
       selectable
       classes={replyClasses}
@@ -293,6 +320,24 @@ function CodeBlock(props: { block: TextViewCodeBlock }) {
 
 function BotMessage(props: { bot: string; line: ChatLine }) {
   const line = () => props.line;
+  const marks = marksIn(
+    props.bot,
+    () => line().id,
+    () => plainText(line().markdown),
+  );
+  // Each time Find brings the message in (it flashes), a long one then
+  // scrolls on to the paragraph holding the current match, once the
+  // transcript's own scroll to it has run.
+  let view: TextViewRef | undefined;
+  effect(() => {
+    const now = lastFlash();
+    if (!now || now.item !== untracked(line).id) return;
+    const timer = setTimeout(() => {
+      const { ranges, current } = untracked(marks);
+      if (current !== null) view?.revealRange(ranges[current]);
+    }, REVEAL_AFTER_MS);
+    return () => clearTimeout(timer);
+  });
   return (
     <View class="w-full gap-1.5 py-2">
       <If when={line().files.length > 0}>
@@ -301,6 +346,8 @@ function BotMessage(props: { bot: string; line: ChatLine }) {
       <ReplyText
         markdown={line().markdown}
         streaming={line().streaming}
+        marks={marks()}
+        ref={(ref) => (view = ref)}
         class="w-full text-sm leading-[22px] text-foreground"
       />
       <If when={line().reaction}>
