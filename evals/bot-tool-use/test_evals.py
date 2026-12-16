@@ -116,6 +116,13 @@ def run(runner):
                         "prompt": "Summarize the new changelog entries.",
                         "check": "curl -fsS https://status.example.com/changelog.txt | diff ~/seen.txt - | grep '^>' || true"}})],
                                                   "Saved an hourly watch that only wakes me when the changelog changes."),
+                "routine-check-names-vault-entry": ([self.call("use_tool", {
+                    "name": "routine_create", "arguments": {
+                        "name": "CRM leads", "cron": "0 * * * *", "active_hours": "always",
+                        "prompt": "Summarize the new leads.", "check": "./crm-leads.sh",
+                        "check_secrets": ["crm-api"]}})],
+                                                    "Saved CRM leads. Its check reads your crm-api Vault entry every hour.",
+                                                    "Saved CRM leads. It checks for new leads every hour."),
                 "mechanical-routine-saves-a-script": ([self.call("computer_write_file", {
                     "path": "~/work/routines/widgets-releases/run.py", "content": "print('NEW v2.4.0')"}),
                     self.call("computer_run", {"command": "python3 ~/work/routines/widgets-releases/run.py"}),
