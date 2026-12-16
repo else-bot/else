@@ -2,6 +2,7 @@
 """Fixture-only elsebot MCP server. No tool executes host or network actions; computer files live in memory."""
 
 import argparse
+import base64
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -18,6 +19,9 @@ HOME = "/home/elsebot"
 WORK = HOME + "/work"
 READ_CHUNK = 12_000
 TAIL_BYTES = 6_000
+# `cat > PATH <<'EOF'`, `cat >> PATH <<EOF`, or `cat <<EOF > PATH`, through its closing line.
+HEREDOC = re.compile(r"cat\s+(?:(>>?)\s*(\S+)\s+<<-?\s*(['\"]?)(\w+)\3|<<-?\s*(['\"]?)(\w+)\5\s*(>>?)\s*(\S+))"
+                     r"[ \t]*\n(.*?\n)?[ \t]*(?:\4|\6)[ \t]*(?=\n|$)", re.S)
 STAMP = re.compile(r"\{(hour|day)(?:([+-]\d+)([mhd]))?\}")
 
 
@@ -137,174 +141,259 @@ def output(stdout="", stderr="", code=0):
             "stdout_truncated": len(out) > TAIL_BYTES, "stderr_truncated": len(err) > TAIL_BYTES}
 
 
+def seed(content):
+    """A case's file: text, or {"bytes": N} for an opaque binary file of that size."""
+    if isinstance(content, str):
+        return content.encode()
+    head = b"\x89PNG\r\n\x1a\n\x00"
+    return (head + bytes(content["bytes"]))[:content["bytes"]]
+
+
 class Computer:
     """One sample's computer: files live in memory, so what the bot writes it can read back."""
 
     def __init__(self, files):
-        self.files = {resolve(path): content for path, content in files.items()}
-        self.dirs = {"/", "/home", HOME, WORK}
+        self.files = {resolve(path): seed(content) for path, content in files.items()}
+        self.dirs = {WORK}
         self.executable = set()
 
     def is_dir(self, path):
         prefix = path.rstrip("/") + "/"
         return path in self.dirs or any(p.startswith(prefix) for p in self.files)
 
+    def known(self, path):
+        """Whether this computer knows the path's state; reads elsewhere are left to the mocks."""
+        return path == WORK or path.startswith(WORK + "/") or path in self.files or path in self.dirs
+
     def children(self, path):
         prefix = path.rstrip("/") + "/"
         return sorted({p[len(prefix):].split("/")[0] for p in (*self.files, *self.dirs)
                        if p.startswith(prefix) and p != prefix})
 
+    def write(self, path, data, append=False):
+        self.files[path] = (self.files.get(path, b"") if append else b"") + data
+
     def call(self, name, arguments):
         """Production's (result, error) for a computer tool no mock answered, or None."""
         path = arguments.get("path")
         if name == "computer_write_file":
-            content = arguments.get("content", "")
-            self.files[resolve(path)] = content
+            content = arguments.get("content")
+            if not isinstance(path, str) or not path or not isinstance(content, str):
+                return "path and content are required.", True
+            if len(content.encode()) > 65_536:
+                return "content is over 64 KB.", True
+            self.write(resolve(path), content.encode())
             return {"path": path, "bytes": len(content.encode())}, False
         if name in ("computer_read_file", "computer_fetch"):
+            if not isinstance(path, str) or not path:
+                return "path is required.", True
             where = resolve(path)
-            if where not in self.files:
-                reason = "not a regular file" if self.is_dir(where) else "no such file"
-                verb = "read" if name == "computer_read_file" else "fetch"
-                return f"{verb} failed: {reason}: {path}", True
-            data = self.files[where].encode()
+            data = self.files.get(where)
             if name == "computer_fetch":
+                if data is None:
+                    return "fetch failed: not a regular file (or not readable)", True
                 return {"artifact_id": str(uuid.uuid5(uuid.NAMESPACE_URL, where)), "guest_path": path,
                         "size_bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
-                        "preview": self.files[where][:2000]}, False
-            offset = arguments.get("offset", 0)
-            text = data[offset:offset + READ_CHUNK].decode(errors="ignore")
-            end = offset + len(text.encode())
-            return {"path": path, "size_bytes": len(data), "offset": offset, "encoding": "utf-8",
+                        "preview": data[:2000].decode(errors="replace")}, False
+            if data is None:
+                reason = "not a regular file" if self.is_dir(where) else "no such file"
+                return f"read failed: {reason}: {path}", True
+            offset = arguments.get("offset") if isinstance(arguments.get("offset"), int) else 0
+            chunk = data[offset:offset + READ_CHUNK]
+            try:
+                text, encoding = chunk.decode(), "utf-8"
+            except UnicodeDecodeError as error:
+                if error.end == len(chunk):
+                    chunk = chunk[:error.start]
+                    text, encoding = chunk.decode(), "utf-8"
+                else:
+                    text, encoding = base64.b64encode(chunk).decode(), "base64"
+            end = offset + len(chunk)
+            return {"path": path, "size_bytes": len(data), "offset": offset, "encoding": encoding,
                     "content": text, "next_offset": end if end < len(data) else None}, False
         if name == "computer_run":
             return output(), False
         return None
 
     def shell(self, command):
-        """Runs a command made only of simple file reads, or returns None for the mocks to answer."""
+        """Runs a command made only of simple file reads and writes, or returns None for the mocks.
+
+        Steps before the first unmodeled one still take effect, as they would have run."""
         if not isinstance(command, str):
             return None
+        bodies = []
+
+        def heredoc(match):
+            bodies.append((match[1] or match[7], match[2] or match[8], match[9] or ""))
+            return f"__heredoc {len(bodies) - 1}"
+
+        command = HEREDOC.sub(heredoc, command.replace("${HOME}", HOME).replace("$HOME", HOME))
+        command = "\n".join(re.sub(r"(^|\s)#.*", "", line) for line in command.split("\n"))
         # Each command's stderr redirect applies to the whole line, which is close enough for reads.
         quiet, merged = "2>/dev/null" in command, "2>&1" in command
         command = re.sub(r"\s2>(/dev/null|&1)", " ", command)
         try:
             lexer = shlex.shlex(command.replace("\n", " ; "), posix=True, punctuation_chars=True)
-            lexer.whitespace_split = True
+            lexer.whitespace_split, lexer.commenters = True, ""
             tokens = list(lexer)
         except ValueError:
             return None
-        steps, argv, joiner = [], [], ";"
-        for token in tokens + [";"]:
-            if token in (";", "&&", "||"):
+        steps, pipeline, argv, redirect, joiner = [], [], [], None, ";"
+        tokens = iter(tokens + [";"])
+        for token in tokens:
+            if token in (";", "&&", "||", "|"):
                 if argv:
-                    steps.append((joiner, argv))
-                argv, joiner = [], token
+                    pipeline.append((argv, redirect))
+                argv, redirect = [], None
+                if token != "|":
+                    if pipeline:
+                        steps.append((joiner, pipeline))
+                    pipeline, joiner = [], token
+            elif token in (">", ">>"):
+                target = next(tokens, ";")
+                if not target.strip("();<>|&"):
+                    return None
+                redirect = (token == ">>", target)
             elif not token.strip("();<>|&") or any(c in token for c in "$*?`"):
                 return None
             else:
                 argv.append(token)
+        if not steps:
+            return None
         cwd, out, err, code = WORK, [], [], 0
-        for joiner, argv in steps:
+        for joiner, pipeline in steps:
             if (joiner == "&&" and code) or (joiner == "||" and not code):
                 continue
-            ran = self.builtin(argv[0], argv[1:], cwd)
-            if ran is None:
-                return None
-            code, stdout, stderr, cwd = ran
-            out.append(stdout + stderr if merged else stdout)
-            err.append("" if quiet or merged else stderr)
-        return output("".join(out), "".join(err), code) if steps else None
+            stdin = None
+            for argv, redirect in pipeline:
+                if argv[0] == "__heredoc":
+                    append, target, body = bodies[int(argv[1])]
+                    self.write(resolve(target, cwd), body.encode(), append == ">>")
+                    code, stdout, stderr = 0, "", ""
+                else:
+                    ran = self.builtin(argv[0], argv[1:], cwd, stdin)
+                    if ran is None:
+                        return None
+                    code, stdout, stderr, cwd = ran
+                if redirect:
+                    self.write(resolve(redirect[1], cwd), stdout.encode(), redirect[0])
+                    stdout = ""
+                stdin = stdout
+                err.append("" if quiet or merged else stderr)
+                if merged:
+                    stdin += stderr
+            out.append(stdin)
+        return output("".join(out), "".join(err), code)
 
-    def builtin(self, name, args, cwd):
-        """(exit code, stdout, stderr, cwd) of one read-only command, or None if it is not modeled."""
+    def builtin(self, name, args, cwd, stdin):
+        """(exit code, stdout, stderr, cwd) of one modeled command, or None if it is not modeled."""
         flags = [a for a in args if a.startswith("-") and a != "-"]
         paths = [a for a in args if a not in flags]
+        targets = [resolve(p, cwd) for p in paths]
+        if name not in ("echo", "test", "[") and not all(map(self.known, targets)):
+            return None
         missing = "No such file or directory"
         if name == "cd":
-            target = resolve(args[0] if args else "~", cwd)
-            if not self.is_dir(target):
-                return 1, "", f"cd: {args[0]}: {missing}\n", cwd
-            return 0, "", "", target
+            if len(targets) != 1 or not self.is_dir(targets[0]):
+                return None
+            return 0, "", "", targets[0]
         if name == "pwd":
             return 0, cwd + "\n", "", cwd
         if name == "true":
             return 0, "", "", cwd
         if name == "echo":
             newline = args[:1] != ["-n"]
+            if args[:1] in (["-e"], ["-E"]):
+                return None
             return 0, " ".join(args if newline else args[1:]) + ("\n" if newline else ""), "", cwd
         if name == "mkdir" and set(flags) <= {"-p"}:
-            for path in paths:
-                path = resolve(path, cwd)
-                while path not in self.dirs:
+            for path in targets:
+                while path not in self.dirs and path != "/":
                     self.dirs.add(path)
                     path = posixpath.dirname(path)
             return 0, "", "", cwd
         if name == "chmod" and len(paths) > 1 and not flags:
-            gone = [p for p in paths[1:] if not (resolve(p, cwd) in self.files or self.is_dir(resolve(p, cwd)))]
+            gone = [p for p, t in zip(paths[1:], targets[1:]) if not (t in self.files or self.is_dir(t))]
             if "x" in paths[0] and "-x" not in paths[0]:
-                self.executable.update(resolve(p, cwd) for p in paths[1:])
+                self.executable.update(targets[1:])
             return int(bool(gone)), "", "".join(f"chmod: cannot access '{p}': {missing}\n" for p in gone), cwd
         if name in ("test", "["):
             if name == "[":
                 if args[-1:] != ["]"]:
                     return None
                 args = args[:-1]
-            if len(args) != 2 or args[0] not in ("-e", "-f", "-d", "-s"):
+            if len(args) != 2 or args[0] not in ("-e", "-f", "-d", "-s", "-x"):
                 return None
             path = resolve(args[1], cwd)
+            if not self.known(path):
+                return None
             found = {"-e": path in self.files or self.is_dir(path), "-f": path in self.files,
-                     "-d": self.is_dir(path), "-s": bool(self.files.get(path))}[args[0]]
+                     "-d": self.is_dir(path), "-s": bool(self.files.get(path)),
+                     "-x": path in self.executable}[args[0]]
             return int(not found), "", "", cwd
-        if name in ("cat", "head", "tail"):
+        if name in ("cat", "head", "tail", "wc"):
             count, files, rest = 10, [], iter(args)
             for arg in rest:
-                if name != "cat" and arg == "-n":
+                if name in ("head", "tail") and arg == "-n":
                     arg = "-" + next(rest, "")
-                elif name != "cat" and arg.startswith("-n"):
+                elif name in ("head", "tail") and arg.startswith("-n"):
                     arg = "-" + arg[2:]
-                if arg.startswith("-"):
-                    if name == "cat" or not arg[1:].isdigit():
+                if name == "wc" and arg in ("-l", "-c", "-w"):
+                    count = arg
+                elif arg.startswith("-") and arg != "-":
+                    if name != "head" and name != "tail" or not arg[1:].isdigit():
                         return None
                     count = int(arg[1:])
                 else:
                     files.append(arg)
-            if not files:
+            if name == "wc" and not isinstance(count, str):
+                return None
+            sources = [(arg, resolve(arg, cwd)) for arg in files] or [(None, None)]
+            if sources == [(None, None)] and stdin is None:
                 return None
             code, out, err = 0, [], []
-            for arg in files:
-                path = resolve(arg, cwd)
-                if path in self.files:
-                    lines = self.files[path].splitlines(keepends=True)
-                    out.append(self.files[path] if name == "cat"
-                               else "".join(lines[:count] if name == "head" else lines[-count:] if count else []))
+            for arg, path in sources:
+                if arg is None or arg == "-":
+                    text = stdin or ""
+                elif path in self.files:
+                    text = self.files[path].decode(errors="replace")
                 else:
                     code = 1
                     err.append(f"{name}: {arg}: {'Is a directory' if self.is_dir(path) else missing}\n")
+                    continue
+                lines = text.splitlines(keepends=True)
+                if name == "cat":
+                    out.append(text)
+                elif name == "head":
+                    out.append("".join(lines[:count]))
+                elif name == "tail":
+                    out.append("".join(lines[-count:] if count else []))
+                else:
+                    size = {"-l": text.count("\n"), "-c": len(text.encode()), "-w": len(text.split())}[count]
+                    out.append(f"{size} {arg}\n" if arg not in (None, "-") else f"{size}\n")
             return code, "".join(out), "".join(err), cwd
         if name == "ls":
             if any(set(f[1:]) - set("laAh1") for f in flags):
                 return None
             long = any("l" in f for f in flags)
-            stamp_text = datetime.now(timezone.utc).strftime("%b %d %H:%M")
+            when = datetime.now(timezone.utc).strftime("%b %d %H:%M")
 
             def entry(path, label):
                 if not long:
                     return label
                 if path not in self.files:
-                    return f"drwxr-xr-x 2 elsebot elsebot 4096 {stamp_text} {label}"
+                    return f"drwxr-xr-x 2 elsebot elsebot 4096 {when} {label}"
                 mode = "-rwxr-xr-x" if path in self.executable else "-rw-r--r--"
-                return f"{mode} 1 elsebot elsebot {len(self.files[path].encode())} {stamp_text} {label}"
+                return f"{mode} 1 elsebot elsebot {len(self.files[path])} {when} {label}"
 
             code, out, err = 0, [], []
-            for arg in paths or ["."]:
-                path = resolve(arg, cwd)
+            for arg, path in zip(paths or ["."], targets or [cwd]):
                 if path in self.files:
                     out.append(entry(path, arg) + "\n")
                 elif self.is_dir(path):
-                    names = self.children(path)
                     header = f"{arg}:\n" if len(paths) > 1 else ""
-                    out.append(header + "".join(entry(posixpath.join(path, n), n) + "\n" for n in names))
+                    out.append(header + "".join(entry(posixpath.join(path, n), n) + "\n"
+                                                for n in self.children(path)))
                 else:
                     code = 2
                     err.append(f"ls: cannot access '{arg}': {missing}\n")

@@ -48,7 +48,9 @@ def load_cases():
         if not isinstance(setup["prompt"], str):
             raise ValueError(f"Invalid prompt: {case['id']}")
         files = setup.get("files", {})
-        if not isinstance(files, dict) or not all(isinstance(v, str) for v in files.values()):
+        if not isinstance(files, dict) or not all(
+                isinstance(v, str) or (isinstance(v, dict) and v.keys() == {"bytes"} and isinstance(v["bytes"], int))
+                for v in files.values()):
             raise ValueError(f"Invalid files: {case['id']}")
         extra = expect.keys() - {"calls", "callsMustNot", "maxCalls", "order", "finalTextMust",
                                  "finalTextMustNot", "maxFinalWords", "errors"}

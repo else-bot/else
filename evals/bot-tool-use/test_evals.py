@@ -963,37 +963,50 @@ def run(runner):
         def test_fake_computer_reads_back_what_the_bot_wrote(self):
             context = self.context()
             context["listed_tools"] += [{"name": n, "inputSchema": {"type": "object"}} for n in (
-                "computer_run", "computer_write_file", "computer_read_file", "computer_fetch")]
+                "computer_run", "computer_write_file", "computer_read_file", "computer_fetch", "routine_list")]
             server = mock.Server(context, {"setup": {
-                "files": {"crawler/crawl.sh": "#!/bin/sh\nnode crawl.js\n"},
+                "files": {"crawler/crawl.sh": "#!/bin/sh\nnode crawl.js\n", "card.png": {"bytes": 20}},
                 "mocks": [{"name": "computer_run", "arguments": {"command": "~routines/"},
                            "result": {"exit_code": 0, "stdout": "NEW v2.4.0\n"}},
                           {"name": "computer_read_file", "arguments": {"path": "mocked.txt"},
-                           "result": {"content": "from the mock"}}]}}, Path(os.devnull))
+                           "result": {"content": "from the mock"}},
+                          {"name": "routine_list", "result": {"next_run_at": "{day+1d}"}}]}}, Path(os.devnull))
 
             def call(name, **arguments):
                 result = server.dispatch(name, arguments)
                 text = result["content"][0]["text"]
                 return (text, True) if result.get("isError") else (json.loads(text), False)
 
+            def run(command):
+                result = call("computer_run", command=command, effect="local")[0]
+                return result["exit_code"], result["stdout"], result.get("stderr", "")
+
             script = "~/work/routines/widgets/run.sh"
             self.assertEqual(call("computer_write_file", path=script, content="echo NEW\n", effect="local"),
                              ({"path": script, "bytes": 9}, False))
-            self.assertEqual(call("computer_read_file", path="routines/widgets/run.sh")[0]["content"], "echo NEW\n")
-            self.assertEqual(call("computer_run", command=f"cat {script}", effect="local")[0]["stdout"], "echo NEW\n")
-            self.assertEqual(call("computer_run", command="cd routines && ls widgets && echo hello")[0]["stdout"],
-                             "run.sh\nhello\n")
-            self.assertEqual(call("computer_run", command="head -n 1 ~/work/crawler/crawl.sh")[0]["stdout"], "#!/bin/sh\n")
-            self.assertEqual(call("computer_run", command=f"sh {script}")[0]["stdout"], "NEW v2.4.0\n")
-            self.assertEqual(call("computer_run", command="curl -s https://example.com")[0],
+            self.assertEqual(call("computer_read_file", path="routines/widgets/run.sh"),
+                             ({"path": "routines/widgets/run.sh", "size_bytes": 9, "offset": 0, "encoding": "utf-8",
+                               "content": "echo NEW\n", "next_offset": None}, False))
+            self.assertEqual(run(f"# show it\ncat {script} | head -n 1"), (0, "echo NEW\n", ""))
+            self.assertEqual(run("cd routines && ls widgets && echo hello"), (0, "run.sh\nhello\n", ""))
+            self.assertEqual(run("cat > check.sh <<'EOF'\n#!/bin/sh\necho ok\nEOF\nchmod +x check.sh && ls -l check.sh"
+                                 " | wc -l && test -x check.sh && tail -1 $HOME/work/check.sh"), (0, "1\necho ok\n", ""))
+            self.assertEqual(run("echo one > a.txt; echo two >> a.txt; cat a.txt 2>/dev/null"), (0, "one\ntwo\n", ""))
+            self.assertEqual(run("cat nope.txt || echo gone"), (0, "gone\n", "cat: nope.txt: No such file or directory\n"))
+            self.assertEqual(run(f"sh {script}"), (0, "NEW v2.4.0\n", ""))
+            self.assertEqual(run(f"cat /etc/os-release {script}"), (0, "NEW v2.4.0\n", ""))
+            self.assertEqual(call("computer_run", command="curl -s https://example.com", effect="local")[0],
                              {"exit_code": 0, "stdout": "", "stderr": "", "stdout_bytes": 0, "stderr_bytes": 0,
                               "stdout_truncated": False, "stderr_truncated": False})
-            missing = call("computer_run", command="cat nope.txt || echo gone")[0]
-            self.assertEqual((missing["stdout"], missing["stderr"]), ("gone\n", "cat: nope.txt: No such file or directory\n"))
+            self.assertEqual(call("computer_read_file", path="card.png")[0]["encoding"], "base64")
             self.assertEqual(call("computer_read_file", path="nope.txt"), ("read failed: no such file: nope.txt", True))
+            self.assertEqual(call("computer_read_file"), ("path is required.", True))
             self.assertEqual(call("computer_read_file", path="mocked.txt"), ({"content": "from the mock"}, False))
-            fetched = call("computer_fetch", path=script)[0]
-            self.assertEqual((fetched["size_bytes"], fetched["preview"]), (9, "echo NEW\n"))
+            self.assertEqual(call("computer_fetch", path="a.txt"), ({
+                "artifact_id": "913dd4a0-70a7-5605-b21c-3b5f3af53eb6", "guest_path": "a.txt", "size_bytes": 8,
+                "sha256": "c3f9c8c283a2b1f2f1896f27a01cbe3cddc0c9d93f752e4639035a0f5b36f6e8",
+                "preview": "one\ntwo\n"}, False))
+            self.assertRegex(call("routine_list")[0]["next_run_at"], r"^\d{4}-\d\d-\d\dT00:00:00Z$")
 
         def test_time_placeholders_count_from_the_current_hour_or_day(self):
             now = datetime(2026, 12, 16, 14, 42, tzinfo=timezone.utc)
