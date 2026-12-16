@@ -242,6 +242,38 @@ pub async fn settle_checks(
     Ok(queued)
 }
 
+/// Latest runs of each routine whose check output is kept.
+const KEPT_OUTPUTS: i64 = 20;
+
+/// Prune the check output of every run that is not among its routine's
+/// latest [`KEPT_OUTPUTS`] runs, or whose routine was deleted, once the run
+/// has settled and its turn, if any, has been reviewed: nothing reads the
+/// output after that. A retry shares its run's check job, so the output
+/// stays while either needs it. Each condition, once met, stays met, so
+/// the read needs no write lock. Returns how many were pruned.
+pub async fn prune_outputs(pool: &SqlitePool) -> Result<u64, sqlx::Error> {
+    let jobs: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT o.job_id FROM guest_job_outputs o
+         WHERE NOT o.pruned
+           AND EXISTS (SELECT 1 FROM routine_runs rr WHERE rr.check_job_id = o.job_id)
+           AND NOT EXISTS (
+               SELECT 1 FROM routine_runs rr JOIN routines r ON r.id = rr.routine_id
+               WHERE rr.check_job_id = o.job_id
+                 AND (NOT (rr.skip_reason IS NOT NULL OR rr.reviewed)
+                      OR (r.deleted_at IS NULL
+                          AND (SELECT count(*) FROM (SELECT 1 FROM routine_runs x
+                                                     WHERE x.routine_id = rr.routine_id
+                                                       AND x.due_at > rr.due_at LIMIT ?1)) < ?1)))",
+    )
+    .bind(KEPT_OUTPUTS)
+    .fetch_all(pool)
+    .await?;
+    if jobs.is_empty() {
+        return Ok(0);
+    }
+    crate::computers::jobs::prune_outputs(&mut *pool.acquire().await?, &jobs).await
+}
+
 #[derive(sqlx::FromRow)]
 struct Checked {
     routine_id: Uuid,

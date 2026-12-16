@@ -350,6 +350,26 @@ pub fn output_file(job_id: Uuid) -> String {
     format!("{JOBS_DIR}/{job_id}/out")
 }
 
+/// Drop the saved output of the ended jobs `ids`. Their computer removes
+/// their directories, output file included, at its next job launch.
+/// Returns how many were pruned.
+pub async fn prune_outputs(
+    conn: &mut sqlx::SqliteConnection,
+    ids: &[Uuid],
+) -> Result<u64, sqlx::Error> {
+    Ok(sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE guest_job_outputs SET output = NULL, pruned = true
+         WHERE NOT pruned AND {}
+           AND EXISTS (SELECT 1 FROM guest_jobs j WHERE j.id = job_id
+                         AND j.status IN ('completed', 'failed', 'cancelled', 'lost'))",
+        crate::db::in_ids("job_id", "?1")
+    )))
+    .bind(sqlx::types::Json(ids))
+    .execute(conn)
+    .await?
+    .rows_affected())
+}
+
 fn tail(text: &str, max: usize) -> String {
     text[text.ceil_char_boundary(text.len().saturating_sub(max))..].to_owned()
 }

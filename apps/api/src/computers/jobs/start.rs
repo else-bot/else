@@ -20,7 +20,10 @@ if [ -n "$ELSE_REDACT_VARS" ]; then
 else
   /usr/bin/setsid /bin/sh -c 'PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH" /bin/sh -c "$2" > "$1/out" 2>&1 < /dev/null; echo $? > "$1/exit"' sh "$1" "$2" > /dev/null 2>&1 < /dev/null &
 fi
-echo $! > "$1/pid"; echo launched"#;
+echo $! > "$1/pid"; shift 3; [ $# -gt 0 ] && rm -rf -- "$@" && echo removed; echo launched"#;
+
+/// Directories of pruned outputs a launch removes.
+const PRUNED_PER_LAUNCH: i64 = 64;
 
 enum Launch {
     Launched,
@@ -294,11 +297,13 @@ impl ComputerManager {
             Ok(false) => return Launch::NotLaunched("stopped before launch".into()),
             Err(err) => return Launch::Uncertain(err.to_string()),
         }
+        let pruned = self.pruned_outputs(id).await;
         let dir = format!("{JOBS_DIR}/{id}");
         let (program, mut all) = self.as_guest_user(&with_env(LAUNCH));
         all.push(dir);
         all.push(command.to_owned());
         all.push(FILTER.to_owned());
+        all.extend(pruned.iter().map(|job| format!("{JOBS_DIR}/{job}")));
         let all: Vec<&str> = all.iter().map(String::as_str).collect();
         let launched = if env.vars.is_empty() {
             self.runtime
@@ -321,9 +326,48 @@ impl ComputerManager {
         // The launch script's own errors bypass the guest filter.
         let masked = |text: &str| redact(text, &env.redaction());
         match launched {
-            Ok(out) if out.stdout.contains("launched") => Launch::Launched,
+            Ok(out) if out.stdout.contains("launched") => {
+                if out.stdout.contains("removed") {
+                    self.forget_pruned(&pruned).await;
+                }
+                Launch::Launched
+            }
             Ok(out) => Launch::Uncertain(masked(&out.stderr)),
             Err(err) => Launch::Uncertain(masked(&err.to_string())),
+        }
+    }
+
+    /// Ended jobs of the same bot as job `id` whose output was pruned while
+    /// their directories may remain.
+    async fn pruned_outputs(&self, id: Uuid) -> Vec<Uuid> {
+        sqlx::query_scalar(
+            "SELECT o.job_id FROM guest_job_outputs o
+             WHERE o.pruned
+               AND EXISTS (SELECT 1 FROM guest_jobs j WHERE j.id = o.job_id
+                             AND j.bot_id = (SELECT bot_id FROM guest_jobs WHERE id = ?1))
+             LIMIT ?2",
+        )
+        .bind(id)
+        .bind(PRUNED_PER_LAUNCH)
+        .fetch_all(&self.pool)
+        .await
+        .inspect_err(
+            |err| tracing::warn!(job = %id, error = %err, "listing pruned job outputs failed"),
+        )
+        .unwrap_or_default()
+    }
+
+    /// Forget pruned outputs whose directories a launch removed.
+    async fn forget_pruned(&self, jobs: &[Uuid]) {
+        let forgotten = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DELETE FROM guest_job_outputs WHERE pruned AND {}",
+            crate::db::in_ids("job_id", "?1")
+        )))
+        .bind(sqlx::types::Json(jobs))
+        .execute(&self.pool)
+        .await;
+        if let Err(err) = forgotten {
+            tracing::warn!(error = %err, "forgetting removed job outputs failed");
         }
     }
 

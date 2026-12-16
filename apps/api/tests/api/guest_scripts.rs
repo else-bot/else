@@ -654,6 +654,77 @@ async fn an_ended_job_keeps_the_end_of_its_output_it_was_reserved_for() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_next_job_launch_removes_the_directory_of_a_pruned_output() {
+    let Setup {
+        app,
+        manager,
+        root,
+        bot,
+    } = setup().await;
+    let mut conn = app.db.pool.acquire().await.unwrap();
+    let job = manager
+        .reserve_job(
+            &mut conn,
+            bot,
+            None,
+            "echo found",
+            None,
+            Duration::from_secs(60),
+            &[],
+            None,
+            64_000,
+        )
+        .await
+        .unwrap()
+        .expect("reserved");
+    drop(conn);
+    manager
+        .launch_check(bot, job, "echo found", &[])
+        .await
+        .unwrap();
+    let dir = root.path().join(format!("var-lib-elsebot/jobs/{job}"));
+    common::until(
+        "the job exit file",
+        common::poll(|| std::future::ready(dir.join("exit").exists().then_some(()))),
+    )
+    .await;
+    let state = manager.job(bot, job).await.unwrap().unwrap();
+    assert_eq!(state.status, JobStatus::Completed);
+    let mut conn = app.db.pool.acquire().await.unwrap();
+    let pruned = else_api::computers::jobs::prune_outputs(&mut conn, &[job])
+        .await
+        .unwrap();
+    drop(conn);
+    assert_eq!(pruned, 1);
+    assert!(
+        dir.join("out").exists(),
+        "pruning alone leaves the computer's file"
+    );
+
+    let Ok(Started::Job(next)) = manager
+        .start_job(bot, None, "true", Duration::from_secs(60))
+        .await
+    else {
+        panic!("the next job starts");
+    };
+    assert!(
+        !dir.exists(),
+        "the next launch removes the pruned job's directory"
+    );
+    assert!(
+        root.path()
+            .join(format!("var-lib-elsebot/jobs/{next}"))
+            .exists()
+    );
+    let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM guest_job_outputs WHERE job_id = ?1")
+        .bind(job)
+        .fetch_one(&app.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(kept, 0, "a removed directory is forgotten");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_routine_check_makes_local_mcp_calls_before_its_turn_and_each_is_logged() {
     use common::recorder::{GATE, tool};
     use serde_json::json;

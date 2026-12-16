@@ -1,6 +1,7 @@
 use crate::common;
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use axum::http::StatusCode;
@@ -36,9 +37,13 @@ async fn setup_with(check: &str, secrets: Option<Value>) -> Setup {
 }
 
 async fn setup_full(check: &str, prompt: &str, secrets: Option<Value>) -> Setup {
+    setup_on(Guest::new(), check, prompt, secrets).await
+}
+
+async fn setup_on(guest: Guest, check: &str, prompt: &str, secrets: Option<Value>) -> Setup {
     let db = Arc::new(TestDb::migrated().await);
     else_api::db::installation::setup(&db.pool).await.unwrap();
-    let guest = Arc::new(Guest::new());
+    let guest = Arc::new(guest);
     let key = Arc::new(else_api::credentials::SecretKey::parse(common::SECRET_KEY).unwrap());
     let manager = Arc::new(
         ComputerManager::new(
@@ -1058,4 +1063,169 @@ async fn a_routine_run_on_request_is_told_its_check_did_not_run() {
         )
     );
     s.h.release(turn).await;
+}
+
+/// The check output saved for `job`'s run, unless pruned.
+async fn saved_output(app: &TestApp, job: Uuid) -> Option<String> {
+    sqlx::query_scalar::<_, Option<String>>(
+        "SELECT output FROM guest_job_outputs WHERE job_id = ?1",
+    )
+    .bind(job)
+    .fetch_optional(&app.db.pool)
+    .await
+    .unwrap()
+    .flatten()
+}
+
+/// Record `count` skipped runs of the routine, due after every run so far.
+async fn later_runs(app: &TestApp, routine: Uuid, count: i64) {
+    sqlx::query(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?2)
+         INSERT INTO routine_runs (id, routine_id, due_at, name, skip_reason)
+         SELECT randomblob(16), ?1,
+                strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '+1 day', printf('+%d seconds', i
+                    + (SELECT count(*) FROM routine_runs WHERE routine_id = ?1))),
+                'Leads', 'overlap'
+         FROM n",
+    )
+    .bind(routine)
+    .bind(count)
+    .execute(&app.db.pool)
+    .await
+    .unwrap();
+    app.scheduler.wake();
+}
+
+async fn reviewed(app: &TestApp, run: Uuid) {
+    common::until(
+        "reviewed the run",
+        common::poll(|| async {
+            let reviewed: bool =
+                sqlx::query_scalar("SELECT reviewed FROM routine_runs WHERE id = ?1")
+                    .bind(run)
+                    .fetch_one(&app.db.pool)
+                    .await
+                    .unwrap();
+            reviewed.then_some(())
+        }),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_routine_keeps_check_output_for_its_latest_20_runs() {
+    let s = setup("./new-leads.sh").await;
+    let (run, job) = checking(&s).await;
+    check_ends(&s, job, "done 0\n2 new leads\n").await;
+    let turn = settled(&s.h.app, run).await.turn_id.unwrap();
+    s.h.app.wait_turn(turn, &["completed"]).await;
+    reviewed(&s.h.app, run).await;
+
+    later_runs(&s.h.app, s.routine, 19).await;
+    common::never_polled(
+        "the output of one of the latest 20 runs is pruned",
+        Duration::from_secs(2),
+        || async { saved_output(&s.h.app, job).await.is_none().then_some(()) },
+    )
+    .await;
+
+    later_runs(&s.h.app, s.routine, 1).await;
+    common::until(
+        "pruned the output of a run past the latest 20",
+        common::poll(|| async { saved_output(&s.h.app, job).await.is_none().then_some(()) }),
+    )
+    .await;
+    let (turn_status, check_ended): (String, bool) = sqlx::query_as(
+        "SELECT t.status, j.finished_at IS NOT NULL FROM routine_runs rr
+         JOIN turns t ON t.id = rr.turn_id JOIN guest_jobs j ON j.id = rr.check_job_id
+         WHERE rr.id = ?1",
+    )
+    .bind(run)
+    .fetch_one(&s.h.app.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (turn_status.as_str(), check_ended),
+        ("completed", true),
+        "the run keeps its history"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_routine_prunes_its_check_output_once_its_turn_is_reviewed() {
+    let s = setup_full("./new-leads.sh", &format!("{GATE} {PROMPT}"), None).await;
+    let (run, job) = checking(&s).await;
+    check_ends(&s, job, "done 0\n2 new leads\n").await;
+    let turn = settled(&s.h.app, run).await.turn_id.unwrap();
+    s.h.app.wait_turn(turn, &["running"]).await;
+
+    let deleted =
+        s.h.app
+            .owner(
+                "DELETE",
+                &format!("/v1/bots/{}/routines/{}", s.bot, s.routine),
+                None,
+            )
+            .await;
+    assert!(deleted.status.is_success(), "{}", deleted.body);
+    s.h.app.scheduler.wake();
+    common::never_polled(
+        "the output of a run whose turn still runs is pruned",
+        Duration::from_secs(2),
+        || async { saved_output(&s.h.app, job).await.is_none().then_some(()) },
+    )
+    .await;
+
+    s.h.release(turn).await;
+    common::until(
+        "pruned the deleted routine's output",
+        common::poll(|| async { saved_output(&s.h.app, job).await.is_none().then_some(()) }),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_still_stopping_when_its_routine_is_deleted_records_its_end_then_its_output_goes() {
+    let stops = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let guest = Guest::new().on_exec({
+        let stops = stops.clone();
+        move |exec| {
+            let alive = exec.script().contains("alive()") && !stops.load(Ordering::SeqCst);
+            std::future::ready(alive.then(|| common::guest::ok("alive")))
+        }
+    });
+    let s = setup_on(guest, "./new-leads.sh", PROMPT, None).await;
+    let (_, job) = checking(&s).await;
+
+    let deleted =
+        s.h.app
+            .owner(
+                "DELETE",
+                &format!("/v1/bots/{}/routines/{}", s.bot, s.routine),
+                None,
+            )
+            .await;
+    assert!(deleted.status.is_success(), "{}", deleted.body);
+    let status = || async {
+        sqlx::query_scalar::<_, String>("SELECT status FROM guest_jobs WHERE id = ?1")
+            .bind(job)
+            .fetch_one(&s.h.app.db.pool)
+            .await
+            .unwrap()
+    };
+    assert_eq!(status().await, "cancelling");
+    s.h.app.scheduler.wake();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    stops.store(true, Ordering::SeqCst);
+    s.manager
+        .cancel_job(s.bot.parse().unwrap(), job)
+        .await
+        .unwrap();
+    assert_eq!(status().await, "cancelled", "the check's end is recorded");
+    common::until(
+        "pruned the deleted routine's output",
+        common::poll(|| async { saved_output(&s.h.app, job).await.is_none().then_some(()) }),
+    )
+    .await;
 }
