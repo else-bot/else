@@ -80,6 +80,19 @@ fn canonical_database(url: &DatabaseUrl) -> Result<Option<PathBuf>, LockError> {
     Ok(Some(dir.join(name)))
 }
 
+/// Take the data directory alone, as an API serving it would. A restore
+/// holds it while it builds a new installation, so no API serves that
+/// installation's computers before they are all restored.
+pub fn lock_data_dir(data_dir: &Path) -> Result<RuntimeLock, LockError> {
+    Ok(RuntimeLock {
+        data_dir: data_dir.to_owned(),
+        files: vec![lock(
+            &data_dir.join("api.lock"),
+            LockError::StorageInUse(data_dir.display().to_string()),
+        )?],
+    })
+}
+
 /// Take ownership of the data directory and the database before anything
 /// reads credentials, opens SQLite, or changes either. A manifest left by a
 /// process that held these locks earlier is stale and removed.

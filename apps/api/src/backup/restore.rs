@@ -425,6 +425,13 @@ pub async fn restore(request: RestoreRequest<'_>) -> Result<RestoreReport, Backu
     }
     let _lock = super::try_lock(request.staging_parent)?
         .ok_or_else(|| BackupError::Refused("another restore is running".into()))?;
+    let _installation = match &request.computers {
+        Some(target) => Some(
+            crate::runtime_lock::lock_data_dir(target.data_dir)
+                .map_err(|e| BackupError::Refused(e.to_string()))?,
+        ),
+        None => None,
+    };
     clean_stale(request.staging_parent)?;
     let staging = DropGuard::new(
         request

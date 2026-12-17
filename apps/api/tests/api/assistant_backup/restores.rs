@@ -30,6 +30,46 @@ async fn a_set_with_computers_needs_a_new_installation_to_restore() {
     assert!(matches!(result, Err(BackupError::Refused(_))), "{result:?}");
 }
 
+/// An API serving the new installation would sweep its imported backups
+/// before the computers that read them exist, so a restore refuses one
+/// that is served and imports nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restore_refuses_an_installation_an_api_serves() {
+    let s = setup().await;
+    let a: Uuid = s.app.create_bot("Alpha").await.parse().unwrap();
+    used(&s, a).await;
+    let set = worker(&s, common::SETTLE).run_once().await.unwrap();
+    let fresh = Arc::new(Fake::default());
+    let new_dir = s.dir.path().join("served");
+    std::fs::create_dir(&new_dir).unwrap();
+    let _served = else_api::runtime_lock::acquire(
+        &new_dir,
+        &else_api::config::DatabaseUrl::new("sqlite::memory:".into()),
+    )
+    .unwrap();
+    let target = Target::new(&s.app);
+
+    let result = restore(RestoreRequest {
+        set_dir: &set.path,
+        key: &key(),
+        server: &target.params,
+        target_database: &target.name,
+        staging_parent: &s.dir.path().join("staging"),
+        max_bytes: 1 << 30,
+        computers: Some(ComputerTarget {
+            runtime: Some(fresh.clone()),
+            data_dir: &new_dir,
+        }),
+    })
+    .await;
+
+    assert!(matches!(result, Err(BackupError::Refused(_))), "{result:?}");
+    assert!(
+        fresh.restored.lock().unwrap().is_empty(),
+        "nothing imported"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_restore_stops_what_it_started_or_keeps_the_installation() {
     let s = setup().await;
