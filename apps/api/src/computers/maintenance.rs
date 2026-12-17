@@ -293,23 +293,19 @@ impl ComputerManager {
         if !self.inspected.load(Ordering::SeqCst) {
             return Ok(());
         }
-        let disks = self.disks().await;
-        let stopped: Vec<(Uuid, String)> = sqlx::query_as(
+        let stopped = sqlx::query_as::<_, (Uuid, String)>(
             "SELECT bot_id, runtime_name FROM bot_computers WHERE observed_state = 'stopped'",
         )
-        .fetch_all(&self.pool)
-        .await?;
-        let tried = self
-            .reclaims
-            .call(|tried| {
-                tried.retain(|_, at| at.elapsed() < RECLAIM_RETRY);
-                tried
-                    .keys()
-                    .copied()
-                    .collect::<std::collections::HashSet<_>>()
-            })
-            .await;
-        let Some((freed, bot, name)) = stopped
+        .fetch_all(&self.pool);
+        let tried = self.reclaims.call(|tried| {
+            tried.retain(|_, at| at.elapsed() < RECLAIM_RETRY);
+            tried
+                .keys()
+                .copied()
+                .collect::<std::collections::HashSet<_>>()
+        });
+        let (disks, stopped, tried) = tokio::join!(self.disks(), stopped, tried);
+        let mut due: Vec<(u64, Uuid, String)> = stopped?
             .into_iter()
             .filter(|(bot, _)| !tried.contains(bot))
             .filter_map(|(bot, name)| {
@@ -317,43 +313,58 @@ impl ComputerManager {
                 let data = bytes.data?;
                 disk::reclaim_due(bytes.host, data).then(|| (bytes.host - data, bot, name))
             })
-            .max_by_key(|(freed, ..)| *freed)
-        else {
-            return Ok(());
-        };
-        let Some(_op) = self.try_op(bot).await else {
-            return Ok(());
-        };
-        let still_stopped: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM bot_computers
-                            WHERE bot_id = ?1 AND runtime_name = ?2 AND observed_state = 'stopped')",
-        )
-        .bind(bot)
-        .bind(&name)
-        .fetch_one(&self.pool)
-        .await?;
-        if !still_stopped || self.runtime.state(&name).await? != Some(RuntimeState::Stopped) {
+            .collect();
+        due.sort_by_key(|(freed, ..)| std::cmp::Reverse(*freed));
+        for (_, bot, name) in due {
+            let Some(_op) = self.try_op(bot).await else {
+                continue;
+            };
+            let idle: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM bot_computers
+                                WHERE bot_id = ?1 AND runtime_name = ?2 AND observed_state = 'stopped')
+                    AND NOT EXISTS (SELECT 1 FROM computer_upgrades
+                                    WHERE bot_id = ?1 AND state = 'started')",
+            )
+            .bind(bot)
+            .bind(&name)
+            .fetch_one(&self.pool)
+            .await?;
+            if !idle || self.runtime.state(&name).await? != Some(RuntimeState::Stopped) {
+                continue;
+            }
+            // The scan may predate the stop, when the disk's counts were
+            // still those of its last boot.
+            let Some(before) = self.runtime.disks().await?.get(&name).copied() else {
+                continue;
+            };
+            let Some(data) = before
+                .data
+                .filter(|data| disk::reclaim_due(before.host, *data))
+            else {
+                continue;
+            };
+            self.reclaims
+                .call(move |tried| tried.insert(bot, std::time::Instant::now()))
+                .await;
+            let started = std::time::Instant::now();
+            match self.runtime.reclaim_disk(&name).await {
+                Ok(()) => tracing::info!(
+                    bot = %bot,
+                    host_bytes = before.host,
+                    data_bytes = data,
+                    seconds = started.elapsed().as_secs(),
+                    "reclaimed a computer's freed disk blocks"
+                ),
+                Err(RuntimeError::Unavailable(reason)) => {
+                    tracing::info!(bot = %bot, %reason, "cannot reclaim a computer's freed disk blocks");
+                }
+                Err(err) => {
+                    tracing::warn!(bot = %bot, error = %err, "reclaiming a computer's freed disk blocks failed");
+                }
+            }
+            self.rescan_disks().await;
             return Ok(());
         }
-        self.reclaims
-            .call(move |tried| tried.insert(bot, std::time::Instant::now()))
-            .await;
-        let started = std::time::Instant::now();
-        match self.runtime.reclaim_disk(&name).await {
-            Ok(()) => tracing::info!(
-                bot = %bot,
-                freed_bytes = freed,
-                seconds = started.elapsed().as_secs(),
-                "reclaimed a computer's freed disk blocks"
-            ),
-            Err(RuntimeError::Unavailable(reason)) => {
-                tracing::info!(bot = %bot, %reason, "cannot reclaim a computer's freed disk blocks");
-            }
-            Err(err) => {
-                tracing::warn!(bot = %bot, error = %err, "reclaiming a computer's freed disk blocks failed");
-            }
-        }
-        self.rescan_disks().await;
         Ok(())
     }
 

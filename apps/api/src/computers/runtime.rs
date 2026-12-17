@@ -128,7 +128,8 @@ pub struct DiskBytes {
     /// The bytes the host holds for the computer's files.
     pub host: u64,
     /// The bytes of files on its disk, when the disk is one raw file of
-    /// its own that the host can read while it is stopped. Freed blocks
+    /// its own. Exact only while the computer is stopped: a running guest
+    /// updates the counts on its disk when it stops. Freed blocks
     /// are reclaimed only from such a disk; a restored computer's disk
     /// shares its base with the backup it came from and writes to a qcow2
     /// layer over it, so neither file can be changed in place.
@@ -766,6 +767,35 @@ fn ext4_data(disk: &Path) -> Option<u64> {
     super::disk::ext4_data_bytes(&superblock)
 }
 
+/// Kill the command if this process dies first, so a disk check never
+/// outlives the operation lock that keeps its computer stopped. The signal
+/// follows the thread that spawned it, a runtime worker that lives as long
+/// as the API's runtime.
+fn die_with_parent(command: &mut Command) {
+    #[cfg(target_os = "linux")]
+    {
+        let parent = rustix::process::getpid();
+        // SAFETY: prctl, getppid and kill are async-signal-safe, so they may
+        // run between fork and exec.
+        unsafe {
+            command.pre_exec(move || {
+                rustix::process::set_parent_process_death_signal(Some(
+                    rustix::process::Signal::KILL,
+                ))?;
+                if rustix::process::getppid() != Some(parent) {
+                    rustix::process::kill_process(
+                        rustix::process::getpid(),
+                        rustix::process::Signal::KILL,
+                    )?;
+                }
+                Ok(())
+            });
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = command;
+}
+
 /// `e2fsck` from `PATH`, or from the `sbin` directories a service's `PATH`
 /// may leave out.
 fn e2fsck() -> Option<PathBuf> {
@@ -884,12 +914,14 @@ impl ComputerRuntime for Msb {
         // A run that repairs anything, such as creating lost+found, skips its
         // discard; the next run finds the disk clean and discards.
         for _ in 0..2 {
-            let run = Command::new(&e2fsck)
+            let mut command = Command::new(&e2fsck);
+            command
                 .args(["-f", "-p", "-E", "discard"])
                 .arg(&disk)
                 .env("LC_ALL", "C")
-                .kill_on_drop(true)
-                .output();
+                .kill_on_drop(true);
+            die_with_parent(&mut command);
+            let run = command.output();
             let out = tokio::time::timeout(RECLAIM_TIMEOUT, run)
                 .await
                 .map_err(|_| failed("e2fsck timed out".into()))?
