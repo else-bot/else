@@ -45,6 +45,8 @@ pub struct Computer {
     pub latest_image: Option<String>,
     pub upgrade: Option<ComputerUpgrade>,
     pub disk_used_bytes: Option<u64>,
+    /// The usual disk size, which the disk can grow past; a computer whose
+    /// disk is smaller reports its own size.
     pub disk_size_bytes: Option<u64>,
     pub cpus: u32,
     pub cpu_percent: Option<f64>,

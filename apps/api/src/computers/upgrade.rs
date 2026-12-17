@@ -54,6 +54,7 @@ use std::time::Duration;
 
 use uuid::Uuid;
 
+use super::disk;
 use super::runtime::{ExecOutput, ReadOnlyDisk, valid_image};
 use super::snapshot::Shutdown;
 use super::state::{self, UpgradeEnd};
@@ -132,9 +133,10 @@ while kill -0 "$pid" 2>/dev/null; do
     sleep 0.1
 done"#;
 
-/// Unpacks the archive from standard input in one pass: the bot's data
-/// replaces the image's, while in `/usr/local` and `/opt` the image's own
-/// files win. It checks the SHA-256 of what it read after unpacking, so a
+/// Unpacks the archive from standard input in one pass, after checking
+/// that the disk has the room its second argument says the files need
+/// ([`disk::unpack_need`]). The bot's data replaces the image's, while in
+/// `/usr/local` and `/opt` the image's own files win. It checks the SHA-256 of what it read after unpacking, so a
 /// damaged copy fails the upgrade and the replacement is discarded.
 /// `--absolute-names` keeps tar from deferring absolute or `..` symlinks
 /// (Bun's cache is full of them). A deferred symlink makes tar recheck its
@@ -153,9 +155,9 @@ trap 'echo "stopped at line $LINENO with status $?: $BASH_COMMAND" >&2' ERR
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 cd /
 [ "$(id -u elsebot 2>/dev/null || echo none)" = "$3" ] || { echo "the new image's elsebot user ID is not $3" >&2; exit 4; }
-need=$(( $2 / 1024 + 65536 ))
+need=$(( $2 / 1024 ))
 free=$(df -Pk / | awk 'NR == 2 {print $4}')
-[ "$free" -ge "$need" ] || { echo "the new computer's disk is too small for the bot's files: free at least $(( (need - free + 1023) / 1024 )) MiB in /home/elsebot, /usr/local, or /opt on the old computer, then upgrade again (${need} KiB needed, ${free} KiB free)" >&2; exit 5; }
+[ "$free" -ge "$need" ] || { echo "the new computer's disk is too small for the bot's files (${need} KiB needed, ${free} KiB free)" >&2; exit 5; }
 fifo=$(mktemp -d)
 trap 'rm -rf "$fifo"' EXIT
 mkfifo "$fifo/system"
@@ -247,6 +249,8 @@ struct Replacement<'a> {
 struct Archived {
     bytes: u64,
     sha256: String,
+    /// The files and directories in it.
+    entries: u64,
     /// The `elsebot` user ID that owns it.
     uid: String,
     /// APT packages the bot installed beyond the image's own.
@@ -303,22 +307,34 @@ fn failed(step: &str, out: &ExecOutput) -> ComputerError {
     }
 }
 
-fn sha256_file(path: &Path) -> std::io::Result<(u64, String)> {
+/// The archive's size, SHA-256, and entry count, read in one pass.
+fn read_archive(path: &Path) -> std::io::Result<(u64, String, u64)> {
     use sha2::{Digest, Sha256};
-    use std::io::Read;
-    let mut file = std::fs::File::open(path)?;
-    let mut hasher = Sha256::new();
-    let mut size = 0u64;
-    let mut chunk = vec![0u8; 1 << 16];
-    loop {
-        let n = file.read(&mut chunk)?;
-        if n == 0 {
-            break;
-        }
-        size += n as u64;
-        hasher.update(&chunk[..n]);
+    struct Hashing<R> {
+        inner: R,
+        hasher: Sha256,
+        size: u64,
     }
-    Ok((size, hex::encode(hasher.finalize())))
+    impl<R: std::io::Read> std::io::Read for Hashing<R> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.inner.read(buf)?;
+            self.hasher.update(&buf[..n]);
+            self.size += n as u64;
+            Ok(n)
+        }
+    }
+    let mut reader = Hashing {
+        inner: std::io::BufReader::with_capacity(1 << 16, std::fs::File::open(path)?),
+        hasher: Sha256::new(),
+        size: 0,
+    };
+    let mut entries = 0u64;
+    for entry in tar::Archive::new(&mut reader).entries()? {
+        entry?;
+        entries += 1;
+    }
+    std::io::copy(&mut reader, &mut std::io::sink())?;
+    Ok((reader.size, hex::encode(reader.hasher.finalize()), entries))
 }
 
 impl ComputerManager {
@@ -861,9 +877,19 @@ impl ComputerManager {
         let Archived {
             bytes: size,
             sha256,
+            entries,
             uid,
             packages,
         } = archived;
+        let need = disk::unpack_need(size, entries);
+        let disk_bytes = disk::size(
+            need,
+            entries,
+            disk::host_free(staging).map_err(io)?,
+            self.config.disk_usual_bytes,
+            self.config.disk_max_bytes,
+        )
+        .map_err(|refusal| refused(refusal.to_string()))?;
 
         let mut ports = Vec::new();
         let mut files = Vec::new();
@@ -895,10 +921,11 @@ impl ComputerManager {
                 files,
                 mounts: self.project_mounts(bot_id)?,
                 disk: None,
+                disk_bytes: Some(disk_bytes),
             })
             .await?;
-        let size_arg = size.to_string();
-        let mut args = vec!["-c", UNPACK, "bash", &sha256, &size_arg, &uid];
+        let need = need.to_string();
+        let mut args = vec!["-c", UNPACK, "bash", &sha256, &need, &uid];
         args.extend(packages.iter().map(String::as_str));
         let out = self
             .runtime
@@ -967,8 +994,8 @@ impl ComputerManager {
         if out.status != Some(0) {
             return Err(failed("archiving the old computer's data", &out));
         }
-        let (bytes, sha256) =
-            sha256_file(archive).map_err(|e| refused(format!("host staging: {e}")))?;
+        let (bytes, sha256, entries) =
+            read_archive(archive).map_err(|e| refused(format!("host staging: {e}")))?;
         let reported = out
             .stderr
             .lines()
@@ -982,6 +1009,7 @@ impl ComputerManager {
         Ok(Archived {
             bytes,
             sha256,
+            entries,
             uid,
             packages,
         })
@@ -1018,6 +1046,7 @@ impl ComputerManager {
                     format,
                     guest: OLD_DISK.into(),
                 }),
+                disk_bytes: None,
             })
             .await?;
         let out = self
@@ -1179,11 +1208,10 @@ exec /bin/bash -c "$2$1""#;
         );
     }
 
-    /// When the bot's files do not fit the new computer's disk, the refusal
-    /// says how much to free. `df` reports 100 MiB free; the archive is
-    /// 1 GiB, and unpacking keeps 64 MiB spare.
+    /// Unpacking stops before it extracts anything when the disk has less
+    /// room than the files need. `df` reports 100 MiB free; they need 1 GiB.
     #[test]
-    fn unpack_says_how_much_disk_to_free() {
+    fn unpack_refuses_a_disk_without_room() {
         let dir = tempfile::tempdir().unwrap();
         let env = dir.path().join("env");
         std::fs::write(
@@ -1206,9 +1234,8 @@ exec /bin/bash -c "$2$1""#;
             ),
             (
                 Some(5),
-                "the new computer's disk is too small for the bot's files: free at least 988 MiB \
-                 in /home/elsebot, /usr/local, or /opt on the old computer, then upgrade again \
-                 (1114112 KiB needed, 102400 KiB free)"
+                "the new computer's disk is too small for the bot's files \
+                 (1048576 KiB needed, 102400 KiB free)"
             )
         );
     }

@@ -2,6 +2,58 @@
 
 use super::*;
 
+/// The replacement's disk is sized from the archived files and the host,
+/// and an upgrade whose files exceed the largest disk is refused with what
+/// to do, leaving the bot on its old computer.
+#[tokio::test(flavor = "multi_thread")]
+async fn upgrades_size_the_new_disk_and_refuse_files_over_the_limit() {
+    let app = TestApp::installed().await;
+    let fake = Arc::new(Fake::default());
+    let small = ComputerConfig {
+        disk_usual_bytes: 64 << 20,
+        disk_max_bytes: 128 << 20,
+        ..config(2)
+    };
+    let manager = manager(&app, &fake, small).await;
+    let bot: Uuid = app.create_bot("Big").await.parse().unwrap();
+    let (lease, old_name) = ready(&manager, bot, "turn:a").await;
+    manager.release(lease).await.unwrap();
+
+    let refused = manager.upgrade_image(bot, "img:new", None).await;
+    assert_eq!(
+        refused.map(|_| ()).unwrap_err().to_string(),
+        "the bot's files need 0.3 GB, more than a computer's 0.1 GB limit: delete files in \
+         /home/elsebot, /usr/local, or /opt, then upgrade again"
+    );
+    assert_eq!(
+        computer(&app, bot).await,
+        (
+            old_name.clone(),
+            "python:3.12-slim".into(),
+            "stopped".into()
+        )
+    );
+    let names: Vec<String> = fake.computers.lock().unwrap().keys().cloned().collect();
+    assert_eq!(names, vec![old_name.clone()], "no replacement was created");
+    drop(manager);
+
+    let fixed = ComputerConfig {
+        disk_usual_bytes: 8 << 30,
+        disk_max_bytes: 8 << 30,
+        ..config(2)
+    };
+    let manager = super::manager(&app, &fake, fixed).await;
+    let report = manager.upgrade_image(bot, "img:new", None).await.unwrap();
+    let created = fake
+        .specs
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|spec| spec.name == report.to_runtime_name)
+        .map(|spec| spec.disk_bytes);
+    assert_eq!(created, Some(Some(8 << 30)));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn image_upgrades_fail_cleanly_and_keep_the_old_computer() {
     let app = TestApp::installed().await;
@@ -92,7 +144,10 @@ async fn image_upgrades_fail_cleanly_and_keep_the_old_computer() {
             "stopped".into()
         )
     );
-    assert_eq!(report.data_bytes, 4);
+    assert_eq!(
+        report.data_bytes, 2048,
+        "a header, a data block, and the end blocks"
+    );
     assert_eq!(
         fake.computers.lock().unwrap()[&old_name].state,
         RuntimeState::Stopped,
