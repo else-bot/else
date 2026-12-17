@@ -23,7 +23,7 @@ pub enum RuntimeState {
     Running,
     Paused,
     Stopped,
-    /// Crashed or otherwise not usable.
+    /// Any other status, such as msb's Draining; not usable.
     Failed,
 }
 
@@ -637,7 +637,10 @@ pub fn parse_state(status: &str) -> RuntimeState {
     match status {
         "Running" => RuntimeState::Running,
         "Paused" => RuntimeState::Paused,
-        "Stopped" => RuntimeState::Stopped,
+        // msb 0.7.13 reports a VM that exited without a clean stop, such as
+        // across a host reboot, as Crashed. Its disk is intact and `start`,
+        // `modify` and `snapshot create` work on it as on a stopped one.
+        "Stopped" | "Crashed" => RuntimeState::Stopped,
         _ => RuntimeState::Failed,
     }
 }
@@ -1149,6 +1152,12 @@ fn exec_args<'a>(
 #[cfg(test)]
 mod mount_tests {
     use super::*;
+
+    #[test]
+    fn a_crashed_computer_reads_as_stopped() {
+        assert_eq!(parse_state("Crashed"), RuntimeState::Stopped);
+        assert_eq!(parse_state("Draining"), RuntimeState::Failed);
+    }
 
     #[test]
     fn metrics_and_disks_are_read_from_msb_json() {
