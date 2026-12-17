@@ -742,6 +742,7 @@ async fn restore_runtime(
                     None => Vec::new(),
                 },
                 disk: None,
+                disk_bytes: None,
             };
             let runtime = target
                 .runtime

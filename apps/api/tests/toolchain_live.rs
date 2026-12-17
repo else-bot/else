@@ -82,10 +82,28 @@ fn config(dir: &std::path::Path, image: &str) -> ComputerConfig {
 }
 
 async fn manager(app: &TestApp, dir: &std::path::Path, image: &str) -> ComputerManager {
+    with_config(app, dir, config(dir, image)).await
+}
+
+/// A manager whose new computers get the fixed 4 GiB disk computers had
+/// before disks were sized from the host.
+async fn manager_4gib(app: &TestApp, dir: &std::path::Path, image: &str) -> ComputerManager {
+    let config = ComputerConfig {
+        disk_max_bytes: 4 << 30,
+        ..config(dir, image)
+    };
+    with_config(app, dir, config).await
+}
+
+async fn with_config(
+    app: &TestApp,
+    dir: &std::path::Path,
+    config: ComputerConfig,
+) -> ComputerManager {
     let manager = ComputerManager::new(
         app.db.pool.clone(),
         Arc::new(Msb::detect(dir, None).unwrap()),
-        config(dir, image),
+        config,
     );
     manager.reconcile_startup().await.unwrap();
     manager
@@ -440,6 +458,7 @@ async fn toolchain_projects_persist_and_restore() {
             files: Vec::new(),
             mounts: Vec::new(),
             disk: None,
+            disk_bytes: None,
         },
     )
     .await
@@ -696,7 +715,7 @@ async fn existing_computers_upgrade_explicitly_and_roll_back() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn upgrades_copy_more_data_than_either_disk_has_free() {
+async fn upgrades_copy_more_data_than_the_old_disk_has_free() {
     if !live() {
         eprintln!("SKIPPED: set ELSE_LIVE_VM=1 to boot real Microsandbox VMs");
         return;
@@ -715,11 +734,11 @@ async fn upgrades_copy_more_data_than_either_disk_has_free() {
     load(&home, dir.path(), "else-guest:2");
     load(&home, dir.path(), "else-guest:2-next");
     let app = TestApp::installed().await;
-    let manager = manager(&app, dir.path(), "else-guest:2").await;
+    let old = manager_4gib(&app, dir.path(), "else-guest:2").await;
     let bot: Uuid = app.create_bot("Hoarder").await.parse().unwrap();
 
     let before = run(
-        &manager,
+        &old,
         bot,
         "head -c 2400M /dev/urandom > big && sha256sum big | cut -c1-64 && \
          df -Pk / | awk 'NR == 2 {print $4}'",
@@ -731,7 +750,9 @@ async fn upgrades_copy_more_data_than_either_disk_has_free() {
         free.parse::<u64>().unwrap() < 2400 * 1024,
         "the data must not fit twice: {free} KiB free"
     );
-    release_all(&app, &manager, bot).await;
+    release_all(&app, &old, bot).await;
+    drop(old);
+    let manager = manager(&app, dir.path(), "else-guest:2").await;
     manager
         .upgrade_image(bot, "else-guest:2-next", None)
         .await
@@ -802,8 +823,8 @@ async fn a_computer_whose_vm_crashed_upgrades_with_its_files() {
 }
 
 /// A computer whose 4 GiB disk is full to 16 MiB, as in the failure of
-/// #898, with many small files, upgrades: the new computer writes its own
-/// files too, so the same size is not enough.
+/// #898, with many small files, upgrades to a disk sized from its files,
+/// and can write past 4 GiB there.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_full_disk_of_small_files_upgrades() {
     if !live() {
@@ -824,11 +845,11 @@ async fn a_full_disk_of_small_files_upgrades() {
     load(&home, dir.path(), "else-guest:2");
     load(&home, dir.path(), "else-guest:2-next");
     let app = TestApp::installed().await;
-    let manager = manager(&app, dir.path(), "else-guest:2").await;
+    let old = manager_4gib(&app, dir.path(), "else-guest:2").await;
     let bot: Uuid = app.create_bot("Hoarder").await.parse().unwrap();
 
     let before = run(
-        &manager,
+        &old,
         bot,
         "python3 -c \"import os\nfor d in range(100):\n    os.makedirs(f'many/{d}')\n    for f in range(1000):\n        open(f'many/{d}/{f}', 'w').write('x' * 100)\" && \
          free=$(df -Pk / | awk 'NR == 2 {print $4}') && \
@@ -837,7 +858,9 @@ async fn a_full_disk_of_small_files_upgrades() {
         600,
     )
     .await;
-    release_all(&app, &manager, bot).await;
+    release_all(&app, &old, bot).await;
+    drop(old);
+    let manager = manager(&app, dir.path(), "else-guest:2").await;
     manager
         .upgrade_image(bot, "else-guest:2-next", None)
         .await
@@ -854,6 +877,7 @@ async fn a_full_disk_of_small_files_upgrades() {
         .await,
         before
     );
+    run(&manager, bot, "head -c 1G /dev/zero > more && sync", 300).await;
 }
 
 /// A desktop bot installs as root with sudo; an upgrade carries its APT

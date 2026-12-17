@@ -398,6 +398,20 @@ impl View {
                     cx,
                 )),
         );
+        if let Some((used, size)) = computer
+            .disk_used_bytes
+            .zip(computer.disk_size_bytes)
+            .filter(|(used, size)| used > size)
+        {
+            card = card.child(notice(
+                format!(
+                    "{name}'s computer uses {} GB, over the usual {} GB. Nothing is blocked.",
+                    gb(used),
+                    gb(size)
+                ),
+                theme.warning,
+            ));
+        }
         match &computer.upgrade {
             Some(ComputerUpgrade::Failed { error }) => card = card.child(notice(format!("Upgrade failed: {error} The bot stayed on its previous computer."), theme.danger)),
             Some(ComputerUpgrade::Waiting { reason }) => card = card.child(notice(format!("Waiting. {reason} The queue retries {name} after the others."), theme.warning)),

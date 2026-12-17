@@ -19,6 +19,7 @@
 pub mod browser_refs;
 pub mod cursors;
 mod desktop;
+pub mod disk;
 mod error;
 pub mod jobs;
 mod leases;
@@ -91,6 +92,11 @@ pub struct ComputerConfig {
     /// How long Upgrade all waits before it retries the computers that
     /// were busy.
     pub upgrade_retry: Duration,
+    /// The disk size the owner sees a computer's disk against; going over
+    /// it only warns.
+    pub disk_usual_bytes: u64,
+    /// The largest disk a new computer gets (see [`disk`]).
+    pub disk_max_bytes: u64,
 }
 
 /// Where a bot's host project directory appears in a desktop computer: the
@@ -133,6 +139,8 @@ impl Default for ComputerConfig {
             state_dir: std::env::temp_dir().join("else-computers"),
             projects_dir: None,
             upgrade_retry: Duration::from_secs(30),
+            disk_usual_bytes: 4 << 30,
+            disk_max_bytes: 64 << 30,
         }
     }
 }
@@ -456,6 +464,22 @@ impl ComputerManager {
         self
     }
 
+    /// The size of a new computer's disk, from the host's free space now.
+    fn new_disk_bytes(&self) -> u64 {
+        let free = disk::host_free(&self.config.state_dir).unwrap_or_else(|err| {
+            tracing::warn!(error = %err, "reading the host's free space failed");
+            0
+        });
+        disk::size(
+            0,
+            0,
+            free,
+            self.config.disk_usual_bytes,
+            self.config.disk_max_bytes,
+        )
+        .unwrap_or(self.config.disk_usual_bytes)
+    }
+
     pub fn config(&self) -> &ComputerConfig {
         &self.config
     }
@@ -639,6 +663,7 @@ impl ComputerManager {
                                     files,
                                     mounts,
                                     disk: None,
+                                    disk_bytes: Some(self.new_disk_bytes()),
                                 })
                                 .await
                         }

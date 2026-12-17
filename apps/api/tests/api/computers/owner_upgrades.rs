@@ -422,7 +422,7 @@ async fn computers_list_every_created_computer_with_its_use() {
     );
     assert_eq!(stopped["memory_limit_bytes"], 1024 * 1024 * 1024u64);
     assert_eq!(stopped["disk_used_bytes"], 1u64 << 20, "host blocks");
-    assert_eq!(stopped["disk_size_bytes"], serde_json::Value::Null);
+    assert_eq!(stopped["disk_size_bytes"], 4u64 << 30, "the usual size");
     assert!(stopped["last_used_at"].is_string(), "{stopped}");
 
     let (_lease, _) = ready(&manager, bots[0], "cli:held").await;
@@ -436,9 +436,9 @@ async fn computers_list_every_created_computer_with_its_use() {
         (&running["disk_used_bytes"], &running["disk_size_bytes"]),
         (
             &serde_json::json!(3u64 << 20),
-            &serde_json::json!(8u64 << 30)
+            &serde_json::json!(4u64 << 30)
         ),
-        "as the guest reports its disk"
+        "used as the guest reports it, against the usual size"
     );
 }
 

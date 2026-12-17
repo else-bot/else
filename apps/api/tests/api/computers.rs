@@ -69,6 +69,18 @@ impl Fake {
     }
 }
 
+/// The archive a fake computer packs: one file, as a guest's tar writes it.
+fn archive() -> Vec<u8> {
+    let mut builder = tar::Builder::new(Vec::new());
+    let mut header = tar::Header::new_gnu();
+    header.set_size(4);
+    header.set_mode(0o644);
+    builder
+        .append_data(&mut header, "home/elsebot/notes", &b"DATA"[..])
+        .unwrap();
+    builder.into_inner().unwrap()
+}
+
 #[async_trait]
 impl ComputerRuntime for Fake {
     async fn list(&self) -> Result<Vec<(String, RuntimeState)>, RuntimeError> {
@@ -168,14 +180,14 @@ impl ComputerRuntime for Fake {
         );
         assert!(program == "/bin/bash" && args[1].contains("tar --numeric-owner"));
         self.log(format!("pack {name} {}", args[3]));
-        std::fs::write(stdout, "DATA").unwrap();
+        std::fs::write(stdout, archive()).unwrap();
         use sha2::Digest;
         Ok(ExecOutput {
             status: Some(0),
             stdout: String::new(),
             stderr: format!(
                 "{}\nwarn: runtime notice",
-                hex::encode(sha2::Sha256::digest(b"DATA"))
+                hex::encode(sha2::Sha256::digest(archive()))
             ),
             truncated: false,
         })
@@ -193,7 +205,7 @@ impl ComputerRuntime for Fake {
             RuntimeState::Running
         );
         assert!(program == "/bin/bash" && args[1].contains("tar --numeric-owner"));
-        assert_eq!(std::fs::read(stdin).unwrap(), b"DATA");
+        assert_eq!(std::fs::read(stdin).unwrap(), archive());
         if self.fail_unpack.load(std::sync::atomic::Ordering::SeqCst) {
             return Ok(ExecOutput {
                 status: Some(4),

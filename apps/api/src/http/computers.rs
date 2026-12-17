@@ -285,9 +285,10 @@ async fn list(State(state): State<Arc<AppState>>) -> Result<Json<Computers>, Api
         let cpus = live
             .and_then(|usage| usage.cpus)
             .unwrap_or(row.cpus.max(1) as u32);
+        let usual = computers.config().disk_usual_bytes;
         let (disk_used, disk_size) = match live.and_then(|usage| usage.disk) {
-            Some((used, size)) => (Some(used), Some(size)),
-            None => (disks.get(&row.runtime_name).copied(), None),
+            Some((used, size)) => (Some(used), size.min(usual)),
+            None => (disks.get(&row.runtime_name).copied(), usual),
         };
         listed.push(Computer {
             bot_id: row.bot_id,
@@ -297,7 +298,7 @@ async fn list(State(state): State<Arc<AppState>>) -> Result<Json<Computers>, Api
             latest_image: Some(latest.clone()),
             upgrade,
             disk_used_bytes: disk_used,
-            disk_size_bytes: disk_size,
+            disk_size_bytes: Some(disk_size),
             cpus,
             cpu_percent: live
                 .map(|usage| f64::from((usage.cpu_percent / cpus as f32).clamp(0.0, 100.0))),

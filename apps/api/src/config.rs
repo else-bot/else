@@ -323,6 +323,8 @@ impl Config {
             state_dir: data_dir.clone(),
             projects_dir: Some(bots_dir.clone()),
             upgrade_retry: defaults.upgrade_retry,
+            disk_usual_bytes: defaults.disk_usual_bytes,
+            disk_max_bytes: defaults.disk_max_bytes,
         };
         Ok(Self {
             msb_bin,

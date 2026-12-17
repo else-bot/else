@@ -140,6 +140,7 @@ async fn a_computer_from_another_architecture_moves_to_this_one_from_its_disk() 
         files: Vec::new(),
         mounts: Vec::new(),
         disk: None,
+        disk_bytes: None,
     };
     new.restore_disk(&archive, &spec).await.unwrap();
     new.start(&name).await.unwrap();

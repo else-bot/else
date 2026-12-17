@@ -109,6 +109,9 @@ pub struct Spec {
     pub mounts: Vec<Mount>,
     /// Another computer's disk, attached read-only.
     pub disk: Option<ReadOnlyDisk>,
+    /// The size of the computer's own disk; `None` keeps the runtime's
+    /// default.
+    pub disk_bytes: Option<u64>,
 }
 
 /// The image format of a computer's writable disk file.
@@ -821,6 +824,10 @@ impl ComputerRuntime for Msb {
         if let Some(disk) = &spec.disk {
             args.push("--mount-disk".into());
             args.push(disk_arg(disk)?);
+        }
+        if let Some(bytes) = spec.disk_bytes {
+            args.push("--root-disk".into());
+            args.push(format!("{}M", bytes.div_ceil(1 << 20)));
         }
         args.push("--".into());
         args.push(spec.image.clone());
