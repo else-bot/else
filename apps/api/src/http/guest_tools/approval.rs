@@ -375,6 +375,7 @@ pub(crate) async fn call(c: Call<'_>, op: Op) -> ToolResult {
         tool,
     } = c;
     let name = tool.name;
+    super::host_room(state, grant, op).await?;
     if matches!(op, Op::JobStart)
         && args["max_minutes"]
             .as_u64()

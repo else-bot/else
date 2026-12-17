@@ -1,10 +1,11 @@
 //! Context a native session keeps until it changes: the bot's rules file,
 //! the bot registry, the saved-permission snapshot, the installed shared
-//! MCPs, the delegated tasks and MCP jobs still in progress, the installed skills the bot
-//! may use, whether the owner still holds its computer, and the approved
-//! calls that ran in turns that did not complete. Each block rides in the turn packet only
-//! when its content hash differs from the one the session acknowledged, so
-//! the system prompt stays byte-identical across turns and the provider's
+//! MCPs, the delegated tasks and MCP jobs still in progress, the installed
+//! skills the bot may use, whether the owner still holds its computer, how
+//! full the host's disk is, and the approved calls that ran in turns that
+//! did not complete. Each block rides in the turn packet only when its
+//! content hash differs from the one the session acknowledged, so the
+//! system prompt stays byte-identical across turns and the provider's
 //! cached prefix survives a new bot, a delegation, or a permission change.
 
 use std::collections::BTreeMap;
@@ -23,7 +24,7 @@ pub struct Update {
 /// The blocks for this turn, by receipt key. An empty block does not apply
 /// to this turn (a webhook wake has no saved-permission snapshot): it is not
 /// sent and the session keeps the receipt of the copy it holds.
-fn blocks(input: &TurnInput) -> [(&'static str, String); 9] {
+fn blocks(input: &TurnInput) -> [(&'static str, String); 10] {
     [
         // The bot's rules file, verbatim; a cleared file renders its own block,
         // so a session that held rules learns they are gone.
@@ -42,9 +43,12 @@ fn blocks(input: &TurnInput) -> [(&'static str, String); 9] {
         ("mcp_waits", prompt::mcp_waits_in_progress_block(input)),
         ("skills", prompt::skills_block(input)),
         ("computer_control", prompt::computer_control_block(input)),
+        (HOST_DISK, prompt::host_disk_block(input)),
         ("ran_actions", prompt::ran_actions_block(input)),
     ]
 }
+
+const HOST_DISK: &str = "host_disk";
 
 pub fn for_session(input: &TurnInput, session: Option<&SessionState>) -> Update {
     let mut applied = session.map(|s| s.context.clone()).unwrap_or_default();
@@ -58,6 +62,15 @@ pub fn for_session(input: &TurnInput, session: Option<&SessionState>) -> Update 
             text.push_str(&block);
             applied.insert(key.to_owned(), hash);
         }
+    }
+    // A host disk with room again sends no block, so a session warned
+    // earlier hears that it ended once, and a later warning is sent anew.
+    if matches!(
+        input.host_disk.as_ref().map(|notice| notice.disk),
+        Some(crate::computers::disk::HostDisk::Ok(_))
+    ) && applied.remove(HOST_DISK).is_some()
+    {
+        text.push_str(prompt::HOST_DISK_CLEARED);
     }
     Update {
         text: (!text.is_empty()).then_some(text),
@@ -255,6 +268,105 @@ mod tests {
              Tools (changed since you read them; read the tools/list index again): \
              issue_read, list_pull_requests\n"
         ));
+    }
+
+    #[test]
+    fn a_host_disk_warning_is_sent_while_it_lasts_and_its_end_once() {
+        use crate::computers::disk::{DiskUse, HostDisk, HostNotice, Space};
+        const GIB: u64 = 1 << 30;
+        let mut turn = input();
+        let host = |free| {
+            HostDisk::of(
+                Space {
+                    free,
+                    total: 400 * GIB,
+                },
+                10,
+            )
+        };
+        let used = |bot: &str, gib, own| DiskUse {
+            bot: bot.into(),
+            bytes: gib * GIB,
+            own,
+        };
+        turn.host_disk = Some(HostNotice::new(host(80 * GIB), vec![used("Main", 9, true)]));
+        let roomy = for_session(&turn, None);
+        assert!(!roomy.text.unwrap().contains("host disk"));
+        assert!(!roomy.applied.contains_key(HOST_DISK));
+
+        turn.host_disk = Some(HostNotice::new(
+            host(50 * GIB),
+            vec![
+                used("Writer", 3, false),
+                used("Main", 2, true),
+                used("Research", 20, false),
+                used("Growth", 12, false),
+            ],
+        ));
+        let low = for_session(&turn, Some(&session(roomy.applied)));
+        assert_eq!(
+            low.text.unwrap(),
+            "[else.bot host disk] The server's disk is getting full: 12% of its 400 GB is free, \
+             and 10% is kept in reserve. Below the reserve, routines and other background work \
+             cannot use computers, and no computer is created or upgraded. Delete files you no \
+             longer need (package manager caches, build outputs such as target/ and \
+             node_modules) now: the server gets that space back once your computer stops, unless \
+             it was restored from a backup. Tell the owner if your computer needs more space. \
+             Host space by computer: Research 20 GB, Growth 12 GB, Writer 3 \
+             GB, Main 2 GB (yours). This replaces earlier host disk notes.\n\n"
+        );
+        let warned = session(low.applied);
+        assert_eq!(for_session(&turn, Some(&warned)).text, None, "said once");
+        turn.host_disk = Some(HostNotice::new(
+            HostDisk::of(
+                Space {
+                    free: 49 * GIB,
+                    total: 400 * GIB,
+                },
+                10,
+            ),
+            vec![used("Main", 2, true)],
+        ));
+        let held = session(for_session(&turn, Some(&warned)).applied);
+        turn.host_disk = Some(HostNotice::new(
+            HostDisk::of(
+                Space {
+                    free: 48 * GIB,
+                    total: 400 * GIB,
+                },
+                10,
+            ),
+            vec![DiskUse {
+                bytes: 2 * GIB + (1 << 20),
+                ..used("Main", 0, true)
+            }],
+        ));
+        assert_eq!(
+            for_session(&turn, Some(&held)).text,
+            None,
+            "a change within a percent or a gigabyte is not sent"
+        );
+
+        turn.host_disk = Some(HostNotice::new(host(30 * GIB), vec![]));
+        let full = for_session(&turn, Some(&warned)).text.unwrap();
+        assert!(
+            full.contains("use your computer only to delete files"),
+            "{full}"
+        );
+        assert!(
+            full.contains("tell them: The server's disk is almost full (7% free, 10% is kept"),
+            "{full}"
+        );
+
+        turn.host_disk = Some(HostNotice::new(host(80 * GIB), vec![]));
+        let cleared = for_session(&turn, Some(&warned));
+        assert_eq!(cleared.text.as_deref(), Some(prompt::HOST_DISK_CLEARED));
+        assert!(!cleared.applied.contains_key(HOST_DISK));
+        assert_eq!(
+            for_session(&turn, Some(&session(cleared.applied))).text,
+            None,
+            "the end is said once"
+        );
     }
 
     #[test]

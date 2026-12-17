@@ -338,12 +338,17 @@ fn read_archive(path: &Path) -> std::io::Result<(u64, String, u64)> {
 }
 
 impl ComputerManager {
-    pub(super) fn can_start_upgrade(&self) -> Result<(), ComputerError> {
+    /// Refused before anything starts, so the owner sees why at once and
+    /// no desktop session is ended for an upgrade that cannot run.
+    pub(super) async fn can_start_upgrade(&self) -> Result<(), ComputerError> {
         if !self.inspected.load(super::Ordering::SeqCst) {
             return Err(ComputerError::Busy(Busy::NotInspected));
         }
         if self.upgrade_stop.is_cancelled() {
             return Err(ComputerError::Busy(Busy::Stopping));
+        }
+        if let Some(reason) = self.host_disk().await.and_then(|host| host.refusal()) {
+            return Err(refused(reason));
         }
         Ok(())
     }
@@ -356,7 +361,7 @@ impl ComputerManager {
         bot_id: Uuid,
         admission: crate::maintenance::Admission,
     ) -> Result<(), ComputerError> {
-        self.can_start_upgrade()?;
+        self.can_start_upgrade().await?;
         let current: Option<String> =
             sqlx::query_scalar("SELECT image FROM bot_computers WHERE bot_id = ?1")
                 .bind(bot_id)
@@ -690,6 +695,9 @@ impl ComputerManager {
         if active != Some(true) {
             return Err(refused("the bot is not active"));
         }
+        if let Some(reason) = self.host_disk().await.and_then(|host| host.refusal()) {
+            return Err(refused(reason));
+        }
         let row = {
             let mut conn = self.pool.acquire().await?;
             Self::row(&mut conn, bot_id).await?
@@ -882,10 +890,13 @@ impl ComputerManager {
             packages,
         } = archived;
         let need = disk::unpack_need(size, entries);
+        let room = self.runtime.host_space(staging).await.map_err(io)?;
         let disk_bytes = disk::size(
             need,
             entries,
-            disk::host_free(staging).map_err(io)?,
+            disk::HostDisk::of(room, self.config.disk_reserve_percent)
+                .room()
+                .usable(),
             self.config.disk_usual_bytes,
             self.config.disk_max_bytes,
         )

@@ -332,6 +332,11 @@ pub trait ComputerRuntime: Send + Sync {
         ))
     }
 
+    /// The host filesystem holding `path`, where the computers' disks live.
+    async fn host_space(&self, path: &Path) -> std::io::Result<super::disk::Space> {
+        super::disk::host_space(path)
+    }
+
     async fn state(&self, name: &str) -> Result<Option<RuntimeState>, RuntimeError> {
         Ok(self
             .list()

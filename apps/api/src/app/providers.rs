@@ -185,6 +185,9 @@ pub struct TurnInput {
     /// The bot's latest take-over request the owner accepted, so every turn
     /// knows whether the owner still holds its computer.
     pub computer_control: Option<crate::db::computer_handoffs::Handoff>,
+    /// How full the host's disk is, for a turn that may use the computer;
+    /// `None` when it may not or the host could not be read.
+    pub host_disk: Option<crate::computers::disk::HostNotice>,
     /// The installed skills this bot may use, for a turn that may use them;
     /// `None` when it may not or the list could not be read.
     pub skills: Option<Vec<crate::db::skills::SkillInfo>>,

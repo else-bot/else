@@ -12,7 +12,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use else_wire::computers::{
     CancelledComputers, Computer, ComputerState, ComputerStateHeader, ComputerUpgrade, Computers,
-    DesiredState, QueuedComputers, RuntimeState, SettledHandoff,
+    DesiredState, HostDiskUse, QueuedComputers, RuntimeState, SettledHandoff,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -230,7 +230,9 @@ const MIB: u64 = 1024 * 1024;
 /// as the guest reports them; otherwise the files on its disk, or its host
 /// blocks when the disk cannot be read. Host blocks come from a scan at most
 /// a minute old. `rollback_bytes` is the disk still held by the
-/// computers that upgrades and rollbacks kept.
+/// computers that upgrades and rollbacks kept. `host_disk` is the host's
+/// data volume against its reserve, with the computers holding the most of
+/// it, by their host blocks.
 async fn list(State(state): State<Arc<AppState>>) -> Result<Json<Computers>, ApiError> {
     let computers = manager(&state)?;
     // Before the rows: an upgrade writes its row before its status ends, so
@@ -261,15 +263,27 @@ async fn list(State(state): State<Arc<AppState>>) -> Result<Json<Computers>, Api
          EXCEPT SELECT runtime_name FROM bot_computers",
     )
     .fetch_all(&state.db);
-    let (rows, replaced, recorded, usage, disks) = tokio::join!(
+    let (rows, replaced, recorded, usage, disks, host) = tokio::join!(
         rows,
         replaced,
         recorded_upgrades(&state, None),
         computers.usage(),
         computers.disks(),
+        computers.host_disk(),
     );
     let (rows, replaced, mut recorded) = (rows?, replaced?, recorded?);
     let latest = &computers.config().image;
+    let mut largest: Vec<_> = rows
+        .iter()
+        .filter_map(|row| {
+            Some(HostDiskUse {
+                bot_id: row.bot_id,
+                bytes: disks.get(&row.runtime_name)?.host,
+            })
+        })
+        .collect();
+    largest.sort_by_key(|used| std::cmp::Reverse(used.bytes));
+    largest.truncate(3);
     let rollback_bytes = replaced
         .iter()
         .filter_map(|name| disks.get(name).map(|disk| disk.host))
@@ -321,8 +335,30 @@ async fn list(State(state): State<Arc<AppState>>) -> Result<Json<Computers>, Api
     Ok(Json(Computers {
         latest_image: Some(latest.clone()),
         rollback_bytes,
+        host_disk: host.map(|host| host_disk(host, largest)),
         computers: listed,
     }))
+}
+
+pub(crate) fn host_disk(
+    host: crate::computers::disk::HostDisk,
+    largest: Vec<HostDiskUse>,
+) -> else_wire::computers::HostDisk {
+    use crate::computers::disk::HostDisk;
+    use else_wire::computers::HostDiskState;
+    let room = host.room();
+    else_wire::computers::HostDisk {
+        state: match host {
+            HostDisk::Ok(_) => HostDiskState::Ok,
+            HostDisk::Low(_) => HostDiskState::Low,
+            HostDisk::Full(_) => HostDiskState::Full,
+        },
+        free_bytes: room.free,
+        total_bytes: room.total,
+        reserve_bytes: room.reserve,
+        reserve_percent: room.reserve_percent,
+        largest,
+    }
 }
 
 async fn upgrade_all(

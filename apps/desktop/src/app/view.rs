@@ -837,6 +837,10 @@ impl ElseApp {
         if let Some(text) = self.pause.text(std::time::Instant::now()) {
             notices = notices.child(div().text_xs().text_color(theme.warning).child(text));
         }
+        if let Some((text, full)) = self.server_disk.as_ref().and_then(super::pause::disk_text) {
+            let color = if full { theme.danger } else { theme.warning };
+            notices = notices.child(div().text_xs().text_color(color).child(text));
+        }
         let owner = cx.entity().downgrade();
         let preview_owner = owner.clone();
         let files = self

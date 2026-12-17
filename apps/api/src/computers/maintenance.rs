@@ -11,6 +11,8 @@ use uuid::Uuid;
 
 /// How long a bot whose disk was reclaimed, or tried, waits for the next try.
 const RECLAIM_RETRY: Duration = Duration::from_secs(24 * 3600);
+/// The wait instead while the host's disk is near or below its reserve.
+const PRESSED_RETRY: Duration = Duration::from_secs(10 * 60);
 
 impl ComputerManager {
     /// Owner stop: no implicit wake until resumed. Active leases are
@@ -286,10 +288,18 @@ impl ComputerManager {
 
     /// Give the host back the blocks a stopped computer's files no longer
     /// use, for the one disk with the most to give ([`disk::reclaim_due`]),
-    /// at most once a day per bot. It holds the bot's operation lock until
-    /// done, so the computer cannot start while its disk file changes; a
-    /// bot that needs it meanwhile waits.
+    /// at most once a day per bot. While the host's disk is near or below
+    /// its reserve, every such disk goes in turn, most to give first, until
+    /// it has room, each bot again after [`PRESSED_RETRY`]. It holds the
+    /// bot's operation lock until done, so the computer cannot start while
+    /// its disk file changes; a bot that needs it meanwhile waits.
     pub async fn reclaim_disks(&self) -> Result<(), ComputerError> {
+        let pressed = |host: Option<disk::HostDisk>| host.is_some_and(|host| host.pressed());
+        let retry = if pressed(self.host_disk().await) {
+            PRESSED_RETRY
+        } else {
+            RECLAIM_RETRY
+        };
         if !self.inspected.load(Ordering::SeqCst) {
             return Ok(());
         }
@@ -297,11 +307,12 @@ impl ComputerManager {
             "SELECT bot_id, runtime_name FROM bot_computers WHERE observed_state = 'stopped'",
         )
         .fetch_all(&self.pool);
-        let tried = self.reclaims.call(|tried| {
+        let tried = self.reclaims.call(move |tried| {
             tried.retain(|_, at| at.elapsed() < RECLAIM_RETRY);
             tried
-                .keys()
-                .copied()
+                .iter()
+                .filter(|(_, at)| at.elapsed() < retry)
+                .map(|(bot, _)| *bot)
                 .collect::<std::collections::HashSet<_>>()
         });
         let (disks, stopped, tried) = tokio::join!(self.disks(), stopped, tried);
@@ -363,7 +374,9 @@ impl ComputerManager {
                 }
             }
             self.rescan_disks().await;
-            return Ok(());
+            if retry == RECLAIM_RETRY || !pressed(self.host_disk().await) {
+                return Ok(());
+            }
         }
         Ok(())
     }

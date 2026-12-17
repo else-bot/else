@@ -499,6 +499,29 @@ async fn a_cancelled_check_wakes_the_run_and_a_due_occurrence_meanwhile_overlaps
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn below_the_host_disk_reserve_a_check_is_skipped_without_waking_the_run() {
+    let s = setup("./new-leads.sh").await;
+    s.guest.host(30, 400);
+    make_due(&s.h.app, s.routine).await;
+    let run = common::until(
+        "admitted the run",
+        common::poll(|| async { runs(&s.h.app, s.routine).await.into_iter().last() }),
+    )
+    .await;
+    let run = settled(&s.h.app, run.id).await;
+    assert_eq!(
+        (run.skip_reason.as_deref(), run.turn_id),
+        (Some("check_unavailable"), None)
+    );
+    let error: String = sqlx::query_scalar("SELECT error FROM guest_jobs WHERE id = ?1")
+        .bind(run.check_job_id.unwrap())
+        .fetch_one(&s.h.app.db.pool)
+        .await
+        .unwrap();
+    assert!(error.starts_with("HOST_DISK_FULL: "), "{error}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn without_computers_a_check_is_skipped_as_unavailable_and_update_can_remove_it() {
     let s = setup("./new-leads.sh").await;
     let due: DateTime<Utc> = sqlx::query_scalar("SELECT next_due_at FROM routines WHERE id = ?1")

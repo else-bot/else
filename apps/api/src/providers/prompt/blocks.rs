@@ -253,3 +253,60 @@ pub(crate) fn computer_control_block(input: &TurnInput) -> String {
         )
     }
 }
+
+/// Sent once the host's disk has room again to a session that holds a
+/// [`host_disk_block`].
+pub(crate) const HOST_DISK_CLEARED: &str = "[else.bot host disk] The server's disk has room \
+    again; computers work as usual. This replaces earlier host disk notes.\n\n";
+
+/// How full the host's disk is, near or below its reserve. Empty while it
+/// has room, or for a turn that cannot use the computer. Sizes are whole
+/// percents and gigabytes, so the block is sent again only when one moves.
+pub(crate) fn host_disk_block(input: &TurnInput) -> String {
+    use crate::computers::disk::HostDisk;
+    let Some(notice) = &input.host_disk else {
+        return String::new();
+    };
+    let room = notice.disk.room();
+    let (free, total, reserve) = (room.free_percent(), gib(room.total), room.reserve_percent);
+    const CLEAN: &str = "files you no longer need (package manager caches, build outputs such \
+        as target/ and node_modules)";
+    let mut text = match notice.disk {
+        HostDisk::Ok(_) => return String::new(),
+        HostDisk::Low(_) => format!(
+            "[else.bot host disk] The server's disk is getting full: {free}% of its {total} GB \
+             is free, and {reserve}% is kept in reserve. Below the reserve, routines and other \
+             background work cannot use computers, and no computer is created or upgraded. \
+             Delete {CLEAN} now: the server gets that space back once your computer stops, \
+             unless it was restored from a backup. Tell the owner if your computer needs more \
+             space."
+        ),
+        HostDisk::Full(_) => format!(
+            "[else.bot host disk] The server's disk is almost full: {free}% of its {total} GB \
+             is free, below the {reserve}% kept in reserve. Until there is room, use your \
+             computer only to delete {CLEAN}; the server gets that space back once your \
+             computer stops, unless it was restored from a backup. Do not install, download or \
+             build anything. Routines and other background work \
+             cannot use computers now. If the owner asks for other computer work, tell them: {}",
+            notice.disk.refusal().unwrap_or_default()
+        ),
+    };
+    if !notice.largest.is_empty() {
+        let largest: Vec<String> = notice
+            .largest
+            .iter()
+            .map(|used| {
+                let own = if used.own { " (yours)" } else { "" };
+                format!("{} {} GB{own}", used.bot, gib(used.bytes))
+            })
+            .collect();
+        text.push_str(&format!(" Host space by computer: {}.", largest.join(", ")));
+    }
+    text.push_str(" This replaces earlier host disk notes.\n\n");
+    text
+}
+
+/// Whole gigabytes, rounded to the nearest.
+fn gib(bytes: u64) -> u64 {
+    (bytes + (1 << 29)) >> 30
+}

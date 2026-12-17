@@ -393,6 +393,7 @@ impl Scheduler {
         let memory_scope =
             policy::memory_scope(&self.pool, turn_id, input.bot_id, access.memory).await;
         let lists_mcp = access.tools.contains(&Tool::Mcp);
+        let uses_computer = access.tools.contains(&Tool::Computer);
         input.tool_grant = Some(
             self.grants
                 .issue_scoped(
@@ -405,6 +406,9 @@ impl Scheduler {
                 )
                 .await,
         );
+        if let Some(computers) = self.computers.as_ref().filter(|_| uses_computer) {
+            input.host_disk = computers.host_notice(input.bot_id).await;
+        }
         if lists_mcp {
             let (mcps, skills) = tokio::join!(
                 installed_mcps(self.mcp_root.clone(), &self.pool, input.bot_id),

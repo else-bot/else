@@ -27,8 +27,8 @@ mod snapshots;
 mod tests;
 
 pub(super) use blocks::{
-    computer_control_block, in_progress_block, mcp_waits_in_progress_block, mcps_block,
-    permissions_block, registry_block, skills_block,
+    HOST_DISK_CLEARED, computer_control_block, host_disk_block, in_progress_block,
+    mcp_waits_in_progress_block, mcps_block, permissions_block, registry_block, skills_block,
 };
 pub use instructions::{instructions, scratch_instructions};
 pub use memory::{MEMORY_RECEIPT, memory_for};

@@ -1,11 +1,18 @@
-//! How big a computer's disk is.
+//! How big a computer's disk is, and how full the host's disk may get.
 //!
 //! A computer's disk is a sparse file on the host, so its size is a ceiling,
 //! not a cost: the host holds only the blocks the guest wrote. A new disk
-//! gets half the host's free space beyond what it must hold, at least the
-//! usual size and at most the configured maximum, so one computer cannot
-//! fill the host. The usual size is what the owner sees the disk against;
-//! going over it only shows a warning.
+//! gets half the host's free space beyond what it must hold and the reserve,
+//! at least the usual size and at most the configured maximum, so one
+//! computer cannot fill the host. The usual size is what the owner sees the
+//! disk against; going over it only shows a warning.
+//!
+//! Several disks together can still fill the host, so a share of the data
+//! volume is kept in reserve ([`HostDisk`]). Near it, bots are told to clean
+//! up, and stopped computers' freed blocks are reclaimed at once. Below it,
+//! computers are not created or upgraded, routine and watcher checks fail,
+//! and only work the owner asked for may use a computer, so a bot the owner
+//! asks to clean up still can.
 //!
 //! The guest cannot discard blocks: msb attaches a raw disk with bounded
 //! writeback, which turns virtio discard off (msb 0.7.13 through 0.8.5). So
@@ -37,36 +44,169 @@ pub enum Refused {
     )]
     OverMax { need: u64, max: u64 },
     #[error(
-        "the host has {} GB free and the new computer needs {} GB: free space on the host's \
-         data volume, then upgrade again",
+        "the host has {} GB free beyond its reserve and the new computer needs {} GB: free \
+         space on the host's data volume, then upgrade again",
         gb(*free),
         gb(*need)
     )]
     HostFull { need: u64, free: u64 },
 }
 
+/// The host's data volume, in bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Space {
+    /// Free for unprivileged writers.
+    pub free: u64,
+    pub total: u64,
+}
+
+/// How much of the host's data volume is free against its reserve.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Room {
+    pub free: u64,
+    pub total: u64,
+    pub reserve: u64,
+    pub reserve_percent: u8,
+}
+
+/// The share of the volume above the reserve at which bots are warned.
+const WARN_MARGIN_PERCENT: u64 = 5;
+
+/// Whether the host's data volume keeps its reserve free.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostDisk {
+    Ok(Room),
+    /// Within [`WARN_MARGIN_PERCENT`] of the reserve: bots should clean up.
+    Low(Room),
+    /// Below the reserve: computers are not created or upgraded, and only
+    /// owner work may use one.
+    Full(Room),
+}
+
+impl HostDisk {
+    pub fn of(space: Space, reserve_percent: u8) -> Self {
+        let share = |percent: u64| space.total / 100 * percent;
+        let room = Room {
+            free: space.free,
+            total: space.total,
+            reserve: share(reserve_percent.into()),
+            reserve_percent,
+        };
+        if room.free < room.reserve {
+            Self::Full(room)
+        } else if room.free < share(u64::from(reserve_percent) + WARN_MARGIN_PERCENT) {
+            Self::Low(room)
+        } else {
+            Self::Ok(room)
+        }
+    }
+
+    /// What the owner and bots see change: the state and the free share.
+    pub fn shown(&self) -> (std::mem::Discriminant<Self>, u64) {
+        (std::mem::discriminant(self), self.room().free_percent())
+    }
+
+    /// Near or below the reserve, when stopped computers' freed blocks are
+    /// reclaimed at once.
+    pub fn pressed(&self) -> bool {
+        !matches!(self, Self::Ok(_))
+    }
+
+    pub fn room(&self) -> Room {
+        match *self {
+            Self::Ok(room) | Self::Low(room) | Self::Full(room) => room,
+        }
+    }
+
+    /// The owner-facing refusal while the reserve is in use.
+    pub fn refusal(&self) -> Option<String> {
+        let Self::Full(room) = self else {
+            return None;
+        };
+        Some(format!(
+            "The server's disk is almost full ({}% free, {}% is kept in reserve). Free space on \
+             the server, or ask a bot to delete files on its computer: the server gets that \
+             space back once the computer stops, unless it was restored from a backup.",
+            room.free_percent(),
+            room.reserve_percent
+        ))
+    }
+}
+
+/// What a turn that may use its computer learns of the host's disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostNotice {
+    pub disk: HostDisk,
+    /// The computers using the most host space, largest first, and the
+    /// bot's own when it is not among them.
+    pub largest: Vec<DiskUse>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiskUse {
+    pub bot: String,
+    pub bytes: u64,
+    /// The computer of the bot the turn is for.
+    pub own: bool,
+}
+
+/// How many of the largest computers a notice names.
+const LARGEST: usize = 3;
+
+impl HostNotice {
+    /// `disks` is each computer's host bytes, with its bot's name, and
+    /// whether it is the turn's bot.
+    pub fn new(disk: HostDisk, mut disks: Vec<DiskUse>) -> Self {
+        disks.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.bot.cmp(&b.bot)));
+        let own = disks.iter().position(|d| d.own).filter(|i| *i >= LARGEST);
+        let own = own.map(|i| disks[i].clone());
+        disks.truncate(LARGEST);
+        disks.extend(own);
+        Self {
+            disk,
+            largest: disks,
+        }
+    }
+}
+
+impl Room {
+    /// What a new disk may count on: the free space beyond the reserve.
+    pub fn usable(&self) -> u64 {
+        self.free.saturating_sub(self.reserve)
+    }
+
+    /// The free share of the volume in whole percent, which bots and the
+    /// owner see, so their notes change only when it moves a step.
+    pub fn free_percent(&self) -> u64 {
+        (u128::from(self.free) * 100)
+            .checked_div(u128::from(self.total))
+            .map_or(0, |percent| percent as u64)
+    }
+}
+
 /// The size of a new disk that must have `need` bytes free for `entries`
-/// files and directories, on a host with `host_free` bytes free. Ext4 keeps
-/// up to a sixteenth of the disk for itself, and gives each inode a share
-/// of it, so the disk must be larger than either.
-pub fn size(need: u64, entries: u64, host_free: u64, usual: u64, max: u64) -> Result<u64, Refused> {
+/// files and directories, with `room` bytes free on the host beyond its
+/// reserve ([`Room::usable`]). Ext4 keeps up to a sixteenth of the disk for
+/// itself, and gives each inode a share of it, so the disk must be larger
+/// than either.
+pub fn size(need: u64, entries: u64, room: u64, usual: u64, max: u64) -> Result<u64, Refused> {
     let floor = (need + need / 16).max(entries * BYTES_PER_INODE);
     if floor > max {
         return Err(Refused::OverMax { need: floor, max });
     }
-    if need > host_free {
-        return Err(Refused::HostFull {
-            need,
-            free: host_free,
-        });
+    if need > room {
+        return Err(Refused::HostFull { need, free: room });
     }
-    Ok((floor + (host_free - need) / 2).max(usual).min(max))
+    Ok((floor + (room - need) / 2).max(usual).min(max))
 }
 
-/// The bytes free for unprivileged writers on the filesystem holding `path`.
-pub fn host_free(path: &std::path::Path) -> std::io::Result<u64> {
+/// The filesystem holding `path`.
+pub fn host_space(path: &std::path::Path) -> std::io::Result<Space> {
     let stat = rustix::fs::statvfs(path)?;
-    Ok(stat.f_bavail.saturating_mul(stat.f_frsize))
+    Ok(Space {
+        free: stat.f_bavail.saturating_mul(stat.f_frsize),
+        total: stat.f_blocks.saturating_mul(stat.f_frsize),
+    })
 }
 
 /// Whether a stopped disk holding `host` bytes on the host for `data` bytes
@@ -214,8 +354,80 @@ mod tests {
         let full = size(6 * GIB, 0, 5 * GIB, usual, max).unwrap_err();
         assert_eq!(
             full.to_string(),
-            "the host has 5.0 GB free and the new computer needs 6.0 GB: free space on the \
-             host's data volume, then upgrade again"
+            "the host has 5.0 GB free beyond its reserve and the new computer needs 6.0 GB: \
+             free space on the host's data volume, then upgrade again"
+        );
+    }
+
+    #[test]
+    fn the_host_warns_near_its_reserve_and_refuses_below_it() {
+        let at = |free| {
+            HostDisk::of(
+                Space {
+                    free,
+                    total: 400 * GIB,
+                },
+                10,
+            )
+        };
+        let room = |free| Room {
+            free,
+            total: 400 * GIB,
+            reserve: 40 * GIB,
+            reserve_percent: 10,
+        };
+        assert_eq!(at(60 * GIB), HostDisk::Ok(room(60 * GIB)));
+        assert_eq!(
+            at(59 * GIB),
+            HostDisk::Low(room(59 * GIB)),
+            "under 15% free"
+        );
+        assert_eq!(
+            at(40 * GIB),
+            HostDisk::Low(room(40 * GIB)),
+            "the reserve itself"
+        );
+        assert_eq!(at(39 * GIB), HostDisk::Full(room(39 * GIB)));
+        assert_eq!(at(39 * GIB).room().usable(), 0);
+        assert_eq!(at(50 * GIB).room().usable(), 10 * GIB);
+        assert_eq!(
+            size(0, 0, at(50 * GIB).room().usable(), 4 * GIB, 64 * GIB),
+            Ok(5 * GIB),
+            "a new disk takes half the room beyond the reserve"
+        );
+        assert_eq!(
+            size(GIB, 0, at(39 * GIB).room().usable(), 4 * GIB, 64 * GIB),
+            Err(Refused::HostFull { need: GIB, free: 0 })
+        );
+        assert_eq!(at(59 * GIB).refusal(), None);
+        assert_eq!(
+            at(39 * GIB).refusal().unwrap(),
+            "The server's disk is almost full (9% free, 10% is kept in reserve). Free space on \
+             the server, or ask a bot to delete files on its computer: the server gets that \
+             space back once the computer stops, unless it was restored from a backup."
+        );
+        assert_eq!(at(59 * GIB).room().free_percent(), 14);
+        assert_eq!(
+            HostDisk::of(Space { free: 0, total: 0 }, 10)
+                .room()
+                .free_percent(),
+            0
+        );
+        assert_eq!(
+            HostDisk::of(
+                Space {
+                    free: 0,
+                    total: 400 * GIB
+                },
+                0
+            ),
+            HostDisk::Low(Room {
+                free: 0,
+                total: 400 * GIB,
+                reserve: 0,
+                reserve_percent: 0
+            }),
+            "no reserve never refuses"
         );
     }
 }

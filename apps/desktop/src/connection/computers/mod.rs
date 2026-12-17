@@ -10,8 +10,8 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::h_flex;
 use model::{
-    Action, action, gb, host_line, image_label, ordinal, queue_active, queue_line, summary,
-    upgrade_count,
+    Action, action, gb, host_line, image_label, ordinal, queue_active, queue_line, server_line,
+    summary, upgrade_count,
 };
 use std::time::Duration;
 

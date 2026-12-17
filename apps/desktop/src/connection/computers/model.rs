@@ -1,4 +1,4 @@
-use else_wire::computers::{Computer, ComputerUpgrade, Computers, RuntimeState};
+use else_wire::computers::{Computer, ComputerUpgrade, Computers, HostDiskState, RuntimeState};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Action<'a> {
@@ -69,6 +69,9 @@ pub(super) fn summary(report: &Computers) -> String {
     if let Some(rollback) = report.rollback_bytes.filter(|bytes| *bytes > 0) {
         text.push_str(&format!(", plus {} GB kept for rollback", gb(rollback)));
     }
+    if let Some(host) = &report.host_disk {
+        text.push_str(&format!(" · {} GB free on the server", gb(host.free_bytes)));
+    }
     text
 }
 
@@ -84,6 +87,50 @@ pub(super) fn host_line(computer: &Computer) -> Option<String> {
             gb(used)
         )
     })
+}
+
+/// The warning while the server's disk nears or passes its reserve, and
+/// whether it passed it.
+pub(super) fn server_line(
+    report: &Computers,
+    name: impl Fn(uuid::Uuid) -> String,
+) -> Option<(String, bool)> {
+    let host = report.host_disk.as_ref()?;
+    let room = format!(
+        "{} GB free of {} GB, and {}% ({} GB) is kept in reserve",
+        gb(host.free_bytes),
+        gb(host.total_bytes),
+        host.reserve_percent,
+        gb(host.reserve_bytes)
+    );
+    let (mut text, full) = match host.state {
+        HostDiskState::Low => (
+            format!(
+                "The server's disk is getting full: {room}. Bots were asked to clean their \
+                 computers."
+            ),
+            false,
+        ),
+        HostDiskState::Full => (
+            format!(
+                "The server's disk is almost full: {room}. New computers, upgrades and \
+                 background work wait until there is room. Free space on the server, or ask a \
+                 bot to delete files on its computer: the server gets that space back once the \
+                 computer stops, unless it was restored from a backup."
+            ),
+            true,
+        ),
+        HostDiskState::Ok | HostDiskState::Unknown => return None,
+    };
+    let largest: Vec<String> = host
+        .largest
+        .iter()
+        .map(|used| format!("{} {} GB", name(used.bot_id), gb(used.bytes)))
+        .collect();
+    if !largest.is_empty() {
+        text.push_str(&format!(" Largest: {}.", largest.join(", ")));
+    }
+    Some((text, full))
 }
 
 pub(super) fn queue_line(
@@ -169,6 +216,7 @@ mod tests {
         Computers {
             latest_image: Some("else-guest:4".into()),
             rollback_bytes: Some(19650000000),
+            host_disk: None,
             computers: vec![
                 computer(1, json!({"state":"running"})),
                 computer(2, json!({"state":"queued","position":2})),
@@ -214,6 +262,44 @@ mod tests {
             host_line(&computer).as_deref(),
             Some("Holds 40 GB on the host for 12.4 GB of files.")
         );
+    }
+
+    #[test]
+    fn the_server_disk_warns_near_its_reserve() {
+        let mut report = report();
+        let names = |id: Uuid| ["Ledger", "Scout", "Ada", "Mira"][id.as_u128() as usize - 1].into();
+        let used = |id, bytes| else_wire::computers::HostDiskUse {
+            bot_id: Uuid::from_u128(id),
+            bytes,
+        };
+        let host = |state| else_wire::computers::HostDisk {
+            state,
+            free_bytes: 30 << 30,
+            total_bytes: 400 << 30,
+            reserve_bytes: 40 << 30,
+            reserve_percent: 10,
+            largest: vec![used(3, 20 << 30), used(1, 13314398208)],
+        };
+        report.host_disk = Some(host(HostDiskState::Ok));
+        assert_eq!(server_line(&report, names), None);
+        assert!(summary(&report).ends_with(" · 30 GB free on the server"));
+        report.host_disk = Some(host(HostDiskState::Full));
+        assert_eq!(
+            server_line(&report, names).unwrap(),
+            (
+                "The server's disk is almost full: 30 GB free of 400 GB, and 10% (40 GB) is kept \
+                 in reserve. New computers, upgrades and background work wait until there is \
+                 room. Free space on the server, or ask a bot to delete files on its computer: the \
+                 server gets that space back once the computer stops, unless it was restored from \
+                 a backup. Largest: Ada 20 GB, Ledger 12.4 GB."
+                    .into(),
+                true
+            )
+        );
+        report.host_disk = Some(host(HostDiskState::Low));
+        assert!(!server_line(&report, names).unwrap().1);
+        report.host_disk = None;
+        assert_eq!(server_line(&report, names), None);
     }
 
     #[test]

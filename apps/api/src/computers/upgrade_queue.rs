@@ -245,7 +245,7 @@ impl ComputerManager {
         self: &Arc<Self>,
         gate: Arc<Gate>,
     ) -> Result<Vec<Uuid>, ComputerError> {
-        self.can_start_upgrade()?;
+        self.can_start_upgrade().await?;
         let outdated: Vec<Uuid> = sqlx::query_scalar(
             "SELECT c.bot_id FROM bot_computers c JOIN bots b ON b.id = c.bot_id
              WHERE b.status = 'active' AND c.observed_state <> 'absent' AND c.image <> ?1

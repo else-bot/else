@@ -33,7 +33,44 @@ wire_state! {
 pub struct Computers {
     pub latest_image: Option<String>,
     pub rollback_bytes: Option<u64>,
+    /// The host's data volume; `None` when it could not be read or the
+    /// server predates it.
+    #[serde(default)]
+    pub host_disk: Option<HostDisk>,
     pub computers: Vec<Computer>,
+}
+
+wire_state! {
+    /// The host's free space against the share it keeps in reserve.
+    pub enum HostDiskState {
+        Ok = "ok",
+        /// Near the reserve: bots are told to clean up.
+        Low = "low",
+        /// Below the reserve: computers are not created or upgraded, and
+        /// only work the owner asks for may use one.
+        Full = "full",
+    }
+    _ => Unknown
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostDisk {
+    pub state: HostDiskState,
+    pub free_bytes: u64,
+    pub total_bytes: u64,
+    pub reserve_bytes: u64,
+    pub reserve_percent: u8,
+    /// The computers using the most host space, largest first.
+    #[serde(default)]
+    pub largest: Vec<HostDiskUse>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostDiskUse {
+    pub bot_id: Uuid,
+    /// The host bytes its disk holds, which deleting files in the guest
+    /// does not lower.
+    pub bytes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
