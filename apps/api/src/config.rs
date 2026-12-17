@@ -325,6 +325,13 @@ impl Config {
             upgrade_retry: defaults.upgrade_retry,
             disk_usual_bytes: defaults.disk_usual_bytes,
             disk_max_bytes: defaults.disk_max_bytes,
+            disk_reserve_percent: parse_number(
+                source,
+                "ELSE_DISK_RESERVE_PERCENT",
+                defaults.disk_reserve_percent.into(),
+                0,
+                50,
+            )? as u8,
         };
         Ok(Self {
             msb_bin,

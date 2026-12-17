@@ -1505,6 +1505,7 @@ pub async fn input(pool: &SqlitePool, turn_id: Uuid) -> Result<TurnInput, sqlx::
         computer_handoffs: crate::db::computer_handoffs::undelivered(&mut conn, turn_id).await?,
         computer_control: crate::db::computer_handoffs::latest_taken(&mut conn, turn.bot_id)
             .await?,
+        host_disk: None,
         mcps: None,
         skills: None,
         handoff: None,

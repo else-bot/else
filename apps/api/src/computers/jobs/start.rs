@@ -188,8 +188,9 @@ impl ComputerManager {
     }
 
     /// Launch a reserved routine or watcher check with the Vault entries
-    /// `secrets` in its environment. A check whose entries cannot be read
-    /// is failed before it starts.
+    /// `secrets` in its environment. A check whose entries cannot be read,
+    /// or that would run below the host disk's reserve, is failed before it
+    /// starts.
     pub async fn launch_check(
         &self,
         bot_id: Uuid,
@@ -197,6 +198,11 @@ impl ComputerManager {
         command: &str,
         secrets: &[String],
     ) -> Result<(), ComputerError> {
+        if let Some(reason) = self.host_disk().await.and_then(|host| host.refusal()) {
+            self.fail_start(id, &format!("HOST_DISK_FULL: {reason}"))
+                .await?;
+            return Ok(());
+        }
         let env =
             match crate::db::task_secrets::resolve(&self.pool, self.secret_key.as_deref(), secrets)
                 .await

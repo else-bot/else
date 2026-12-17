@@ -72,6 +72,7 @@ pub struct Guest {
     file: Vec<u8>,
     probe: Mutex<String>,
     on_exec: Option<Hook>,
+    host: Mutex<Option<else_api::computers::disk::Space>>,
 }
 
 impl Guest {
@@ -85,6 +86,7 @@ impl Guest {
             file: Vec::new(),
             probe: Mutex::new("running\n".into()),
             on_exec: None,
+            host: Mutex::default(),
         }
     }
 
@@ -108,6 +110,15 @@ impl Guest {
     /// What a job probe answers from now on.
     pub fn report(&self, probe: &str) {
         *self.probe.lock().unwrap() = probe.into();
+    }
+
+    /// What the host's data volume reports from now on, in GiB; half of
+    /// 1 TiB is free until then, whatever the test machine has.
+    pub fn host(&self, free_gib: u64, total_gib: u64) {
+        *self.host.lock().unwrap() = Some(else_api::computers::disk::Space {
+            free: free_gib << 30,
+            total: total_gib << 30,
+        });
     }
 
     /// Each lifecycle change, as `"<state> <name>"`, in order.
@@ -235,6 +246,19 @@ impl ComputerRuntime for Guest {
         _: Duration,
     ) -> Result<ExecOutput, RuntimeError> {
         self.run(name, program, args, None).await
+    }
+    async fn host_space(
+        &self,
+        _: &std::path::Path,
+    ) -> std::io::Result<else_api::computers::disk::Space> {
+        Ok(self
+            .host
+            .lock()
+            .unwrap()
+            .unwrap_or(else_api::computers::disk::Space {
+                free: 512 << 30,
+                total: 1 << 40,
+            }))
     }
     async fn exec_input(
         &self,

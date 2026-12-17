@@ -41,6 +41,7 @@ mod github_oauth_build;
 mod guest_scripts;
 mod handoff;
 mod host;
+mod host_disk;
 mod host_jobs;
 mod installation;
 mod mail_attachments;

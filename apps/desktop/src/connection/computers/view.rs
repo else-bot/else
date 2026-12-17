@@ -144,6 +144,12 @@ impl View {
                 .text_color(theme.muted_foreground)
                 .child(summary(report)),
         );
+        if let Some((line, full)) = server_line(report, |id| self.computer_name(id, cx)) {
+            body = body.child(notice(
+                line,
+                if full { theme.danger } else { theme.warning },
+            ));
+        }
         if let Some(line) = queue_line(report, |id| self.computer_name(id, cx)) {
             body = body.child(
                 h_flex()

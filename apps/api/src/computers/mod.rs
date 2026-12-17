@@ -98,6 +98,8 @@ pub struct ComputerConfig {
     pub disk_usual_bytes: u64,
     /// The largest disk a new computer gets (see [`disk`]).
     pub disk_max_bytes: u64,
+    /// The share of the host's data volume kept free (see [`disk::HostDisk`]).
+    pub disk_reserve_percent: u8,
 }
 
 /// Where a bot's host project directory appears in a desktop computer: the
@@ -142,6 +144,7 @@ impl Default for ComputerConfig {
             upgrade_retry: Duration::from_secs(30),
             disk_usual_bytes: 4 << 30,
             disk_max_bytes: 64 << 30,
+            disk_reserve_percent: 10,
         }
     }
 }
@@ -468,16 +471,54 @@ impl ComputerManager {
         self
     }
 
-    /// The size of a new computer's disk, from the host's free space now.
-    fn new_disk_bytes(&self) -> u64 {
-        let free = disk::host_free(&self.config.state_dir).unwrap_or_else(|err| {
-            tracing::warn!(error = %err, "reading the host's free space failed");
-            0
-        });
+    /// How full the host's data volume is now; `None` when it cannot be
+    /// read, which refuses nothing.
+    pub async fn host_disk(&self) -> Option<disk::HostDisk> {
+        match self.runtime.host_space(&self.config.state_dir).await {
+            Ok(space) => Some(disk::HostDisk::of(space, self.config.disk_reserve_percent)),
+            Err(err) => {
+                tracing::warn!(error = %err, "reading the host's free space failed");
+                None
+            }
+        }
+    }
+
+    /// What a turn of `bot_id` that may use its computer learns of the
+    /// host's disk: the computers using the most host space are named only
+    /// near or below the reserve.
+    pub async fn host_notice(&self, bot_id: Uuid) -> Option<disk::HostNotice> {
+        let host = self.host_disk().await?;
+        if matches!(host, disk::HostDisk::Ok(_)) {
+            return Some(disk::HostNotice::new(host, Vec::new()));
+        }
+        let names = sqlx::query_as::<_, (Uuid, String, String)>(
+            "SELECT c.bot_id, c.runtime_name, b.name
+             FROM bot_computers c JOIN bots b ON b.id = c.bot_id",
+        )
+        .fetch_all(&self.pool);
+        let (names, disks) = tokio::join!(names, self.disks());
+        let names = names
+            .inspect_err(|err| tracing::warn!(error = %err, "listing computers failed"))
+            .unwrap_or_default();
+        let used = names
+            .into_iter()
+            .filter_map(|(bot, runtime_name, name)| {
+                Some(disk::DiskUse {
+                    bot: name,
+                    bytes: disks.get(&runtime_name)?.host,
+                    own: bot == bot_id,
+                })
+            })
+            .collect();
+        Some(disk::HostNotice::new(host, used))
+    }
+
+    /// The size of a new computer's disk, from the host's room now.
+    fn new_disk_bytes(&self, host: Option<disk::HostDisk>) -> u64 {
         disk::size(
             0,
             0,
-            free,
+            host.map_or(0, |host| host.room().usable()),
             self.config.disk_usual_bytes,
             self.config.disk_max_bytes,
         )
@@ -566,6 +607,7 @@ impl ComputerManager {
         if let Some(row) = stopped {
             self.configure_boot(bot_id, &row).await?;
         }
+        let host = self.host_disk().await;
         for _ in 0..2 {
             let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
             let active: Option<bool> =
@@ -598,7 +640,12 @@ impl ComputerManager {
                             .into(),
                     });
                 }
-                Observed::Absent => Wake::Create,
+                Observed::Absent => {
+                    if let Some(reason) = host.and_then(|host| host.refusal()) {
+                        return Ok(Acquire::Unavailable { reason });
+                    }
+                    Wake::Create
+                }
                 Observed::Stopped => Wake::Start,
                 Observed::Paused => Wake::Resume,
                 Observed::Creating
@@ -612,7 +659,7 @@ impl ComputerManager {
                     continue;
                 }
             };
-            return self.wake(tx, bot_id, holder, row, wake).await;
+            return self.wake(tx, bot_id, holder, row, wake, host).await;
         }
         Ok(Acquire::Queued {
             reason: "the computer's state is uncertain; it is being checked".into(),
@@ -626,6 +673,7 @@ impl ComputerManager {
         holder: &str,
         row: Row,
         wake: Wake,
+        host: Option<disk::HostDisk>,
     ) -> Result<Acquire, ComputerError> {
         let (cpus, memory) = row.reserved();
         if wake != Wake::Resume && !self.admits(&mut tx, bot_id, cpus, memory).await? {
@@ -667,7 +715,7 @@ impl ComputerManager {
                                     files,
                                     mounts,
                                     disk: None,
-                                    disk_bytes: Some(self.new_disk_bytes()),
+                                    disk_bytes: Some(self.new_disk_bytes(host)),
                                 })
                                 .await
                         }

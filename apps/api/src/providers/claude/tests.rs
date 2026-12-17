@@ -904,6 +904,7 @@ fn specialist_turn(session: Option<SessionState>) -> TurnInput {
         skill_installs: Vec::new(),
         computer_handoffs: Vec::new(),
         computer_control: None,
+        host_disk: None,
         ran_actions: Vec::new(),
         earlier_replies: Vec::new(),
         limit_continuation: None,

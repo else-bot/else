@@ -634,6 +634,37 @@ async fn execute(state: &AppState, grant: &Grant, op: Op, name: &str, args: &Val
     }
 }
 
+/// Below the host disk's reserve, only work rooted in an owner request may
+/// use the computer, so a bot the owner asks to free space can while
+/// routines and other background work wait. Reading and stopping jobs and
+/// watches stays open to all.
+async fn host_room(state: &AppState, grant: &Grant, op: Op) -> Result<(), Refusal> {
+    let Some(computers) = state.computers.manager() else {
+        return Ok(());
+    };
+    if matches!(
+        op,
+        Op::Job | Op::JobCancel | Op::Watches | Op::WatchStop | Op::Secrets
+    ) {
+        return Ok(());
+    }
+    let Some(refusal) = computers.host_disk().await.and_then(|host| host.refusal()) else {
+        return Ok(());
+    };
+    let mut conn = state.db.acquire().await.map_err(ComputerError::from)?;
+    let origin = crate::db::delegations::origin(&mut conn, grant.turn_id)
+        .await
+        .map_err(ComputerError::from)?;
+    if origin == crate::app::providers::Origin::OwnerRequest {
+        return Ok(());
+    }
+    Err(Refusal::flagged(json!({
+        "error": format!("HOST_DISK_FULL: {refusal} Nothing was run."),
+        "next": "Only work the owner asks for may use a computer until the server's disk has \
+            room again. Report this to the owner; do not retry in this run.",
+    })))
+}
+
 /// A string argument.
 fn text(args: &Value, key: &str) -> Option<String> {
     args[key].as_str().map(str::to_owned)

@@ -50,6 +50,8 @@ struct Fake {
     reinstalled: Mutex<Vec<String>>,
     /// Disks by name; any other computer's disk holds 1 MiB on the host.
     disks: Mutex<HashMap<String, DiskBytes>>,
+    /// The host's data volume; half of 1 TiB is free until set.
+    host: Mutex<Option<else_api::computers::disk::Space>>,
 }
 
 impl Fake {
@@ -298,6 +300,19 @@ impl ComputerRuntime for Fake {
                 (name.clone(), usage)
             })
             .collect())
+    }
+    async fn host_space(
+        &self,
+        _: &std::path::Path,
+    ) -> std::io::Result<else_api::computers::disk::Space> {
+        Ok(self
+            .host
+            .lock()
+            .unwrap()
+            .unwrap_or(else_api::computers::disk::Space {
+                free: 512 << 30,
+                total: 1 << 40,
+            }))
     }
     async fn disks(&self) -> Result<HashMap<String, DiskBytes>, RuntimeError> {
         let disks = self.disks.lock().unwrap();
