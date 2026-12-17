@@ -341,6 +341,28 @@ pub trait ComputerRuntime: Send + Sync {
         ))
     }
 
+    /// Remove the files a failed conversion of the stopped computer
+    /// `name`'s restored disk can leave beside it, none of which its disk
+    /// uses. The caller holds the computer stopped. Returns each file found
+    /// with the host bytes removing it freed, or why it stays.
+    async fn remove_leftovers(
+        &self,
+        name: &str,
+    ) -> Result<Vec<(PathBuf, Result<u64, RuntimeError>)>, RuntimeError> {
+        let _ = name;
+        Ok(Vec::new())
+    }
+
+    /// Remove the backups imported to restore computers that no longer read
+    /// them: computers since deleted, and ones whose disk became a raw file
+    /// of its own. Returns each such computer's name with the host bytes
+    /// its import held, or why it stays.
+    async fn forget_unused_imports(
+        &self,
+    ) -> Result<Vec<(String, Result<u64, RuntimeError>)>, RuntimeError> {
+        Ok(Vec::new())
+    }
+
     /// The host filesystem holding `path`, where the computers' disks live.
     async fn host_space(&self, path: &Path) -> std::io::Result<super::disk::Space> {
         super::disk::host_space(path)
@@ -927,6 +949,111 @@ fn import_group(name: &str) -> String {
     format!("{name}-restored")
 }
 
+/// The files [`Msb::convert_restored`] writes in the computer `name`'s
+/// directory, and once its disk is a raw file of its own, the restore's
+/// qcow2 head it dropped. A file that is one of the disk's layers stays,
+/// whatever path names it. None when the disk cannot be read, so nothing is
+/// touched.
+fn leftovers(home: &Path, name: &str) -> Option<Vec<PathBuf>> {
+    use std::os::unix::fs::MetadataExt;
+    let (layers, converted) = match chain(home, name)? {
+        Chain::Own(disk) => (vec![disk], true),
+        Chain::Restored { base, head } => (vec![base, head], false),
+    };
+    let id = |meta: std::fs::Metadata| (meta.dev(), meta.ino());
+    let used = layers
+        .iter()
+        .map(|layer| std::fs::metadata(layer).map(id))
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    let dir = root_disk_json(home, name)?.parent()?.to_owned();
+    Some(
+        std::fs::read_dir(dir)
+            .ok()?
+            .flatten()
+            .filter(|entry| {
+                let file = entry.file_name();
+                let file = file.to_string_lossy();
+                file == "upper.flat"
+                    || file == "root-disk.json.flat"
+                    || (converted && file.starts_with("upper-restore-") && file.ends_with(".qcow2"))
+            })
+            .filter(|entry| {
+                entry
+                    .metadata()
+                    .is_ok_and(|meta| meta.is_file() && !used.contains(&id(meta)))
+            })
+            .map(|entry| entry.path())
+            .collect(),
+    )
+}
+
+/// Remove the computer `name`'s [`leftovers`], each with the host bytes it
+/// held or why it stays.
+fn remove_leftovers(home: &Path, name: &str) -> Vec<(PathBuf, Result<u64, RuntimeError>)> {
+    leftovers(home, name)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|path| {
+            let bytes = held_bytes(&path);
+            let removed =
+                std::fs::remove_file(&path)
+                    .map(|()| bytes)
+                    .map_err(|e| RuntimeError::Failed {
+                        operation: "remove leftovers".into(),
+                        message: format!("{}: {e}", path.display()),
+                    });
+            (path, removed)
+        })
+        .collect()
+}
+
+/// The computers whose imported backups nothing reads: each `{name}-restored`
+/// group in `home`'s snapshots that holds a snapshot and whose computer is
+/// not among `computers`, or whose disk is a raw file of its own. A disk
+/// still restored, or one that cannot be read, keeps its import.
+fn unused_imports(home: &Path, computers: &[String]) -> Vec<String> {
+    let Ok(groups) = std::fs::read_dir(home.join("snapshots")) else {
+        return Vec::new();
+    };
+    groups
+        .flatten()
+        .filter_map(|group| {
+            let held = std::fs::read_dir(group.path())
+                .ok()?
+                .flatten()
+                .any(|member| member.file_name().to_string_lossy().starts_with("snap_"));
+            let group = group.file_name().into_string().ok()?;
+            let name = group.strip_suffix("-restored")?;
+            let unused = held
+                && root_disk_json(home, name).is_some()
+                && (!computers.iter().any(|computer| computer == name)
+                    || matches!(chain(home, name), Some(Chain::Own(_))));
+            unused.then(|| name.to_owned())
+        })
+        .collect()
+}
+
+/// The host bytes under `path` that no other link keeps.
+fn held_bytes(path: &Path) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if meta.is_dir() {
+        std::fs::read_dir(path)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| held_bytes(&entry.path()))
+            .sum()
+    } else if meta.is_file() && meta.nlink() == 1 {
+        meta.blocks() * 512
+    } else {
+        0
+    }
+}
+
 fn ext4_data(disk: &Path) -> Option<u64> {
     use std::io::{Read, Seek, SeekFrom};
     let mut file = std::fs::File::open(disk).ok()?;
@@ -1166,6 +1293,46 @@ impl ComputerRuntime for Msb {
             Some(e2fsck) => e2fsck_discard(&e2fsck, &disk).await,
             None => punch_free(disk).await,
         }
+    }
+
+    async fn remove_leftovers(
+        &self,
+        name: &str,
+    ) -> Result<Vec<(PathBuf, Result<u64, RuntimeError>)>, RuntimeError> {
+        let (home, owned) = (self.home.clone(), name.to_owned());
+        tokio::task::spawn_blocking(move || remove_leftovers(&home, &owned))
+            .await
+            .map_err(|e| RuntimeError::Failed {
+                operation: "remove leftovers".into(),
+                message: e.to_string(),
+            })
+    }
+
+    async fn forget_unused_imports(
+        &self,
+    ) -> Result<Vec<(String, Result<u64, RuntimeError>)>, RuntimeError> {
+        let computers: Vec<String> = self.list().await?.into_iter().map(|(n, _)| n).collect();
+        let home = self.home.clone();
+        let unused = tokio::task::spawn_blocking(move || {
+            unused_imports(&home, &computers)
+                .into_iter()
+                .map(|name| {
+                    let bytes = held_bytes(&home.join("snapshots").join(import_group(&name)));
+                    (name, bytes)
+                })
+                .collect::<Vec<_>>()
+        })
+        .await
+        .map_err(|e| RuntimeError::Failed {
+            operation: "snapshot remove".into(),
+            message: e.to_string(),
+        })?;
+        let mut forgotten = Vec::new();
+        for (name, bytes) in unused {
+            let removed = self.forget_import(&name).await.map(|()| bytes);
+            forgotten.push((name, removed));
+        }
+        Ok(forgotten)
     }
 
     async fn create(&self, spec: &Spec) -> Result<(), RuntimeError> {
@@ -1787,6 +1954,158 @@ mod tests {
             "a chain that is no longer the restored one"
         );
         assert_eq!(std::fs::read(&base).unwrap(), b"merged", "left as it was");
+    }
+
+    /// A crash at each step of [`adopt_flat`] leaves files the chain no
+    /// longer lists. Removing them takes exactly those and leaves the chain
+    /// readable as it was.
+    #[test]
+    fn files_a_crashed_conversion_left_are_removed() {
+        let home = tempfile::tempdir().unwrap();
+        let layer = |path: &Path, format: &str| serde_json::json!({"path": path, "format": format, "integrity_root": null});
+        let sandbox = |name: &str, layers: &[(&str, &str)], files: &[&str]| {
+            let dir = home.path().join("sandboxes").join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            for file in layers.iter().map(|(file, _)| file).chain(files) {
+                std::fs::write(dir.join(file), file.as_bytes()).unwrap();
+            }
+            let layers: Vec<_> = layers
+                .iter()
+                .map(|(file, format)| layer(&dir.join(file), format))
+                .collect();
+            std::fs::write(
+                dir.join("root-disk.json"),
+                serde_json::json!({"schema": "microsandbox.runtime-root-disk/1", "layers": layers})
+                    .to_string(),
+            )
+            .unwrap();
+            dir
+        };
+        let removed = |name: &str| -> Vec<String> {
+            let mut files: Vec<_> = remove_leftovers(home.path(), name)
+                .into_iter()
+                .map(|(path, removed)| {
+                    removed.unwrap();
+                    path.file_name().unwrap().to_string_lossy().into_owned()
+                })
+                .collect();
+            files.sort();
+            files
+        };
+        let restored = [("upper.ext4", "raw"), ("upper-restore-1.qcow2", "qcow2")];
+
+        let mid_merge = sandbox("mid-merge", &restored, &["upper.flat", "config.json"]);
+        assert_eq!(removed("mid-merge"), ["upper.flat"]);
+        assert!(mid_merge.join("config.json").exists(), "an unknown file");
+
+        let staged = sandbox("staged", &restored, &["root-disk.json.flat"]);
+        assert_eq!(removed("staged"), ["root-disk.json.flat"]);
+        assert_eq!(
+            chain(home.path(), "staged"),
+            Some(Chain::Restored {
+                base: staged.join("upper.ext4"),
+                head: staged.join("upper-restore-1.qcow2"),
+            })
+        );
+
+        let swapped = sandbox(
+            "swapped",
+            &[("upper.ext4", "raw")],
+            &["upper-restore-1.qcow2"],
+        );
+        assert_eq!(removed("swapped"), ["upper-restore-1.qcow2"]);
+        assert_eq!(
+            chain(home.path(), "swapped"),
+            Some(Chain::Own(swapped.join("upper.ext4")))
+        );
+        assert_eq!(removed("swapped"), Vec::<String>::new(), "already removed");
+
+        let aliased = sandbox("aliased", &[], &[]);
+        std::os::unix::fs::symlink(home.path().join("sandboxes"), home.path().join("alias"))
+            .unwrap();
+        for (file, contents) in [("upper.ext4", "base"), ("upper-restore-1.qcow2", "head")] {
+            std::fs::write(aliased.join(file), contents).unwrap();
+        }
+        let listed = home.path().join("alias/aliased");
+        std::fs::write(
+            aliased.join("root-disk.json"),
+            serde_json::json!({"schema": "microsandbox.runtime-root-disk/1", "layers": [
+                layer(&listed.join("upper.ext4"), "raw"),
+                layer(&listed.join("upper-restore-1.qcow2"), "qcow2"),
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            removed("aliased"),
+            Vec::<String>::new(),
+            "a head the chain lists under another spelling"
+        );
+        assert!(aliased.join("upper-restore-1.qcow2").exists());
+
+        let unreadable = sandbox("unreadable", &[], &["upper.flat"]);
+        std::fs::write(unreadable.join("root-disk.json"), "{").unwrap();
+        assert_eq!(removed("unreadable"), Vec::<String>::new());
+        assert!(unreadable.join("upper.flat").exists());
+    }
+
+    /// A restored computer's imported backup goes once nothing reads it:
+    /// the computer is gone, or its disk became a raw file of its own.
+    #[test]
+    fn imports_no_computer_reads_are_unused() {
+        let home = tempfile::tempdir().unwrap();
+        let import = |group: &str| {
+            let dir = home.path().join("snapshots").join(group).join("snap_1");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("upper.ext4"), b"backup").unwrap();
+            dir.join("upper.ext4")
+        };
+        let sandbox = |name: &str, layers: Vec<(PathBuf, &str)>| {
+            let dir = home.path().join("sandboxes").join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            let layers: Vec<_> = layers
+                .into_iter()
+                .map(|(path, format)| {
+                    let path = dir.join(path);
+                    if !path.exists() {
+                        std::fs::write(&path, b"").unwrap();
+                    }
+                    serde_json::json!({"path": path, "format": format})
+                })
+                .collect();
+            std::fs::write(
+                dir.join("root-disk.json"),
+                serde_json::json!({"schema": "microsandbox.runtime-root-disk/1", "layers": layers})
+                    .to_string(),
+            )
+            .unwrap();
+            dir
+        };
+        import("deleted-restored");
+        let layer = import("restored-restored");
+        let dir = home.path().join("sandboxes").join("restored");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::hard_link(&layer, dir.join("upper.ext4")).unwrap();
+        sandbox(
+            "restored",
+            vec![
+                ("upper.ext4".into(), "raw"),
+                ("upper-restore-1.qcow2".into(), "qcow2"),
+            ],
+        );
+        import("converted-restored");
+        sandbox("converted", vec![("upper.ext4".into(), "raw")]);
+        import("unreadable-restored");
+        sandbox("unreadable", vec![("upper.qcow2".into(), "qcow2")]);
+        import("backup-1");
+        import("elsebot-a");
+        std::fs::create_dir_all(home.path().join("snapshots/emptied-restored")).unwrap();
+        let computers = ["restored", "converted", "unreadable", "elsebot-a"].map(String::from);
+
+        let mut unused = unused_imports(home.path(), &computers);
+        unused.sort();
+
+        assert_eq!(unused, ["converted", "deleted"]);
     }
 
     #[test]

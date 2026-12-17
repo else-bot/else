@@ -3,6 +3,7 @@ use super::{
     Ordering, Reason, RuntimeError, RuntimeState, Transition, disk,
 };
 use crate::db::turns::ACTIVE_STATUSES;
+use std::collections::HashSet;
 use std::mem::DropGuard;
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,6 +14,23 @@ use uuid::Uuid;
 const RECLAIM_RETRY: Duration = Duration::from_secs(24 * 3600);
 /// The wait instead while the host's disk is near or below its reserve.
 const PRESSED_RETRY: Duration = Duration::from_secs(10 * 60);
+
+/// What [`ComputerManager::remove_disk_leftovers`] has still to check
+/// after startup. Leftovers come from a conversion that crashed or failed
+/// partway, or from an import kept by a delete before #910; checking each
+/// computer once per process catches them without rescanning every pass.
+#[derive(Debug, Default)]
+pub struct Leftovers {
+    /// The bots whose computer is still to check, once read.
+    computers: Option<HashSet<Uuid>>,
+    imports: bool,
+}
+
+impl Leftovers {
+    pub fn cleared(&self) -> bool {
+        self.imports && self.computers.as_ref().is_some_and(HashSet::is_empty)
+    }
+}
 
 impl ComputerManager {
     /// Owner stop: no implicit wake until resumed. Active leases are
@@ -328,17 +346,7 @@ impl ComputerManager {
             let Some(_op) = self.try_op(bot).await else {
                 continue;
             };
-            let idle: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM bot_computers
-                                WHERE bot_id = ?1 AND runtime_name = ?2 AND observed_state = 'stopped')
-                    AND NOT EXISTS (SELECT 1 FROM computer_upgrades
-                                    WHERE bot_id = ?1 AND state = 'started')",
-            )
-            .bind(bot)
-            .bind(&name)
-            .fetch_one(&self.pool)
-            .await?;
-            if !idle || self.runtime.state(&name).await? != Some(RuntimeState::Stopped) {
+            if !self.held_stopped(bot, &name).await? {
                 continue;
             }
             // The scan may predate the stop, when the disk's counts were
@@ -395,6 +403,100 @@ impl ComputerManager {
             }
         }
         Ok(())
+    }
+
+    /// Remove what a failed conversion of a restored disk left beside each
+    /// computer's disk, holding its operation lock while it is stopped,
+    /// then the imported backups no computer reads any more. `left` keeps
+    /// what is still to check across passes: a computer running or busy
+    /// now, or whose files could not all be removed, waits for a later one.
+    pub async fn remove_disk_leftovers(&self, left: &mut Leftovers) -> Result<(), ComputerError> {
+        if !self.inspected.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let rows = sqlx::query_as::<_, (Uuid, String, Observed)>(
+            "SELECT bot_id, runtime_name, observed_state FROM bot_computers",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let unchecked = left
+            .computers
+            .get_or_insert_with(|| rows.iter().map(|(bot, ..)| *bot).collect());
+        unchecked.retain(|bot| rows.iter().any(|(row, ..)| row == bot));
+        for (bot, name, observed) in rows {
+            if observed != Observed::Stopped || !unchecked.contains(&bot) {
+                continue;
+            }
+            let Some(_op) = self.try_op(bot).await else {
+                continue;
+            };
+            if !self.held_stopped(bot, &name).await? {
+                continue;
+            }
+            let mut cleared = true;
+            match self.runtime.remove_leftovers(&name).await {
+                Ok(found) => {
+                    for (path, removed) in found {
+                        match removed {
+                            Ok(bytes) => {
+                                tracing::info!(bot = %bot, path = %path.display(), bytes, "removed a file a disk conversion left behind")
+                            }
+                            Err(err) => {
+                                cleared = false;
+                                tracing::warn!(bot = %bot, error = %err, "removing a file a disk conversion left behind failed");
+                            }
+                        }
+                    }
+                }
+                Err(err) => {
+                    cleared = false;
+                    tracing::warn!(bot = %bot, error = %err, "finding files a disk conversion left behind failed");
+                }
+            }
+            if cleared {
+                unchecked.remove(&bot);
+            }
+        }
+        if !left.imports {
+            match self.runtime.forget_unused_imports().await {
+                Ok(found) => {
+                    left.imports = true;
+                    for (computer, removed) in found {
+                        match removed {
+                            Ok(bytes) => tracing::info!(
+                                computer,
+                                bytes,
+                                "removed an imported backup no computer reads"
+                            ),
+                            Err(err) => {
+                                left.imports = false;
+                                tracing::warn!(computer, error = %err, "removing an imported backup no computer reads failed");
+                            }
+                        }
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, "finding imported backups no computer reads failed");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the bot's computer `name`, whose operation lock the caller
+    /// holds, is stopped and no upgrade is replacing it.
+    async fn held_stopped(&self, bot: Uuid, name: &str) -> Result<bool, ComputerError> {
+        let idle: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM bot_computers
+                            WHERE bot_id = ?1 AND runtime_name = ?2 AND observed_state = 'stopped')
+                AND NOT EXISTS (SELECT 1 FROM computer_upgrades
+                                WHERE bot_id = ?1 AND state = 'started')",
+        )
+        .bind(bot)
+        .bind(name)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(idle && self.runtime.state(name).await? == Some(RuntimeState::Stopped))
     }
 
     pub(super) async fn holder_is_live(&self, holder: &str) -> Result<bool, sqlx::Error> {
@@ -498,10 +600,16 @@ impl ComputerManager {
             tokio::spawn(async move {
                 // A pass reads the disk scan, so the first waits: a scan
                 // taken before any computer starts would be kept a minute.
+                let mut leftovers = Leftovers::default();
                 loop {
                     tokio::select! {
                         _ = cancel.cancelled() => return,
                         _ = tokio::time::sleep(Duration::from_secs(60)) => {}
+                    }
+                    if !leftovers.cleared()
+                        && let Err(err) = manager.remove_disk_leftovers(&mut leftovers).await
+                    {
+                        tracing::warn!(error = %err, "removing disk leftovers failed");
                     }
                     if let Err(err) = manager.reclaim_disks().await {
                         tracing::warn!(error = %err, "reclaiming computer disks failed");

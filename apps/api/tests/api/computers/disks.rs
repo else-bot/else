@@ -1,6 +1,7 @@
 //! Giving a stopped computer's freed disk blocks back to the host.
 
 use super::*;
+use else_api::computers::Leftovers;
 
 const GIB: u64 = 1 << 30;
 
@@ -104,6 +105,69 @@ async fn a_stopped_computers_freed_blocks_go_back_to_the_host_once_a_day() {
     listed_disk(&app, emptied, 3 * GIB).await;
     manager.reclaim_disks().await.unwrap();
     assert_eq!(reclaims(&fake).len(), 1, "not again within a day");
+}
+
+/// Files a failed disk conversion left are looked for once per computer,
+/// only while it is held stopped: one running at startup waits until it
+/// stops. Unused imported backups are looked for once.
+#[tokio::test(flavor = "multi_thread")]
+async fn leftovers_are_removed_once_beside_each_stopped_computer() {
+    let db = common::TestDb::migrated().await;
+    else_api::db::installation::setup(&db.pool).await.unwrap();
+    let fake = Arc::new(Fake::default());
+    let manager = Arc::new(ComputerManager::new(
+        db.pool.clone(),
+        fake.clone(),
+        config(3),
+    ));
+    let tidied = || -> Vec<String> {
+        fake.calls()
+            .into_iter()
+            .filter(|call| call.starts_with("leftovers") || call == "imports")
+            .collect()
+    };
+    let mut left = Leftovers::default();
+    manager.remove_disk_leftovers(&mut left).await.unwrap();
+    assert!(tidied().is_empty(), "not before the startup inspection");
+    manager.reconcile_startup().await.unwrap();
+    let app = TestApp::builder()
+        .db(Arc::new(db))
+        .computers(manager.clone())
+        .start()
+        .await;
+    let stopped: Uuid = app.create_bot("Stopped").await.parse().unwrap();
+    let running: Uuid = app.create_bot("Running").await.parse().unwrap();
+    let (lease, stopped_name) = ready(&manager, stopped, "turn:a").await;
+    manager.release(lease).await.unwrap();
+    let (held, running_name) = ready(&manager, running, "turn:b").await;
+    // The app's own maintenance holds a computer's lock at times, so each
+    // pass may skip one; a skipped one waits for the next pass.
+    let settle = async |left: &mut Leftovers, bot: Uuid, name: &str| {
+        let deadline = tokio::time::Instant::now() + common::SETTLE;
+        while !tidied().contains(&format!("leftovers {name}")) {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "{name} never tidied"
+            );
+            manager.tick(&no_cancel()).await.unwrap();
+            if observed(&app, bot).await == "stopped" {
+                manager.remove_disk_leftovers(left).await.unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+
+    settle(&mut left, stopped, &stopped_name).await;
+
+    assert!(tidied().contains(&"imports".to_owned()));
+    assert_eq!(observed(&app, running).await, "running");
+    assert!(!tidied().contains(&format!("leftovers {running_name}")));
+    assert!(!left.cleared(), "the running computer is still to check");
+
+    manager.release(held).await.unwrap();
+    settle(&mut left, running, &running_name).await;
+    assert!(left.cleared());
+    assert_eq!(tidied().len(), 3, "each looked for once");
 }
 
 #[tokio::test(flavor = "multi_thread")]

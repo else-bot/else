@@ -7,8 +7,8 @@ use common::TestApp;
 use else_api::computers::jobs::{JobStatus, Started};
 use else_api::computers::runtime::Msb;
 use else_api::computers::{
-    Acquire, ComputerConfig, ComputerManager, ComputerRuntime, DiskBytes, DiskFiles, RuntimeState,
-    Spec,
+    Acquire, ComputerConfig, ComputerManager, ComputerRuntime, DiskBytes, DiskFiles, Leftovers,
+    RuntimeState, Spec,
 };
 use serde_json::Value;
 use uuid::Uuid;
@@ -1055,6 +1055,122 @@ async fn a_restored_computer_is_converted_and_gives_its_deleted_files_blocks_bac
         )
         .await,
         format!("{backed_up}\n{kept}")
+    );
+}
+
+/// A restored computer deleted before its import was removed with it, and
+/// files a crashed disk conversion left beside a stopped computer, are
+/// removed once after startup (#913). The stopped computer still boots
+/// with its files, and a computer still restored keeps its import.
+#[tokio::test(flavor = "multi_thread")]
+async fn leftovers_of_deleted_restores_and_crashed_conversions_are_removed() {
+    if !live() {
+        eprintln!("SKIPPED: set ELSE_LIVE_VM=1 to boot real Microsandbox VMs");
+        return;
+    }
+    let dir = common::live::vm_dir();
+    let home = dir.path().join("microsandbox");
+    std::fs::create_dir_all(&home).unwrap();
+    let _cleanup = Cleanup { home: home.clone() };
+    load(&home, dir.path(), "else-guest:2");
+    let app = TestApp::installed().await;
+    let manager = manager(&app, dir.path(), "else-guest:2").await;
+    let bot: Uuid = app.create_bot("Kept").await.parse().unwrap();
+    let kept = run(
+        &manager,
+        bot,
+        "head -c 200M /dev/urandom > kept && sync && sha256sum kept | cut -c1-64",
+        600,
+    )
+    .await;
+    stop(&app, &manager, bot).await;
+    let archive = dir.path().join("disk.msb");
+    manager
+        .capture_disk(bot, &archive, &Default::default())
+        .await
+        .unwrap();
+    let (name, image) = runtime_name(&app, bot).await;
+    let deleted = format!("{name}-d");
+    let msb = Msb::detect(dir.path(), None).unwrap();
+    let spec = Spec {
+        name: deleted.clone(),
+        image,
+        cpus: 1,
+        memory_mib: 2048,
+        max_cpus: 1,
+        max_memory_mib: 2048,
+        network: "public".into(),
+        ports: Vec::new(),
+        files: Vec::new(),
+        mounts: Vec::new(),
+        disk: None,
+        disk_bytes: None,
+    };
+    msb.restore_disk(&archive, &spec).await.unwrap();
+    let still = format!("{name}-r");
+    msb.restore_disk(
+        &archive,
+        &Spec {
+            name: still.clone(),
+            ..spec.clone()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        std::process::Command::new(msb_bin())
+            .env("MSB_HOME", &home)
+            .args(["remove", "--quiet", &deleted])
+            .status()
+            .unwrap()
+            .success(),
+        "removed as before #910, keeping its import"
+    );
+    let snapshots = |computer: &str| {
+        std::fs::read_dir(home.join("snapshots").join(format!("{computer}-restored")))
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .filter(|entry| entry.file_name().to_string_lossy().starts_with("snap_"))
+                    .count()
+            })
+            .unwrap_or(0)
+    };
+    assert!(snapshots(&deleted) > 0, "the import outlived its computer");
+    let heads = |computer: &str| {
+        std::fs::read_dir(home.join("sandboxes").join(computer))
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".qcow2"))
+            .count()
+    };
+    assert_eq!(heads(&still), 1);
+    let sandbox = home.join("sandboxes").join(&name);
+    let stray = [
+        sandbox.join("upper-restore-0123456789abcdef.qcow2"),
+        sandbox.join("upper.flat"),
+        sandbox.join("root-disk.json.flat"),
+    ];
+    for file in &stray {
+        std::fs::write(file, vec![1u8; 1 << 20]).unwrap();
+    }
+    let free = || else_api::computers::disk::host_space(&home).unwrap().free;
+    let before = free();
+
+    let mut left = Leftovers::default();
+    manager.remove_disk_leftovers(&mut left).await.unwrap();
+
+    eprintln!("host free: {before} -> {}", free());
+    assert!(left.cleared());
+    assert_eq!(snapshots(&deleted), 0, "the unused import is removed");
+    assert!(snapshots(&still) > 0, "a restored chain keeps its import");
+    assert_eq!(heads(&still), 1, "and its qcow2 head");
+    for file in &stray {
+        assert!(!file.exists(), "{} is removed", file.display());
+    }
+    assert_eq!(
+        run(&manager, bot, "sha256sum kept | cut -c1-64", 300).await,
+        kept
     );
 }
 
