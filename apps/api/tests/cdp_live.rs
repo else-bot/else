@@ -336,7 +336,7 @@ async fn scripts_drive_the_visible_browser_safely() {
         eprintln!("SKIPPED: set ELSE_LIVE_VM=1 to boot real Microsandbox VMs");
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::live::vm_dir();
     let cleanup = load_guest(dir.path());
     let app = TestApp::installed().await;
     let msb = Arc::new(Msb::detect(dir.path(), None).unwrap());
@@ -881,7 +881,7 @@ async fn the_desktop_starts_on_demand_and_the_computer_grows_for_it() {
         eprintln!("SKIPPED: set ELSE_LIVE_VM=1 to boot real Microsandbox VMs");
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::live::vm_dir();
     let _cleanup = load_guest(dir.path());
     let app = TestApp::installed().await;
     let msb = Arc::new(Msb::detect(dir.path(), None).unwrap());

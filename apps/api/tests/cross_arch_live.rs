@@ -65,7 +65,7 @@ async fn a_computer_from_another_architecture_moves_to_this_one_from_its_disk() 
         "amd64" => "arm64",
         _ => "amd64",
     };
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::live::vm_dir();
     let image_tar = dir.path().join("foreign.tar");
     let platform = format!("linux/{foreign}");
     run(

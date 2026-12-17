@@ -42,7 +42,7 @@ async fn two_named_computers_keep_their_files_across_stop_pause_and_restart() {
         eprintln!("SKIPPED: set ELSE_LIVE_VM=1 to boot real Microsandbox VMs");
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::live::vm_dir();
     let app = TestApp::installed().await;
     let config = ComputerConfig {
         idle_after: Duration::ZERO,
@@ -172,7 +172,7 @@ async fn a_computer_whose_vm_crashed_starts_again_with_its_files() {
         eprintln!("SKIPPED: set ELSE_LIVE_VM=1 to boot real Microsandbox VMs");
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::live::vm_dir();
     let app = TestApp::installed().await;
     let config = ComputerConfig::default();
     let msb = || Arc::new(Msb::detect(dir.path(), None).expect("msb installed"));
@@ -211,7 +211,7 @@ async fn guest_tools_desktop_and_isolation() {
         eprintln!("SKIPPED: set ELSE_LIVE_VM=1 to boot real Microsandbox VMs");
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::live::vm_dir();
     let msb_bin = format!("{}/.microsandbox/bin/msb", std::env::var("HOME").unwrap());
     let home = dir.path().join("microsandbox");
     std::fs::create_dir_all(&home).unwrap();
@@ -667,7 +667,7 @@ async fn acquisition_races_stop_and_deletion_with_the_real_runtime() {
         eprintln!("SKIPPED: set ELSE_LIVE_VM=1 to boot real Microsandbox VMs");
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::live::vm_dir();
     let msb_bin = format!("{}/.microsandbox/bin/msb", std::env::var("HOME").unwrap());
     let home = dir.path().join("microsandbox");
     let app = TestApp::installed().await;
@@ -815,7 +815,7 @@ async fn a_coordinated_backup_restores_the_assistant_into_a_new_installation() {
     }
     use else_api::backup::{self, DatabaseParams};
     use sqlx::Connection;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::live::vm_dir();
     let msb_bin = format!("{}/.microsandbox/bin/msb", std::env::var("HOME").unwrap());
     let data = dir.path().join("data");
     std::fs::create_dir_all(&data).unwrap();

@@ -1156,7 +1156,7 @@ async fn codex_uses_its_guest_computer_through_tools() {
         eprintln!("SKIPPED: set ELSE_LIVE_CODEX=1 and ELSE_LIVE_VM=1");
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::live::vm_dir();
     let data = dir.path().join("data");
     std::fs::create_dir(&data).unwrap();
     std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700)).unwrap();

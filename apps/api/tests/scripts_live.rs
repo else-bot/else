@@ -73,7 +73,7 @@ async fn a_codex_bot_writes_runs_and_stops_scripts_in_its_computer() {
         return;
     }
     let run_started = Instant::now();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::live::vm_dir();
     let log = live::log_to("scripts");
     let db = common::TestDb::empty().await;
     let data = dir.path().join("installation");

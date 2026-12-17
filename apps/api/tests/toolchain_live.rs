@@ -192,7 +192,7 @@ async fn toolchain_projects_persist_and_restore() {
         eprintln!("SKIPPED: set ELSE_LIVE_VM=1 to boot real Microsandbox VMs");
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::live::vm_dir();
     let home = dir.path().join("microsandbox");
     std::fs::create_dir_all(&home).unwrap();
     let _cleanup = Cleanup { home: home.clone() };
@@ -546,7 +546,7 @@ async fn existing_computers_upgrade_explicitly_and_roll_back() {
         eprintln!("SKIPPED: set ELSE_LIVE_VM=1 to boot real Microsandbox VMs");
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::live::vm_dir();
     let home = dir.path().join("microsandbox");
     std::fs::create_dir_all(&home).unwrap();
     let _cleanup = Cleanup { home: home.clone() };
@@ -721,7 +721,7 @@ async fn upgrades_copy_more_data_than_the_old_disk_has_free() {
         eprintln!("SKIPPED: set ELSE_LIVE_VM=1 to boot real Microsandbox VMs");
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::live::vm_dir();
     let home = dir.path().join("microsandbox");
     std::fs::create_dir_all(&home).unwrap();
     let _cleanup = Cleanup { home: home.clone() };
@@ -778,7 +778,7 @@ async fn a_computer_whose_vm_crashed_upgrades_with_its_files() {
         eprintln!("SKIPPED: set ELSE_LIVE_VM=1 to boot real Microsandbox VMs");
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::live::vm_dir();
     let home = dir.path().join("microsandbox");
     std::fs::create_dir_all(&home).unwrap();
     let _cleanup = Cleanup { home: home.clone() };
@@ -832,7 +832,7 @@ async fn a_full_disk_of_small_files_upgrades() {
         eprintln!("SKIPPED: set ELSE_LIVE_VM=1 to boot real Microsandbox VMs");
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::live::vm_dir();
     let home = dir.path().join("microsandbox");
     std::fs::create_dir_all(&home).unwrap();
     let _cleanup = Cleanup { home: home.clone() };
@@ -905,7 +905,7 @@ async fn a_stopped_computer_gives_its_deleted_files_blocks_back() {
         eprintln!("SKIPPED: set ELSE_LIVE_VM=1 to boot real Microsandbox VMs");
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::live::vm_dir();
     let home = dir.path().join("microsandbox");
     std::fs::create_dir_all(&home).unwrap();
     let _cleanup = Cleanup { home: home.clone() };
@@ -956,7 +956,7 @@ async fn a_restored_computer_is_converted_and_gives_its_deleted_files_blocks_bac
         eprintln!("SKIPPED: set ELSE_LIVE_VM=1 to boot real Microsandbox VMs");
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::live::vm_dir();
     let home = dir.path().join("microsandbox");
     std::fs::create_dir_all(&home).unwrap();
     let _cleanup = Cleanup { home: home.clone() };
@@ -1067,7 +1067,7 @@ async fn bots_install_as_root_and_upgrades_carry_their_installs() {
         eprintln!("SKIPPED: set ELSE_LIVE_VM=1 to boot real Microsandbox VMs");
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::live::vm_dir();
     let home = dir.path().join("microsandbox");
     std::fs::create_dir_all(&home).unwrap();
     let _cleanup = Cleanup { home: home.clone() };
@@ -1132,7 +1132,7 @@ async fn upgrades_a_computer_whose_archive_ends_on_a_frame_boundary() {
         eprintln!("SKIPPED: set ELSE_LIVE_VM=1 to boot real Microsandbox VMs");
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::live::vm_dir();
     let home = dir.path().join("microsandbox");
     std::fs::create_dir_all(&home).unwrap();
     let _cleanup = Cleanup { home: home.clone() };

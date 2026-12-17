@@ -46,7 +46,7 @@ async fn a_bot_completes_visual_tasks_with_pointer_and_keyboard() {
         return;
     }
     let started = Instant::now();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::live::vm_dir();
     let log = live::log_to("input");
     let db = common::TestDb::empty().await;
     let data = dir.path().join("installation");

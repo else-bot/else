@@ -435,7 +435,7 @@ async fn the_assistant_poc_works_end_to_end() {
         return;
     }
     let started = Instant::now();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::live::vm_dir();
     let evidence = root().join("target/acceptance");
     std::fs::create_dir_all(&evidence).unwrap();
     let log = evidence.join("acceptance.log");

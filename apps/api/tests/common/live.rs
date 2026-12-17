@@ -19,6 +19,18 @@ pub fn msb() -> String {
     format!("{}/.microsandbox/bin/msb", std::env::var("HOME").unwrap())
 }
 
+/// A temporary directory to hold a Microsandbox home. msb puts Unix
+/// sockets under its home, and on macOS those paths must be shorter than
+/// 104 bytes, which the default temporary directory under `/var/folders`
+/// leaves too little room for.
+pub fn vm_dir() -> tempfile::TempDir {
+    if cfg!(target_os = "macos") {
+        tempfile::tempdir_in("/tmp").unwrap()
+    } else {
+        tempfile::tempdir().unwrap()
+    }
+}
+
 pub fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
