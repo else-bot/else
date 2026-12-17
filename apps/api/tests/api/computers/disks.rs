@@ -105,3 +105,62 @@ async fn a_stopped_computers_freed_blocks_go_back_to_the_host_once_a_day() {
     manager.reclaim_disks().await.unwrap();
     assert_eq!(reclaims(&fake).len(), 1, "not again within a day");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_near_its_reserve_reclaims_every_stopped_disk_at_once() {
+    let db = common::TestDb::migrated().await;
+    else_api::db::installation::setup(&db.pool).await.unwrap();
+    let fake = Arc::new(Fake::default());
+    let manager = Arc::new(ComputerManager::new(
+        db.pool.clone(),
+        fake.clone(),
+        config(4),
+    ));
+    manager.reconcile_startup().await.unwrap();
+    let app = TestApp::builder()
+        .db(Arc::new(db))
+        .computers(manager.clone())
+        .start()
+        .await;
+    let mut names = HashMap::new();
+    for (bot, host, data) in [
+        ("Large", 9 * GIB, Some(GIB)),
+        ("Small", 3 * GIB, Some(GIB)),
+        ("Medium", 6 * GIB, Some(GIB)),
+        ("Restored", 20 * GIB, None),
+    ] {
+        let id: Uuid = app.create_bot(bot).await.parse().unwrap();
+        let (lease, name) = ready(&manager, id, &format!("turn:{bot}")).await;
+        manager.release(lease).await.unwrap();
+        fake.disks
+            .lock()
+            .unwrap()
+            .insert(name.clone(), DiskBytes { host, data });
+        names.insert(bot, (id, name));
+    }
+    manager.tick(&no_cancel()).await.unwrap();
+    for (id, _) in names.values() {
+        assert_eq!(observed(&app, *id).await, "stopped");
+    }
+    listed_disk(&app, names["Small"].0, 3 * GIB).await;
+    let reclaim = |bot: &str| format!("reclaim {}", names[bot].1);
+
+    manager.reclaim_disks().await.unwrap();
+    assert_eq!(
+        reclaims(&fake),
+        vec![reclaim("Large")],
+        "with room, one a pass"
+    );
+
+    *fake.host.lock().unwrap() = Some(else_api::computers::disk::Space {
+        free: 50 * GIB,
+        total: 400 * GIB,
+    });
+    manager.reclaim_disks().await.unwrap();
+    assert_eq!(
+        reclaims(&fake),
+        vec![reclaim("Large"), reclaim("Medium"), reclaim("Small")],
+        "near the reserve, every other reclaimable disk at once, most to give first; a \
+         restored disk shares its file and is never reclaimed"
+    );
+}

@@ -28,8 +28,8 @@ async fn with_computer() -> (Harness, Arc<Guest>) {
 }
 
 const FULL: &str = "The server's disk is almost full (7% free, 10% is kept in reserve). Free \
-    space on the server to continue; deleting files inside a computer stops it from growing but \
-    does not give the server its space back.";
+    space on the server, or ask a bot to delete files on its computer: the server gets that space \
+    back once the computer stops, unless it was restored from a backup.";
 
 fn list() -> Value {
     json!({ "command": "du -sh ~/.cache", "effect": "local" })
@@ -156,4 +156,73 @@ async fn a_full_host_disk_warns_bots_then_keeps_computers_for_owner_cleanup() {
     tool(app, &token, "computer_run", list()).await.ok();
     h.release(turn).await;
     app.wait_turn(turn, &["completed"]).await;
+}
+
+/// The server channel's next `server.disk` event, skipping its pause.
+async fn next_disk(
+    socket: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+) -> Value {
+    use futures_util::StreamExt;
+    use tokio_tungstenite::tungstenite::Message;
+    common::until("a server.disk event", async {
+        loop {
+            let Some(Ok(Message::Text(text))) = socket.next().await else {
+                panic!("the socket closed");
+            };
+            let event: Value = serde_json::from_str(&text).unwrap();
+            if event["event"] == "server.disk" {
+                return event["data"]["host_disk"].clone();
+            }
+        }
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_owner_sees_the_host_disk_live_while_it_is_low_or_full() {
+    use futures_util::SinkExt;
+    use tokio_tungstenite::tungstenite::Message;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let (h, guest) = with_computer().await;
+    guest.host(30, 400);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = h.app.router.clone();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let mut request = format!("ws://{addr}/v1/ws").into_client_request().unwrap();
+    request.headers_mut().insert(
+        "authorization",
+        format!("Bearer {}", common::TOKEN).parse().unwrap(),
+    );
+    let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    socket
+        .send(Message::Text(
+            json!({ "op": "subscribe", "channel": "server" })
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        next_disk(&mut socket).await,
+        json!({ "state": "full", "free_bytes": 30u64 << 30, "total_bytes": 400u64 << 30,
+                "reserve_bytes": 40u64 << 30, "reserve_percent": 10, "largest": [] })
+    );
+
+    guest.host(50, 400);
+    let bot = h.app.main_bot().await;
+    let (turn, _) = h.running(&bot, GATE).await;
+    assert_eq!(
+        next_disk(&mut socket).await["state"],
+        "low",
+        "a turn reads it"
+    );
+    h.release(turn).await;
+    h.app.wait_turn(turn, &["completed"]).await;
+
+    guest.host(80, 400);
+    h.app.owner("GET", "/v1/computers", None).await;
+    assert_eq!(next_disk(&mut socket).await["state"], "ok");
 }

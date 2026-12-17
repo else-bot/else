@@ -429,7 +429,7 @@ fn handle(server: &Rc<Server>, event: LiveEvent) {
         LiveEvent::Unauthorized => live_state().set(LiveState::Unauthorized),
         LiveEvent::Bots(list) => bots().set(Bots::of(list)),
         // The phone shows no maintenance banner yet.
-        LiveEvent::ServerPause(_) => {}
+        LiveEvent::ServerPause(_) | LiveEvent::ServerDisk(_) => {}
         LiveEvent::Bot { bot, message } => {
             let Some(chat) = server.chat(bot) else {
                 return;

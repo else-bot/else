@@ -412,6 +412,8 @@ pub struct ElseApp {
     find_focus: FocusHandle,
     details_toggle_focus: FocusHandle,
     pause: pause::PauseStrip,
+    /// The server's disk, shown in the chat while near or below its reserve.
+    server_disk: Option<else_wire::computers::HostDisk>,
     live: Option<crate::api::LiveCommands>,
     _live: Option<Task<()>>,
     /// Re-reads capabilities so model lists the server refreshed reach
@@ -528,6 +530,7 @@ impl ElseApp {
             find_focus: cx.focus_handle(),
             details_toggle_focus: cx.focus_handle(),
             pause: Default::default(),
+            server_disk: None,
             live: None,
             _live: None,
             _catalog_refresh: None,
@@ -631,6 +634,7 @@ impl ElseApp {
                 self.unauthorized(&ClientError::Unauthorized, cx);
             }
             LiveEvent::ServerPause(pause) => self.set_server_pause(pause, window, cx),
+            LiveEvent::ServerDisk(disk) => self.server_disk = disk,
             LiveEvent::Bots(list) => self.apply_bots(list, window, cx),
             LiveEvent::Bot { bot, message } => self.apply_stream(bot, message, window, cx),
         }

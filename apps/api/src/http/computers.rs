@@ -340,7 +340,7 @@ async fn list(State(state): State<Arc<AppState>>) -> Result<Json<Computers>, Api
     }))
 }
 
-fn host_disk(
+pub(crate) fn host_disk(
     host: crate::computers::disk::HostDisk,
     largest: Vec<HostDiskUse>,
 ) -> else_wire::computers::HostDisk {

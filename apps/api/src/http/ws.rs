@@ -420,19 +420,53 @@ async fn bots_channel(state: Arc<AppState>, sub: Sub) {
 
 async fn server_channel(state: Arc<AppState>, sub: Sub) {
     let mut pause = state.gate.watch_pause();
-    loop {
-        let current = pause
-            .borrow_and_update()
-            .as_ref()
-            .map(else_wire::maintenance::ServerPause::from);
-        let body =
-            json!({ "channel": "server", "event": "server.pause", "data": { "pause": current } });
-        if !sub.send(body).await {
-            return;
+    let computers = state.computers.manager().cloned();
+    let mut host = match &computers {
+        Some(computers) => {
+            computers.host_disk().await;
+            Some(computers.watch_host())
         }
+        None => None,
+    };
+    let (mut send_pause, mut send_host) = (true, host.is_some());
+    loop {
+        if send_pause {
+            let current = pause
+                .borrow_and_update()
+                .as_ref()
+                .map(else_wire::maintenance::ServerPause::from);
+            let body = json!({ "channel": "server", "event": "server.pause",
+                               "data": { "pause": current } });
+            if !sub.send(body).await {
+                return;
+            }
+        }
+        if send_host && let Some(host) = &mut host {
+            let current = host
+                .borrow_and_update()
+                .map(|disk| super::computers::host_disk(disk, Vec::new()));
+            let body = json!({ "channel": "server", "event": "server.disk",
+                               "data": { "host_disk": current } });
+            if !sub.send(body).await {
+                return;
+            }
+        }
+        let host_changed = async {
+            match &mut host {
+                Some(host) => host.changed().await,
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
             _ = sub.token.cancelled() => return,
-            changed = pause.changed() => if changed.is_err() { return },
+            changed = pause.changed() => {
+                if changed.is_err() { return }
+                (send_pause, send_host) = (true, false);
+            }
+            changed = host_changed => {
+                if changed.is_err() { return }
+                (send_pause, send_host) = (false, true);
+            }
         }
     }
 }

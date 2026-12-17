@@ -114,9 +114,9 @@ pub(super) fn server_line(
         HostDiskState::Full => (
             format!(
                 "The server's disk is almost full: {room}. New computers, upgrades and \
-                 background work wait until there is room. Free space on the server: deleting \
-                 files inside a computer stops it from growing but does not give the server its \
-                 space back."
+                 background work wait until there is room. Free space on the server, or ask a \
+                 bot to delete files on its computer: the server gets that space back once the \
+                 computer stops, unless it was restored from a backup."
             ),
             true,
         ),
@@ -289,9 +289,9 @@ mod tests {
             (
                 "The server's disk is almost full: 30 GB free of 400 GB, and 10% (40 GB) is kept \
                  in reserve. New computers, upgrades and background work wait until there is \
-                 room. Free space on the server: deleting files inside a computer stops it from \
-                 growing but does not give the server its space back. Largest: Ada 20 GB, \
-                 Ledger 12.4 GB."
+                 room. Free space on the server, or ask a bot to delete files on its computer: the \
+                 server gets that space back once the computer stops, unless it was restored from \
+                 a backup. Largest: Ada 20 GB, Ledger 12.4 GB."
                     .into(),
                 true
             )

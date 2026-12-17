@@ -9,9 +9,10 @@
 //!
 //! Several disks together can still fill the host, so a share of the data
 //! volume is kept in reserve ([`HostDisk`]). Near it, bots are told to clean
-//! up. Below it, computers are not created or upgraded, routine and watcher
-//! checks fail, and only work the owner asked for may use a computer, so a
-//! bot the owner asks to clean up still can.
+//! up, and stopped computers' freed blocks are reclaimed at once. Below it,
+//! computers are not created or upgraded, routine and watcher checks fail,
+//! and only work the owner asked for may use a computer, so a bot the owner
+//! asks to clean up still can.
 //!
 //! The guest cannot discard blocks: msb attaches a raw disk with bounded
 //! writeback, which turns virtio discard off (msb 0.7.13 through 0.8.5). So
@@ -100,23 +101,32 @@ impl HostDisk {
         }
     }
 
+    /// What the owner and bots see change: the state and the free share.
+    pub fn shown(&self) -> (std::mem::Discriminant<Self>, u64) {
+        (std::mem::discriminant(self), self.room().free_percent())
+    }
+
+    /// Near or below the reserve, when stopped computers' freed blocks are
+    /// reclaimed at once.
+    pub fn pressed(&self) -> bool {
+        !matches!(self, Self::Ok(_))
+    }
+
     pub fn room(&self) -> Room {
         match *self {
             Self::Ok(room) | Self::Low(room) | Self::Full(room) => room,
         }
     }
 
-    /// The owner-facing refusal while the reserve is in use. Deleting files
-    /// in a computer gives the host nothing back (see the module docs), so
-    /// it names the server.
+    /// The owner-facing refusal while the reserve is in use.
     pub fn refusal(&self) -> Option<String> {
         let Self::Full(room) = self else {
             return None;
         };
         Some(format!(
             "The server's disk is almost full ({}% free, {}% is kept in reserve). Free space on \
-             the server to continue; deleting files inside a computer stops it from growing but \
-             does not give the server its space back.",
+             the server, or ask a bot to delete files on its computer: the server gets that \
+             space back once the computer stops, unless it was restored from a backup.",
             room.free_percent(),
             room.reserve_percent
         ))
@@ -393,8 +403,8 @@ mod tests {
         assert_eq!(
             at(39 * GIB).refusal().unwrap(),
             "The server's disk is almost full (9% free, 10% is kept in reserve). Free space on \
-             the server to continue; deleting files inside a computer stops it from growing but \
-             does not give the server its space back."
+             the server, or ask a bot to delete files on its computer: the server gets that \
+             space back once the computer stops, unless it was restored from a backup."
         );
         assert_eq!(at(59 * GIB).room().free_percent(), 14);
         assert_eq!(

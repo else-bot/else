@@ -29,6 +29,9 @@ pub enum LiveEvent {
     /// The `bots` channel: the current list and default pointer.
     Bots(BotList),
     ServerPause(Option<ServerPause>),
+    /// The server's data volume against its reserve; `None` when the
+    /// server has no computers or cannot read it.
+    ServerDisk(Option<else_wire::computers::HostDisk>),
     Bot {
         bot: Uuid,
         message: StreamMessage,
@@ -117,6 +120,11 @@ pub(super) fn route(
         )
         .ok()
         .map(LiveEvent::ServerPause);
+    }
+    if channel == "server" && message["event"] == "server.disk" {
+        return serde_json::from_value(message["data"].get("host_disk")?.clone())
+            .ok()
+            .map(LiveEvent::ServerDisk);
     }
     if channel == "bots" {
         return serde_json::from_value(message["data"].clone())
@@ -362,6 +370,17 @@ mod tests {
             route(&end, &mut wanted),
             Some(LiveEvent::ServerPause(None))
         ));
+        let disk = json!({ "channel": "server", "event": "server.disk", "data": {
+            "host_disk": { "state": "full", "free_bytes": 30, "total_bytes": 400,
+                "reserve_bytes": 40, "reserve_percent": 10 }
+        }});
+        let Some(LiveEvent::ServerDisk(Some(host))) = route(&disk, &mut wanted) else {
+            panic!("disk missing")
+        };
+        assert_eq!(
+            (host.state, host.free_bytes, host.largest.len()),
+            (else_wire::computers::HostDiskState::Full, 30, 0)
+        );
         let unrelated = json!({ "channel": "server", "event": "other", "data": { "pause": null }});
         assert!(route(&unrelated, &mut wanted).is_none());
         let malformed = json!({ "channel": "server", "event": "server.pause", "data": {} });

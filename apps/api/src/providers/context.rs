@@ -308,11 +308,11 @@ mod tests {
             low.text.unwrap(),
             "[else.bot host disk] The server's disk is getting full: 12% of its 400 GB is free, \
              and 10% is kept in reserve. Below the reserve, routines and other background work \
-             cannot use computers, and no computer is created or upgraded. The server keeps the \
-             space your computer already used, but deleting files you no longer need (package \
-             manager caches, build outputs such as target/ and node_modules) lets your computer \
-             reuse it instead of taking more. Clean up now, and tell the owner if your computer \
-             needs more space. Host space by computer: Research 20 GB, Growth 12 GB, Writer 3 \
+             cannot use computers, and no computer is created or upgraded. Delete files you no \
+             longer need (package manager caches, build outputs such as target/ and \
+             node_modules) now: the server gets that space back once your computer stops, unless \
+             it was restored from a backup. Tell the owner if your computer needs more space. \
+             Host space by computer: Research 20 GB, Growth 12 GB, Writer 3 \
              GB, Main 2 GB (yours). This replaces earlier host disk notes.\n\n"
         );
         let warned = session(low.applied);

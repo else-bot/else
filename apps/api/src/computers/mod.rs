@@ -313,6 +313,8 @@ pub struct ComputerManager {
     disks: Actor<DiskScan>,
     /// When maintenance last tried to reclaim each bot's disk.
     reclaims: Actor<HashMap<Uuid, std::time::Instant>>,
+    /// The host's disk as last read, for the owner's live view.
+    host: tokio::sync::watch::Sender<Option<disk::HostDisk>>,
 }
 
 /// Every computer's disk, by runtime name.
@@ -398,6 +400,7 @@ impl ComputerManager {
             browser_refs: Actor::default(),
             disks: Actor::default(),
             reclaims: Actor::default(),
+            host: tokio::sync::watch::Sender::new(None),
         }
     }
 
@@ -473,14 +476,28 @@ impl ComputerManager {
 
     /// How full the host's data volume is now; `None` when it cannot be
     /// read, which refuses nothing.
+    /// Every read updates [`Self::watch_host`].
     pub async fn host_disk(&self) -> Option<disk::HostDisk> {
-        match self.runtime.host_space(&self.config.state_dir).await {
+        let host = match self.runtime.host_space(&self.config.state_dir).await {
             Ok(space) => Some(disk::HostDisk::of(space, self.config.disk_reserve_percent)),
             Err(err) => {
                 tracing::warn!(error = %err, "reading the host's free space failed");
                 None
             }
-        }
+        };
+        self.host.send_if_modified(|seen| {
+            let shown = |host: &Option<disk::HostDisk>| host.map(|host| host.shown());
+            let changed = shown(seen) != shown(&host);
+            *seen = host;
+            changed
+        });
+        host
+    }
+
+    /// The host's disk as last read, changed when its state or whole free
+    /// percent moves. Maintenance reads it every minute.
+    pub fn watch_host(&self) -> tokio::sync::watch::Receiver<Option<disk::HostDisk>> {
+        self.host.subscribe()
     }
 
     /// What a turn of `bot_id` that may use its computer learns of the
