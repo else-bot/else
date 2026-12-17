@@ -17,7 +17,8 @@ fn live() -> bool {
 }
 
 fn msb_bin() -> String {
-    format!("{}/.microsandbox/bin/msb", std::env::var("HOME").unwrap())
+    std::env::var("ELSE_MSB_BIN")
+        .unwrap_or_else(|_| format!("{}/.microsandbox/bin/msb", std::env::var("HOME").unwrap()))
 }
 
 fn load(home: &std::path::Path, dir: &std::path::Path, tag: &str) {
@@ -797,6 +798,61 @@ async fn a_computer_whose_vm_crashed_upgrades_with_its_files() {
     assert_eq!(
         run(&manager, bot, "cat marker", 120).await,
         "kept-through-crash"
+    );
+}
+
+/// A computer whose 4 GiB disk is full to 16 MiB, as in the failure of
+/// #898, with many small files, upgrades: the new computer writes its own
+/// files too, so the same size is not enough.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_disk_of_small_files_upgrades() {
+    if !live() {
+        eprintln!("SKIPPED: set ELSE_LIVE_VM=1 to boot real Microsandbox VMs");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("microsandbox");
+    std::fs::create_dir_all(&home).unwrap();
+    let _cleanup = Cleanup { home: home.clone() };
+    assert!(
+        std::process::Command::new("docker")
+            .args(["tag", "else-guest:2", "else-guest:2-next"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    load(&home, dir.path(), "else-guest:2");
+    load(&home, dir.path(), "else-guest:2-next");
+    let app = TestApp::installed().await;
+    let manager = manager(&app, dir.path(), "else-guest:2").await;
+    let bot: Uuid = app.create_bot("Hoarder").await.parse().unwrap();
+
+    let before = run(
+        &manager,
+        bot,
+        "python3 -c \"import os\nfor d in range(100):\n    os.makedirs(f'many/{d}')\n    for f in range(1000):\n        open(f'many/{d}/{f}', 'w').write('x' * 100)\" && \
+         free=$(df -Pk / | awk 'NR == 2 {print $4}') && \
+         head -c $(( (free - 16 * 1024) * 1024 )) /dev/urandom > big && \
+         sha256sum big | cut -c1-64 && find many -type f | wc -l",
+        600,
+    )
+    .await;
+    release_all(&app, &manager, bot).await;
+    manager
+        .upgrade_image(bot, "else-guest:2-next", None)
+        .await
+        .unwrap();
+
+    assert_eq!(runtime_name(&app, bot).await.1, "else-guest:2-next");
+    assert_eq!(
+        run(
+            &manager,
+            bot,
+            "sha256sum big | cut -c1-64; find many -type f | wc -l",
+            300
+        )
+        .await,
+        before
     );
 }
 
