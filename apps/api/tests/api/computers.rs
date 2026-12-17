@@ -330,6 +330,21 @@ impl ComputerRuntime for Fake {
             })
             .collect())
     }
+    async fn remove_leftovers(
+        &self,
+        name: &str,
+    ) -> Result<Vec<(std::path::PathBuf, Result<u64, RuntimeError>)>, RuntimeError> {
+        self.log(format!("leftovers {name}"));
+        let state = self.computers.lock().unwrap()[name].state;
+        assert_eq!(state, RuntimeState::Stopped, "tidied only while stopped");
+        Ok(Vec::new())
+    }
+    async fn forget_unused_imports(
+        &self,
+    ) -> Result<Vec<(String, Result<u64, RuntimeError>)>, RuntimeError> {
+        self.log("imports".into());
+        Ok(Vec::new())
+    }
     async fn reclaim_disk(&self, name: &str) -> Result<(), RuntimeError> {
         self.log(format!("reclaim {name}"));
         let state = self.computers.lock().unwrap()[name].state;

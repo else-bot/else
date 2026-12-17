@@ -37,6 +37,7 @@ pub mod viewer;
 
 pub use desktop::{ViewerLease, ViewerRefusal, ViewerTarget};
 pub use error::{Busy, ComputerError};
+pub use maintenance::Leftovers;
 
 use std::collections::HashMap;
 use std::sync::Arc;
