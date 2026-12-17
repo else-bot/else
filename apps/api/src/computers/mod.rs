@@ -21,6 +21,7 @@ pub mod cursors;
 mod desktop;
 pub mod disk;
 mod error;
+pub mod ext4;
 pub mod jobs;
 mod leases;
 mod maintenance;

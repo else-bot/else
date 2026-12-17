@@ -493,7 +493,7 @@ impl ComputerManager {
                 }
             })
         };
-        // Aborting drops a running `e2fsck`, which kills it.
+        // Aborting drops a running reclaim, which stops it.
         let _reclaims = DropGuard::new(reclaims, |task| task.abort());
         loop {
             if let Err(err) = self.tick(&cancel).await {
