@@ -4,6 +4,9 @@ use chrono::{DateTime, Utc};
 use else_wire::computers::{Computer, ComputerUpgrade, DesiredState, RuntimeState};
 use gpui_kit::component::tooltip::Tooltip;
 
+/// The queue banner's line height; its spinner centres on the first line.
+const QUEUE_LINE: Pixels = px(18.);
+
 impl View {
     pub(super) fn render_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
@@ -149,15 +152,19 @@ impl View {
                     .p_2p5()
                     .rounded(theme.radius)
                     .bg(theme.info.opacity(0.08))
-                    .child(super::super::updates::checking_icon(
-                        "computers-queue-spinner",
-                        px(12.),
-                        theme.info,
+                    .child(h_flex().flex_none().h(QUEUE_LINE).child(
+                        super::super::updates::checking_icon(
+                            "computers-queue-spinner",
+                            px(12.),
+                            theme.info,
+                        ),
                     ))
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
                             .text_xs()
+                            .line_height(QUEUE_LINE)
                             .text_color(theme.muted_foreground)
                             .child(line),
                     ),

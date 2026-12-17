@@ -508,7 +508,7 @@ impl View {
             .when_some(self.snapshot.error().cloned(), |content, err| {
                 content.child(message(err, theme.warning, &theme))
             })
-            .child(h_flex().gap_2().items_start().text_xs().text_color(theme.muted_foreground).child(Icon::new(IconName::Lock).size_3()).child("Backups are encrypted before upload. Keep your installation's recovery key safe."));
+            .child(h_flex().gap_2().items_start().text_xs().line_height(px(18.)).text_color(theme.muted_foreground).child(Icon::new(IconName::Lock).size_3().mt(px(3.)).flex_none()).child(div().flex_1().min_w_0().child("Backups are encrypted before upload. Keep your installation's recovery key safe.")));
         // Only an open editor keeps a footer bar, for its save and cancel.
         let mut footer = None;
         if let Some(editor) = &self.editor {

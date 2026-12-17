@@ -511,8 +511,9 @@ impl LocalForm {
                 .gap_2()
                 .items_start()
                 .text_xs()
+                .line_height(px(18.))
                 .text_color(theme.muted_foreground)
-                .child(Icon::new(IconName::Lock).size_3p5().mt(px(1.)).flex_none())
+                .child(Icon::new(IconName::Lock).size_3p5().mt(px(2.)).flex_none())
                 // The variable is set in mono, like inline code in chat.
                 .child(
                     v_flex()
