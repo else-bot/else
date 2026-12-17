@@ -167,6 +167,45 @@ async fn two_named_computers_keep_their_files_across_stop_pause_and_restart() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_computer_whose_vm_crashed_starts_again_with_its_files() {
+    if !live() {
+        eprintln!("SKIPPED: set ELSE_LIVE_VM=1 to boot real Microsandbox VMs");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let app = TestApp::installed().await;
+    let config = ComputerConfig::default();
+    let msb = || Arc::new(Msb::detect(dir.path(), None).expect("msb installed"));
+    let runtime = msb();
+    let manager = ComputerManager::new(app.db.pool.clone(), msb(), config.clone());
+    manager.reconcile_startup().await.unwrap();
+    let bot: Uuid = app.create_bot("Crashy").await.parse().unwrap();
+    let (lease, name) = ready(&manager, bot, "test:before").await;
+    sh(&manager, lease, "echo KEPT > /root/marker && sync").await;
+    manager.release(lease).await.unwrap();
+
+    let killed = std::process::Command::new("pkill")
+        .args(["-KILL", "-f", &format!("msb machine --name {name}")])
+        .status()
+        .unwrap();
+    assert!(killed.success(), "no VM process for {name}");
+    let deadline = std::time::Instant::now() + common::SETTLE;
+    while runtime.state(&name).await.unwrap() == Some(RuntimeState::Running) {
+        assert!(std::time::Instant::now() < deadline, "VM never went down");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
+    let restarted = ComputerManager::new(app.db.pool.clone(), msb(), config);
+    restarted.reconcile_startup().await.unwrap();
+    let (lease, _) = ready(&restarted, bot, "test:after").await;
+    assert_eq!(sh(&restarted, lease, "cat /root/marker").await, "KEPT");
+    restarted.release(lease).await.unwrap();
+
+    runtime.stop(&name).await.unwrap();
+    runtime.remove(&name).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn guest_tools_desktop_and_isolation() {
     if !live() {
         eprintln!("SKIPPED: set ELSE_LIVE_VM=1 to boot real Microsandbox VMs");

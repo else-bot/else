@@ -749,6 +749,57 @@ async fn upgrades_copy_more_data_than_either_disk_has_free() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_computer_whose_vm_crashed_upgrades_with_its_files() {
+    if !live() {
+        eprintln!("SKIPPED: set ELSE_LIVE_VM=1 to boot real Microsandbox VMs");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("microsandbox");
+    std::fs::create_dir_all(&home).unwrap();
+    let _cleanup = Cleanup { home: home.clone() };
+    assert!(
+        std::process::Command::new("docker")
+            .args(["tag", "else-guest:2", "else-guest:2-next"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    load(&home, dir.path(), "else-guest:2");
+    load(&home, dir.path(), "else-guest:2-next");
+    let app = TestApp::installed().await;
+    let old = manager(&app, dir.path(), "else-guest:2").await;
+    let runtime = Msb::detect(dir.path(), None).unwrap();
+    let bot: Uuid = app.create_bot("Crashy").await.parse().unwrap();
+    run(&old, bot, "echo kept-through-crash > marker && sync", 120).await;
+    release_all(&app, &old, bot).await;
+    let (name, _) = runtime_name(&app, bot).await;
+    drop(old);
+
+    let killed = std::process::Command::new("pkill")
+        .args(["-KILL", "-f", &format!("msb machine --name {name}")])
+        .status()
+        .unwrap();
+    assert!(killed.success(), "no VM process for {name}");
+    let deadline = Instant::now() + common::SETTLE;
+    while runtime.state(&name).await.unwrap() == Some(RuntimeState::Running) {
+        assert!(Instant::now() < deadline, "VM never went down");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
+    let manager = manager(&app, dir.path(), "else-guest:2").await;
+    manager
+        .upgrade_image(bot, "else-guest:2-next", None)
+        .await
+        .unwrap();
+    assert_eq!(runtime_name(&app, bot).await.1, "else-guest:2-next");
+    assert_eq!(
+        run(&manager, bot, "cat marker", 120).await,
+        "kept-through-crash"
+    );
+}
+
 /// A desktop bot installs as root with sudo; an upgrade carries its APT
 /// packages, `/usr/local`, and `/opt`, and reports the package the new
 /// computer could not install again (one built locally, not in any archive).
