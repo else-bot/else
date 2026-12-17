@@ -18,7 +18,7 @@
 //! writeback, which turns virtio discard off (msb 0.7.13 through 0.8.5). So
 //! the host keeps a block the guest once wrote and then freed, until a
 //! stopped computer's free blocks are punched out of its file
-//! ([`reclaim_due`]) or an upgrade writes only the files still there.
+//! ([`reclaimable`]) or an upgrade writes only the files still there.
 
 const MIB: u64 = 1 << 20;
 const GIB: u64 = 1 << 30;
@@ -126,7 +126,7 @@ impl HostDisk {
         Some(format!(
             "The server's disk is almost full ({}% free, {}% is kept in reserve). Free space on \
              the server, or ask a bot to delete files on its computer: the server gets that \
-             space back once the computer stops, unless it was restored from a backup.",
+             space back once the computer stops.",
             room.free_percent(),
             room.reserve_percent
         ))
@@ -209,11 +209,29 @@ pub fn host_space(path: &std::path::Path) -> std::io::Result<Space> {
     })
 }
 
-/// Whether a stopped disk holding `host` bytes on the host for `data` bytes
-/// of files holds enough freed blocks to punch out: at least 1 GiB, and at
-/// least half as much again as its files.
-pub fn reclaim_due(host: u64, data: u64) -> bool {
-    host.saturating_sub(data) >= GIB.max(data / 2)
+/// How much reclaiming a stopped disk may give the host back, which orders
+/// the disks, or `None` when it is not due. A disk of its own is due when
+/// its freed blocks reach 1 GiB, and half as much again as its files. A
+/// restored disk is always due: its base and qcow2 layer become one file
+/// of what the guest reads, whose freed blocks can then go too.
+pub fn reclaimable(disk: super::DiskBytes) -> Option<u64> {
+    use super::DiskFiles;
+    match disk.files {
+        DiskFiles::Counted(data) => {
+            let freed = disk.host.saturating_sub(data);
+            (freed >= GIB.max(data / 2)).then_some(freed)
+        }
+        DiskFiles::Restored => Some(disk.host),
+        DiskFiles::Unknown => None,
+    }
+}
+
+/// Whether the host has room to convert a restored disk holding `host`
+/// bytes: the merged copy may take as much while both exist, and 1 GiB is
+/// kept to spare. The reserve may be used, since the conversion ends by
+/// freeing more than it took.
+pub fn converts_in(room: Room, host: u64) -> bool {
+    room.free >= host.saturating_add(GIB)
 }
 
 /// The bytes of files and metadata on an ext4 filesystem, from its
@@ -252,12 +270,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn freed_blocks_are_reclaimed_past_a_gib_and_half_the_files() {
-        assert!(reclaim_due(2_200_000_000, 50_000_000), "deleted 2 GB");
-        assert!(!reclaim_due(1_000_000_000, 50_000_000), "under a GiB");
-        assert!(!reclaim_due(14 * GIB, 10 * GIB), "under half the files");
-        assert!(reclaim_due(15 * GIB, 10 * GIB));
-        assert!(!reclaim_due(GIB, 3 * GIB), "host under the files");
+    fn freed_blocks_are_reclaimed_past_a_gib_and_half_the_files_and_restores_always() {
+        use super::super::{DiskBytes, DiskFiles};
+        let disk = |host, files| reclaimable(DiskBytes { host, files });
+        let counted = |host, data| disk(host, DiskFiles::Counted(data));
+        assert_eq!(
+            counted(2_200_000_000, 50_000_000),
+            Some(2_150_000_000),
+            "deleted 2 GB"
+        );
+        assert_eq!(counted(1_000_000_000, 50_000_000), None, "under a GiB");
+        assert_eq!(counted(14 * GIB, 10 * GIB), None, "under half the files");
+        assert_eq!(counted(15 * GIB, 10 * GIB), Some(5 * GIB));
+        assert_eq!(counted(GIB, 3 * GIB), None, "host under the files");
+        assert_eq!(disk(200 << 20, DiskFiles::Restored), Some(200 << 20));
+        assert_eq!(disk(20 * GIB, DiskFiles::Unknown), None);
+    }
+
+    #[test]
+    fn a_restored_disk_converts_only_with_room_for_its_copy() {
+        let room = |free| {
+            HostDisk::of(
+                Space {
+                    free,
+                    total: 400 * GIB,
+                },
+                10,
+            )
+            .room()
+        };
+        assert!(converts_in(room(30 * GIB), 4 * GIB), "below the reserve");
+        assert!(converts_in(room(5 * GIB), 4 * GIB));
+        assert!(!converts_in(room(5 * GIB - 1), 4 * GIB), "1 GiB to spare");
     }
 
     fn superblock(fields: &[(usize, &[u8])]) -> [u8; 1024] {
@@ -404,7 +448,7 @@ mod tests {
             at(39 * GIB).refusal().unwrap(),
             "The server's disk is almost full (9% free, 10% is kept in reserve). Free space on \
              the server, or ask a bot to delete files on its computer: the server gets that \
-             space back once the computer stops, unless it was restored from a backup."
+             space back once the computer stops."
         );
         assert_eq!(at(59 * GIB).room().free_percent(), 14);
         assert_eq!(

@@ -127,13 +127,21 @@ pub enum DiskFormat {
 pub struct DiskBytes {
     /// The bytes the host holds for the computer's files.
     pub host: u64,
-    /// The bytes of files on its disk, when the disk is one raw file of
-    /// its own. Exact only while the computer is stopped: a running guest
-    /// updates the counts on its disk when it stops. Freed blocks
-    /// are reclaimed only from such a disk; a restored computer's disk
-    /// shares its base with the backup it came from and writes to a qcow2
-    /// layer over it, so neither file can be changed in place.
-    pub data: Option<u64>,
+    pub files: DiskFiles,
+}
+
+/// What is known of the files on a computer's disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiskFiles {
+    /// The disk is one raw file of its own, holding this many bytes of
+    /// files. Exact only while the computer is stopped: a running guest
+    /// updates the counts on its disk when it stops.
+    Counted(u64),
+    /// The computer was restored from a backup: its base is the imported
+    /// backup's raw file, and its writes go to a qcow2 layer over it.
+    /// Reclaiming it first merges both into a raw file of its own.
+    Restored,
+    Unknown,
 }
 
 /// A computer's writable disk file, attached read-only at `guest` in
@@ -323,8 +331,9 @@ pub trait ComputerRuntime: Send + Sync {
     }
 
     /// Give the blocks a stopped computer's files no longer use back to the
-    /// host. The caller holds the computer stopped. Only a disk whose
-    /// [`DiskBytes::data`] is known can be reclaimed.
+    /// host. The caller holds the computer stopped. Only a disk whose files
+    /// are [`DiskFiles::Counted`] or [`DiskFiles::Restored`] can be
+    /// reclaimed.
     async fn reclaim_disk(&self, name: &str) -> Result<(), RuntimeError> {
         let _ = name;
         Err(RuntimeError::Unavailable(
@@ -459,6 +468,110 @@ impl Msb {
             home,
             libkrunfw,
         })
+    }
+
+    /// Merge the stopped restored computer `name`'s disk, `head` over
+    /// `base`, into a raw file of its own, once the merged file checks
+    /// clean: by a full `e2fsck` where there is one, or else by its ext4
+    /// checksums and clean unmount ([`super::ext4::free_runs`]). The snapshot imported for it goes first: the
+    /// computer keeps its own link to the base, the backup set keeps its
+    /// own archive, and nothing else uses the import. A crash or
+    /// cancellation at any step leaves a disk that reads the same, and the
+    /// next reclaim converts it again.
+    async fn convert_restored(
+        &self,
+        name: &str,
+        e2fsck: Option<&Path>,
+        base: &Path,
+        head: &Path,
+    ) -> Result<(), RuntimeError> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let failed = |message: String| RuntimeError::Failed {
+            operation: "convert restored disk".into(),
+            message,
+        };
+        self.forget_import(name).await?;
+        let root_disk = root_disk_json(&self.home, name)
+            .ok_or_else(|| failed(format!("{name} is not a computer name")))?;
+        let flat = base.with_file_name("upper.flat");
+        match tokio::fs::remove_file(&flat).await {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(failed(format!("{}: {e}", flat.display())));
+            }
+            _ => {}
+        }
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        // Ending early, dropped or failed, stops the merge and removes its
+        // file. Once the file has replaced the base, its name is gone.
+        let _abandon = std::mem::DropGuard::new((stop.clone(), flat.clone()), |(stop, flat)| {
+            stop.store(true, Ordering::Relaxed);
+            let _ = std::fs::remove_file(flat);
+        });
+        let (from, to, out) = (head.to_owned(), base.to_owned(), flat.clone());
+        tokio::task::spawn_blocking(move || super::flatten::flatten(&from, &to, &out, &stop))
+            .await
+            .map_err(|e| failed(e.to_string()))?
+            .map_err(|e| failed(format!("merging {}: {e}", head.display())))?;
+        let unclean = |why: String| failed(format!("the merged disk is not clean: {why}"));
+        match e2fsck {
+            Some(e2fsck) => {
+                let out = run_e2fsck(e2fsck, &["-f", "-n"], &flat)
+                    .await
+                    .map_err(failed)?;
+                if out.status.code() != Some(0) {
+                    return Err(unclean(last_line(
+                        &String::from_utf8_lossy(&out.stderr),
+                        &String::from_utf8_lossy(&out.stdout),
+                    )));
+                }
+            }
+            None => {
+                let merged = flat.clone();
+                let checked = tokio::task::spawn_blocking(move || {
+                    std::fs::File::open(&merged)
+                        .map_err(super::ext4::Error::Io)
+                        .and_then(|file| super::ext4::free_runs(&file))
+                })
+                .await
+                .map_err(|e| failed(e.to_string()))?;
+                match checked {
+                    Ok(_) => {}
+                    Err(super::ext4::Error::Refused(why)) => {
+                        return Err(RuntimeError::Unavailable(why));
+                    }
+                    Err(e) => return Err(unclean(e.to_string())),
+                }
+            }
+        }
+        // A few renames, run in place so no cancellation splits them from
+        // the operation lock.
+        adopt_flat(&flat, base, head, &root_disk)
+            .map_err(|e| failed(format!("switching to the merged disk: {e}")))
+    }
+
+    /// Remove the snapshots imported to restore the computer `name`.
+    async fn forget_import(&self, name: &str) -> Result<(), RuntimeError> {
+        let group = self.home.join("snapshots").join(import_group(name));
+        let failed = |e: std::io::Error| RuntimeError::Failed {
+            operation: "snapshot remove".into(),
+            message: format!("{}: {e}", group.display()),
+        };
+        let mut entries = match tokio::fs::read_dir(&group).await {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(failed(e)),
+        };
+        while let Some(entry) = entries.next_entry().await.map_err(failed)? {
+            if entry.file_name().to_string_lossy().starts_with("snap_") {
+                let member = entry.path().display().to_string();
+                self.run_checked(
+                    "snapshot remove",
+                    &["snapshot", "remove", "--quiet", &member],
+                )
+                .await?;
+            }
+        }
+        Ok(())
     }
 
     fn command(&self) -> Command {
@@ -736,31 +849,82 @@ fn head_disk(json: &str) -> Option<(PathBuf, DiskFormat)> {
     Some((PathBuf::from(head["path"].as_str()?), format))
 }
 
-/// The disk of the computer `name` when it is one raw file that only this
-/// computer uses: not a restored disk, whose base is the imported backup's
-/// own file and whose writes go to a qcow2 layer over it.
-fn own_raw_disk(home: &Path, name: &str) -> Option<PathBuf> {
-    use std::os::unix::fs::MetadataExt;
-    if name.is_empty() || name.contains(['/', '\\']) || name.starts_with('.') {
-        return None;
-    }
-    let json =
-        std::fs::read_to_string(home.join("sandboxes").join(name).join("root-disk.json")).ok()?;
-    let disk = sole_raw_layer(&json)?;
-    let meta = std::fs::metadata(&disk).ok()?;
-    (meta.is_file() && meta.nlink() == 1).then_some(disk)
+/// A computer's disk files, as its `root-disk.json` lists them.
+#[derive(Debug, PartialEq, Eq)]
+enum Chain {
+    /// One raw file that only this computer uses.
+    Own(PathBuf),
+    /// A restored computer's: a raw base, a hard link to the imported
+    /// backup's layer until converted, under a qcow2 file holding the
+    /// computer's writes, both in one directory.
+    Restored { base: PathBuf, head: PathBuf },
 }
 
-fn sole_raw_layer(json: &str) -> Option<PathBuf> {
-    let value: serde_json::Value = serde_json::from_str(json).ok()?;
+fn root_disk_json(home: &Path, name: &str) -> Option<PathBuf> {
+    (!name.is_empty() && !name.contains(['/', '\\']) && !name.starts_with('.'))
+        .then(|| home.join("sandboxes").join(name).join("root-disk.json"))
+}
+
+fn chain(home: &Path, name: &str) -> Option<Chain> {
+    use std::os::unix::fs::MetadataExt;
+    let json = std::fs::read_to_string(root_disk_json(home, name)?).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&json).ok()?;
     if value["schema"] != "microsandbox.runtime-root-disk/1" {
         return None;
     }
-    let [layer] = value["layers"].as_array()?.as_slice() else {
-        return None;
-    };
-    let path = PathBuf::from(layer["path"].as_str()?);
-    (layer["format"] == "raw" && path.is_absolute()).then_some(path)
+    let layers = value["layers"]
+        .as_array()?
+        .iter()
+        .map(|layer| {
+            let path = PathBuf::from(layer["path"].as_str()?);
+            let meta = std::fs::metadata(&path).ok()?;
+            // A layer msb verifies against a recorded root must keep its bytes.
+            (path.is_absolute() && meta.is_file() && layer["integrity_root"].is_null())
+                .then(|| (path, layer["format"].as_str(), meta.nlink()))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    match layers.as_slice() {
+        [(disk, Some("raw"), 1)] => Some(Chain::Own(disk.clone())),
+        [(base, Some("raw"), _), (head, Some("qcow2"), _)] if base.parent() == head.parent() => {
+            Some(Chain::Restored {
+                base: base.clone(),
+                head: head.clone(),
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Make the flattened `flat` the restored disk's base and drop its qcow2
+/// `head` from its chain. Each step leaves a chain that reads as the same
+/// disk: `flat` holds what the head over the old base read, so the head
+/// reads the same over it.
+fn adopt_flat(flat: &Path, base: &Path, head: &Path, root_disk: &Path) -> std::io::Result<()> {
+    let dir = base.parent().unwrap_or(Path::new("/"));
+    let mut value: serde_json::Value = serde_json::from_slice(&std::fs::read(root_disk)?)?;
+    let layers = value["layers"]
+        .as_array_mut()
+        .filter(|layers| {
+            let path = |layer: &serde_json::Value| layer["path"].as_str().map(PathBuf::from);
+            layers.len() == 2
+                && path(&layers[0]).as_deref() == Some(base)
+                && path(&layers[1]).as_deref() == Some(head)
+        })
+        .ok_or_else(|| std::io::Error::other("root-disk.json changed"))?;
+    layers.truncate(1);
+    std::fs::rename(flat, base)?;
+    let staged = root_disk.with_extension("json.flat");
+    std::fs::write(&staged, serde_json::to_vec(&value)?)?;
+    std::fs::File::open(&staged)?.sync_all()?;
+    std::fs::rename(&staged, root_disk)?;
+    std::fs::File::open(dir)?.sync_all()?;
+    std::fs::remove_file(head)
+}
+
+/// The snapshot group that [`ComputerRuntime::restore_disk`] imports a
+/// computer's backup into.
+fn import_group(name: &str) -> String {
+    format!("{name}-restored")
 }
 
 fn ext4_data(disk: &Path) -> Option<u64> {
@@ -822,18 +986,9 @@ async fn e2fsck_discard(e2fsck: &Path, disk: &Path) -> Result<(), RuntimeError> 
     // A run that repairs anything, such as creating lost+found, skips its
     // discard; the next run finds the disk clean and discards.
     for _ in 0..2 {
-        let mut command = Command::new(e2fsck);
-        command
-            .args(["-f", "-p", "-E", "discard"])
-            .arg(disk)
-            .env("LC_ALL", "C")
-            .kill_on_drop(true);
-        die_with_parent(&mut command);
-        let run = command.output();
-        let out = tokio::time::timeout(RECLAIM_TIMEOUT, run)
+        let out = run_e2fsck(e2fsck, &["-f", "-p", "-E", "discard"], disk)
             .await
-            .map_err(|_| reclaim_failed("e2fsck timed out".into()))?
-            .map_err(|e| reclaim_failed(format!("e2fsck: {e}")))?;
+            .map_err(reclaim_failed)?;
         match out.status.code() {
             Some(0) => return Ok(()),
             Some(1 | 2) => continue,
@@ -870,6 +1025,26 @@ async fn punch_free(disk: PathBuf) -> Result<(), RuntimeError> {
             Err(reclaim_failed(e.to_string()))
         }
     }
+}
+
+/// Run `e2fsck` with `args` on `disk`, killed with the API or after
+/// [`RECLAIM_TIMEOUT`].
+async fn run_e2fsck(
+    e2fsck: &Path,
+    args: &[&str],
+    disk: &Path,
+) -> Result<std::process::Output, String> {
+    let mut command = Command::new(e2fsck);
+    command
+        .args(args)
+        .arg(disk)
+        .env("LC_ALL", "C")
+        .kill_on_drop(true);
+    die_with_parent(&mut command);
+    tokio::time::timeout(RECLAIM_TIMEOUT, command.output())
+        .await
+        .map_err(|_| "e2fsck timed out".to_owned())?
+        .map_err(|e| format!("e2fsck: {e}"))
 }
 
 fn inspected_mounts(json: &str) -> Option<Vec<Mount>> {
@@ -946,8 +1121,14 @@ impl ComputerRuntime for Msb {
             hosts
                 .into_iter()
                 .map(|(name, host)| {
-                    let data = own_raw_disk(&home, &name).and_then(|disk| ext4_data(&disk));
-                    (name, DiskBytes { host, data })
+                    let files = match chain(&home, &name) {
+                        Some(Chain::Own(disk)) => {
+                            ext4_data(&disk).map_or(DiskFiles::Unknown, DiskFiles::Counted)
+                        }
+                        Some(Chain::Restored { .. }) => DiskFiles::Restored,
+                        None => DiskFiles::Unknown,
+                    };
+                    (name, DiskBytes { host, files })
                 })
                 .collect()
         })
@@ -958,15 +1139,30 @@ impl ComputerRuntime for Msb {
     /// Punch the blocks ext4 has free out of the computer's disk file. On
     /// Linux with e2fsprogs, `e2fsck -E discard` does it after a full check
     /// passes. Elsewhere, such as on macOS, [`super::ext4`] reads the free
-    /// blocks from a cleanly unmounted disk whose checksums verify.
+    /// blocks from a cleanly unmounted disk whose checksums verify. A
+    /// restored disk is first merged into a raw file of its own
+    /// ([`Msb::convert_restored`]).
     async fn reclaim_disk(&self, name: &str) -> Result<(), RuntimeError> {
+        let e2fsck = e2fsck().filter(|_| cfg!(target_os = "linux"));
         let (home, owned) = (self.home.clone(), name.to_owned());
-        let disk = tokio::task::spawn_blocking(move || own_raw_disk(&home, &owned))
+        let disk = match tokio::task::spawn_blocking(move || chain(&home, &owned))
             .await
             .ok()
             .flatten()
-            .ok_or_else(|| reclaim_failed(format!("{name}'s disk is not a raw file of its own")))?;
-        match e2fsck().filter(|_| cfg!(target_os = "linux")) {
+        {
+            Some(Chain::Own(disk)) => disk,
+            Some(Chain::Restored { base, head }) => {
+                self.convert_restored(name, e2fsck.as_deref(), &base, &head)
+                    .await?;
+                base
+            }
+            None => {
+                return Err(reclaim_failed(format!(
+                    "{name}'s disk is not a raw file of its own"
+                )));
+            }
+        };
+        match e2fsck {
             Some(e2fsck) => e2fsck_discard(&e2fsck, &disk).await,
             None => punch_free(disk).await,
         }
@@ -1139,7 +1335,7 @@ impl ComputerRuntime for Msb {
     }
 
     async fn restore_disk(&self, archive: &Path, spec: &Spec) -> Result<(), RuntimeError> {
-        let group = format!("{}-restored", spec.name);
+        let group = import_group(&spec.name);
         let archive_arg = archive.display().to_string();
         self.run_checked(
             "snapshot import",
@@ -1186,7 +1382,11 @@ impl ComputerRuntime for Msb {
     }
 
     async fn remove(&self, name: &str) -> Result<(), RuntimeError> {
-        self.control("remove", &["remove", "--quiet", name]).await
+        self.control("remove", &["remove", "--quiet", name]).await?;
+        if let Err(err) = self.forget_import(name).await {
+            tracing::warn!(computer = name, error = %err, "removing a restored computer's imported backup failed");
+        }
+        Ok(())
     }
 
     /// `msb` v0.7.13 names no disk path in `inspect`; each sandbox's
@@ -1486,13 +1686,13 @@ mod tests {
         }
     }
 
-    /// Only a disk that is one raw file of its own is reclaimed: a restored
-    /// computer's raw base is a hard link to the imported backup's layer,
-    /// and its writes go to a qcow2 file over it.
+    /// A disk that is one raw file of its own is reclaimed as is. A
+    /// restored one, whose raw base is a hard link to the imported backup's
+    /// layer under a qcow2 file of its writes, is converted first.
     #[test]
-    fn only_a_computers_own_raw_disk_is_reclaimable() {
+    fn a_disk_is_reclaimed_as_its_own_raw_file_or_converted_from_a_restore() {
         let home = tempfile::tempdir().unwrap();
-        let chain = |name: &str, layers: &[(&str, &str)]| {
+        let chain_of = |name: &str, layers: &[(&str, &str)]| {
             let dir = home.path().join("sandboxes").join(name);
             std::fs::create_dir_all(&dir).unwrap();
             let layers: Vec<_> = layers
@@ -1513,30 +1713,80 @@ mod tests {
             .unwrap();
             dir
         };
-        let created = chain("created", &[("upper.ext4", "raw")]);
+        let created = chain_of("created", &[("upper.ext4", "raw")]);
         assert_eq!(
-            own_raw_disk(home.path(), "created"),
-            Some(created.join("upper.ext4"))
+            chain(home.path(), "created"),
+            Some(Chain::Own(created.join("upper.ext4")))
         );
-        chain(
+        let restored = chain_of(
             "restored",
             &[("upper.ext4", "raw"), ("upper-restore.qcow2", "qcow2")],
         );
-        assert_eq!(own_raw_disk(home.path(), "restored"), None, "layered");
-        let shared = chain("shared", &[("upper.ext4", "raw")]);
         std::fs::hard_link(
-            shared.join("upper.ext4"),
+            restored.join("upper.ext4"),
             home.path().join("backup-layer.raw"),
         )
         .unwrap();
         assert_eq!(
-            own_raw_disk(home.path(), "shared"),
-            None,
-            "linked to a backup"
+            chain(home.path(), "restored"),
+            Some(Chain::Restored {
+                base: restored.join("upper.ext4"),
+                head: restored.join("upper-restore.qcow2"),
+            })
         );
-        chain("qcow2", &[("upper.qcow2", "qcow2")]);
-        assert_eq!(own_raw_disk(home.path(), "qcow2"), None);
-        assert_eq!(own_raw_disk(home.path(), "../created"), None);
+        let shared = chain_of("shared", &[("upper.ext4", "raw")]);
+        std::fs::hard_link(shared.join("upper.ext4"), home.path().join("other.raw")).unwrap();
+        assert_eq!(chain(home.path(), "shared"), None, "linked elsewhere");
+        chain_of("qcow2", &[("upper.qcow2", "qcow2")]);
+        assert_eq!(chain(home.path(), "qcow2"), None);
+        assert_eq!(chain(home.path(), "../created"), None);
+    }
+
+    /// Switching a restored disk to its merged file leaves the raw layer
+    /// alone in its chain, and the qcow2 file and the backup's link gone.
+    #[test]
+    fn a_merged_disk_replaces_the_restored_chain() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (base, head, flat, root_disk) = (
+            dir.path().join("upper.ext4"),
+            dir.path().join("upper-restore-1.qcow2"),
+            dir.path().join("upper.flat"),
+            dir.path().join("root-disk.json"),
+        );
+        std::fs::write(&base, b"base").unwrap();
+        std::fs::hard_link(&base, dir.path().join("backup-layer.raw")).unwrap();
+        std::fs::write(&head, b"head").unwrap();
+        std::fs::write(&flat, b"merged").unwrap();
+        let layer = |path: &Path, format: &str| serde_json::json!({"layer_id": format, "path": path, "format": format, "integrity_root": null});
+        let json = |layers: Vec<serde_json::Value>| serde_json::json!({"schema": "microsandbox.runtime-root-disk/1", "volume_id": "vol_a", "device_id": "vdb", "layers": layers});
+        std::fs::write(
+            &root_disk,
+            json(vec![layer(&base, "raw"), layer(&head, "qcow2")]).to_string(),
+        )
+        .unwrap();
+
+        adopt_flat(&flat, &base, &head, &root_disk).unwrap();
+
+        assert_eq!(std::fs::read(&base).unwrap(), b"merged");
+        assert_eq!(std::fs::metadata(&base).unwrap().nlink(), 1);
+        assert!(!head.exists() && !flat.exists());
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&std::fs::read(&root_disk).unwrap())
+                .unwrap(),
+            json(vec![layer(&base, "raw")])
+        );
+        assert_eq!(
+            std::fs::read(dir.path().join("backup-layer.raw")).unwrap(),
+            b"base"
+        );
+
+        std::fs::write(&flat, b"merged again").unwrap();
+        assert!(
+            adopt_flat(&flat, &base, &head, &root_disk).is_err(),
+            "a chain that is no longer the restored one"
+        );
+        assert_eq!(std::fs::read(&base).unwrap(), b"merged", "left as it was");
     }
 
     #[test]

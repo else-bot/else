@@ -17,7 +17,7 @@ use else_wire::computers::{
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::computers::{ComputerError, Desired, Observed, UpgradeState};
+use crate::computers::{ComputerError, Desired, DiskFiles, Observed, UpgradeState};
 use crate::db::computer_handoffs as handoffs;
 
 use super::error::{ApiError, ApiPath};
@@ -305,8 +305,8 @@ async fn list(State(state): State<Arc<AppState>>) -> Result<Json<Computers>, Api
         let (disk_used, disk_size) = match live.and_then(|usage| usage.disk) {
             Some((used, size)) => (Some(used), size.min(usual)),
             None => (
-                scanned.map(|disk| match disk.data {
-                    Some(data) if row.observed_state == Observed::Stopped => data,
+                scanned.map(|disk| match disk.files {
+                    DiskFiles::Counted(data) if row.observed_state == Observed::Stopped => data,
                     _ => disk.host,
                 }),
                 usual,

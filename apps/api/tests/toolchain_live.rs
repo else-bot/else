@@ -7,7 +7,8 @@ use common::TestApp;
 use else_api::computers::jobs::{JobStatus, Started};
 use else_api::computers::runtime::Msb;
 use else_api::computers::{
-    Acquire, ComputerConfig, ComputerManager, ComputerRuntime, DiskBytes, RuntimeState, Spec,
+    Acquire, ComputerConfig, ComputerManager, ComputerRuntime, DiskBytes, DiskFiles, RuntimeState,
+    Spec,
 };
 use serde_json::Value;
 use uuid::Uuid;
@@ -922,14 +923,19 @@ async fn a_stopped_computer_gives_its_deleted_files_blocks_back() {
     .await;
     stop(&app, &manager, bot).await;
     let (name, _) = runtime_name(&app, bot).await;
-    let before = scanned(&manager, &name, |disk| disk.data.is_some()).await;
-    let data = before.data.unwrap();
+    let before = scanned(&manager, &name, |disk| {
+        matches!(disk.files, DiskFiles::Counted(_))
+    })
+    .await;
+    let DiskFiles::Counted(data) = before.files else {
+        unreachable!()
+    };
     eprintln!("before: host {} data {data}", before.host);
     assert!(before.host > data + (5 << 29), "{before:?}");
 
     manager.reclaim_disks().await.unwrap();
     let after = scanned(&manager, &name, |disk| disk.host < before.host).await;
-    eprintln!("after: host {} data {:?}", after.host, after.data);
+    eprintln!("after: {after:?}");
     assert!(
         after.host < data + (256 << 20),
         "the host holds about the files: {after:?}"
@@ -937,6 +943,118 @@ async fn a_stopped_computer_gives_its_deleted_files_blocks_back() {
     assert_eq!(
         run(&manager, bot, "sha256sum kept | cut -c1-64", 300).await,
         kept
+    );
+}
+
+/// A computer restored from a backup writes over the backup's disk file,
+/// which it cannot change. Once stopped, it is converted into a disk of its
+/// own and reclaimed like any other (#907): the host then holds about its
+/// files, the imported backup is gone, and it boots with its files.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restored_computer_is_converted_and_gives_its_deleted_files_blocks_back() {
+    if !live() {
+        eprintln!("SKIPPED: set ELSE_LIVE_VM=1 to boot real Microsandbox VMs");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("microsandbox");
+    std::fs::create_dir_all(&home).unwrap();
+    let _cleanup = Cleanup { home: home.clone() };
+    load(&home, dir.path(), "else-guest:2");
+    let app = TestApp::installed().await;
+    let manager = manager(&app, dir.path(), "else-guest:2").await;
+    let bot: Uuid = app.create_bot("Restored").await.parse().unwrap();
+    let backed_up = run(
+        &manager,
+        bot,
+        "head -c 50M /dev/urandom > backed-up && head -c 1G /dev/urandom > old && sync && \
+         sha256sum backed-up | cut -c1-64",
+        600,
+    )
+    .await;
+    stop(&app, &manager, bot).await;
+    let archive = dir.path().join("disk.msb");
+    manager
+        .capture_disk(bot, &archive, &Default::default())
+        .await
+        .unwrap();
+    let (name, image) = runtime_name(&app, bot).await;
+    let restored = format!("{name}-r");
+    let msb = Msb::detect(dir.path(), None).unwrap();
+    msb.restore_disk(
+        &archive,
+        &Spec {
+            name: restored.clone(),
+            image,
+            cpus: 1,
+            memory_mib: 2048,
+            max_cpus: 1,
+            max_memory_mib: 2048,
+            network: "public".into(),
+            ports: Vec::new(),
+            files: Vec::new(),
+            mounts: Vec::new(),
+            disk: None,
+            disk_bytes: None,
+        },
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE bot_computers SET runtime_name = ?2 WHERE bot_id = ?1")
+        .bind(bot)
+        .bind(&restored)
+        .execute(&app.db.pool)
+        .await
+        .unwrap();
+    let kept = run(
+        &manager,
+        bot,
+        "rm old && head -c 50M /dev/urandom > kept && head -c 3G /dev/urandom > build && \
+         sync && rm build && sync && sha256sum kept | cut -c1-64",
+        600,
+    )
+    .await;
+    stop(&app, &manager, bot).await;
+    let group = home.join("snapshots").join(format!("{restored}-restored"));
+    let imported = std::fs::read_dir(&group).unwrap().count();
+    let before = scanned(&manager, &restored, |disk| {
+        disk.files == DiskFiles::Restored && disk.host > 3 << 30
+    })
+    .await;
+    eprintln!(
+        "before: {before:?}, {imported} entries in {}",
+        group.display()
+    );
+
+    manager.reclaim_disks().await.unwrap();
+    let after = scanned(&manager, &restored, |disk| {
+        matches!(disk.files, DiskFiles::Counted(_))
+    })
+    .await;
+    let DiskFiles::Counted(data) = after.files else {
+        unreachable!()
+    };
+    eprintln!("after: {after:?}");
+    assert!(
+        after.host < data + (256 << 20),
+        "the host holds about the files: {after:?}"
+    );
+    assert!(
+        std::fs::read_dir(&group)
+            .unwrap()
+            .flatten()
+            .all(|entry| !entry.file_name().to_string_lossy().starts_with("snap_")),
+        "the imported backup is removed"
+    );
+    assert_eq!(
+        run(
+            &manager,
+            bot,
+            "sha256sum backed-up kept | cut -c1-64; test ! -e old",
+            300
+        )
+        .await,
+        format!("{backed_up}\n{kept}")
     );
 }
 

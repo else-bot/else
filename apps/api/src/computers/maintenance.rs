@@ -1,6 +1,6 @@
 use super::{
-    ComputerError, ComputerManager, Desired, GUEST_CHECKPOINT, IdleAction, Observed, Ordering,
-    Reason, RuntimeError, RuntimeState, Transition, disk,
+    ComputerError, ComputerManager, Desired, DiskFiles, GUEST_CHECKPOINT, IdleAction, Observed,
+    Ordering, Reason, RuntimeError, RuntimeState, Transition, disk,
 };
 use crate::db::turns::ACTIVE_STATUSES;
 use std::mem::DropGuard;
@@ -287,12 +287,14 @@ impl ComputerManager {
     }
 
     /// Give the host back the blocks a stopped computer's files no longer
-    /// use, for the one disk with the most to give ([`disk::reclaim_due`]),
-    /// at most once a day per bot. While the host's disk is near or below
-    /// its reserve, every such disk goes in turn, most to give first, until
-    /// it has room, each bot again after [`PRESSED_RETRY`]. It holds the
-    /// bot's operation lock until done, so the computer cannot start while
-    /// its disk file changes; a bot that needs it meanwhile waits.
+    /// use, for the one disk with the most to give ([`disk::reclaimable`]),
+    /// at most once a day per bot. A restored disk is first converted into
+    /// a file of its own, when the host has room for the copy. While the
+    /// host's disk is near or below its reserve, every such disk goes in
+    /// turn, most to give first, until it has room, each bot again after
+    /// [`PRESSED_RETRY`]. It holds the bot's operation lock until done, so
+    /// the computer cannot start while its disk file changes; a bot that
+    /// needs it meanwhile waits.
     pub async fn reclaim_disks(&self) -> Result<(), ComputerError> {
         let pressed = |host: Option<disk::HostDisk>| host.is_some_and(|host| host.pressed());
         let retry = if pressed(self.host_disk().await) {
@@ -308,10 +310,10 @@ impl ComputerManager {
         )
         .fetch_all(&self.pool);
         let tried = self.reclaims.call(move |tried| {
-            tried.retain(|_, at| at.elapsed() < RECLAIM_RETRY);
+            tried.retain(|_, (at, _)| at.elapsed() < RECLAIM_RETRY);
             tried
                 .iter()
-                .filter(|(_, at)| at.elapsed() < retry)
+                .filter(|(_, (at, wait))| at.elapsed() < retry.max(*wait))
                 .map(|(bot, _)| *bot)
                 .collect::<std::collections::HashSet<_>>()
         });
@@ -319,11 +321,7 @@ impl ComputerManager {
         let mut due: Vec<(u64, Uuid, String)> = stopped?
             .into_iter()
             .filter(|(bot, _)| !tried.contains(bot))
-            .filter_map(|(bot, name)| {
-                let bytes = disks.get(&name)?;
-                let data = bytes.data?;
-                disk::reclaim_due(bytes.host, data).then(|| (bytes.host - data, bot, name))
-            })
+            .filter_map(|(bot, name)| Some((disk::reclaimable(*disks.get(&name)?)?, bot, name)))
             .collect();
         due.sort_by_key(|(freed, ..)| std::cmp::Reverse(*freed));
         for (_, bot, name) in due {
@@ -348,21 +346,34 @@ impl ComputerManager {
             let Some(before) = self.runtime.disks().await?.get(&name).copied() else {
                 continue;
             };
-            let Some(data) = before
-                .data
-                .filter(|data| disk::reclaim_due(before.host, *data))
-            else {
+            if disk::reclaimable(before).is_none() {
                 continue;
-            };
+            }
+            let at = std::time::Instant::now();
             self.reclaims
-                .call(move |tried| tried.insert(bot, std::time::Instant::now()))
+                .call(move |tried| tried.insert(bot, (at, Duration::ZERO)))
                 .await;
+            let restored = before.files == DiskFiles::Restored;
+            if restored
+                && !self
+                    .host_disk()
+                    .await
+                    .is_some_and(|host| disk::converts_in(host.room(), before.host))
+            {
+                tracing::info!(
+                    bot = %bot,
+                    host_bytes = before.host,
+                    "not converting a restored computer's disk: the host has no room for its copy"
+                );
+                continue;
+            }
             let started = std::time::Instant::now();
             match self.runtime.reclaim_disk(&name).await {
                 Ok(()) => tracing::info!(
                     bot = %bot,
                     host_bytes = before.host,
-                    data_bytes = data,
+                    files = ?before.files,
+                    restored,
                     seconds = started.elapsed().as_secs(),
                     "reclaimed a computer's freed disk blocks"
                 ),
@@ -371,6 +382,11 @@ impl ComputerManager {
                 }
                 Err(err) => {
                     tracing::warn!(bot = %bot, error = %err, "reclaiming a computer's freed disk blocks failed");
+                    // Unlikely to pass sooner, and a conversion copies the
+                    // whole disk each try.
+                    self.reclaims
+                        .call(move |tried| tried.insert(bot, (at, RECLAIM_RETRY)))
+                        .await;
                 }
             }
             self.rescan_disks().await;
