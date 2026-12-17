@@ -811,6 +811,67 @@ fn e2fsck() -> Option<PathBuf> {
         .find(|candidate| candidate.is_file())
 }
 
+fn reclaim_failed(message: String) -> RuntimeError {
+    RuntimeError::Failed {
+        operation: "reclaim".into(),
+        message,
+    }
+}
+
+async fn e2fsck_discard(e2fsck: &Path, disk: &Path) -> Result<(), RuntimeError> {
+    // A run that repairs anything, such as creating lost+found, skips its
+    // discard; the next run finds the disk clean and discards.
+    for _ in 0..2 {
+        let mut command = Command::new(e2fsck);
+        command
+            .args(["-f", "-p", "-E", "discard"])
+            .arg(disk)
+            .env("LC_ALL", "C")
+            .kill_on_drop(true);
+        die_with_parent(&mut command);
+        let run = command.output();
+        let out = tokio::time::timeout(RECLAIM_TIMEOUT, run)
+            .await
+            .map_err(|_| reclaim_failed("e2fsck timed out".into()))?
+            .map_err(|e| reclaim_failed(format!("e2fsck: {e}")))?;
+        match out.status.code() {
+            Some(0) => return Ok(()),
+            Some(1 | 2) => continue,
+            _ => {
+                return Err(reclaim_failed(last_line(
+                    &String::from_utf8_lossy(&out.stderr),
+                    &String::from_utf8_lossy(&out.stdout),
+                )));
+            }
+        }
+    }
+    Err(reclaim_failed("e2fsck repaired the disk twice".into()))
+}
+
+/// Punch the disk's free blocks on a blocking thread. Dropping this future,
+/// which releases the caller's operation lock, stops the thread before its
+/// next punch. One punch already in its syscall still finishes, as a dropped
+/// `e2fsck` gets a moment before its kill lands; both only happen when the
+/// API shuts down.
+async fn punch_free(disk: PathBuf) -> Result<(), RuntimeError> {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let cancel = Arc::new(AtomicBool::new(false));
+    let _cancel = std::mem::DropGuard::new(cancel.clone(), |cancel| {
+        cancel.store(true, Ordering::Relaxed)
+    });
+    let punched = tokio::task::spawn_blocking(move || super::ext4::punch_free(&disk, &cancel))
+        .await
+        .map_err(|e| reclaim_failed(e.to_string()))?;
+    match punched {
+        Ok(_) => Ok(()),
+        Err(super::ext4::Error::Refused(why)) => Err(RuntimeError::Unavailable(why)),
+        Err(e @ (super::ext4::Error::Corrupt(_) | super::ext4::Error::Io(_))) => {
+            Err(reclaim_failed(e.to_string()))
+        }
+    }
+}
+
 fn inspected_mounts(json: &str) -> Option<Vec<Mount>> {
     let value: serde_json::Value = serde_json::from_str(json).ok()?;
     let mounts = value["config"]["mounts"].as_array()?;
@@ -894,55 +955,21 @@ impl ComputerRuntime for Msb {
         .map_err(|e| failed(e.to_string()))
     }
 
-    /// Punch the blocks ext4 has free out of the computer's disk file with
-    /// `e2fsck -E discard`, which discards only after a full check passes
-    /// and only blocks the filesystem does not use.
+    /// Punch the blocks ext4 has free out of the computer's disk file. On
+    /// Linux with e2fsprogs, `e2fsck -E discard` does it after a full check
+    /// passes. Elsewhere, such as on macOS, [`super::ext4`] reads the free
+    /// blocks from a cleanly unmounted disk whose checksums verify.
     async fn reclaim_disk(&self, name: &str) -> Result<(), RuntimeError> {
-        let failed = |message: String| RuntimeError::Failed {
-            operation: "reclaim".into(),
-            message,
-        };
-        if !cfg!(target_os = "linux") {
-            return Err(RuntimeError::Unavailable(
-                "punching holes in a disk file needs Linux".into(),
-            ));
-        }
-        let e2fsck = e2fsck().ok_or_else(|| {
-            RuntimeError::Unavailable("e2fsck (e2fsprogs) is not installed".into())
-        })?;
         let (home, owned) = (self.home.clone(), name.to_owned());
         let disk = tokio::task::spawn_blocking(move || own_raw_disk(&home, &owned))
             .await
             .ok()
             .flatten()
-            .ok_or_else(|| failed(format!("{name}'s disk is not a raw file of its own")))?;
-        // A run that repairs anything, such as creating lost+found, skips its
-        // discard; the next run finds the disk clean and discards.
-        for _ in 0..2 {
-            let mut command = Command::new(&e2fsck);
-            command
-                .args(["-f", "-p", "-E", "discard"])
-                .arg(&disk)
-                .env("LC_ALL", "C")
-                .kill_on_drop(true);
-            die_with_parent(&mut command);
-            let run = command.output();
-            let out = tokio::time::timeout(RECLAIM_TIMEOUT, run)
-                .await
-                .map_err(|_| failed("e2fsck timed out".into()))?
-                .map_err(|e| failed(format!("e2fsck: {e}")))?;
-            match out.status.code() {
-                Some(0) => return Ok(()),
-                Some(1 | 2) => continue,
-                _ => {
-                    return Err(failed(last_line(
-                        &String::from_utf8_lossy(&out.stderr),
-                        &String::from_utf8_lossy(&out.stdout),
-                    )));
-                }
-            }
+            .ok_or_else(|| reclaim_failed(format!("{name}'s disk is not a raw file of its own")))?;
+        match e2fsck().filter(|_| cfg!(target_os = "linux")) {
+            Some(e2fsck) => e2fsck_discard(&e2fsck, &disk).await,
+            None => punch_free(disk).await,
         }
-        Err(failed("e2fsck repaired the disk twice".into()))
     }
 
     async fn create(&self, spec: &Spec) -> Result<(), RuntimeError> {
