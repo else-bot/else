@@ -8,8 +8,8 @@ use async_trait::async_trait;
 use axum::http::StatusCode;
 use common::TestApp;
 use else_api::computers::{
-    Acquire, ComputerConfig, ComputerManager, ComputerRuntime, DiskBytes, ExecOutput, IdleAction,
-    RuntimeError, RuntimeState, Spec,
+    Acquire, ComputerConfig, ComputerManager, ComputerRuntime, DiskBytes, DiskFiles, ExecOutput,
+    IdleAction, RuntimeError, RuntimeState, Spec,
 };
 use uuid::Uuid;
 mod desktop;
@@ -324,7 +324,7 @@ impl ComputerRuntime for Fake {
             .map(|name| {
                 let disk = disks.get(name).copied().unwrap_or(DiskBytes {
                     host: 1 << 20,
-                    data: None,
+                    files: DiskFiles::Unknown,
                 });
                 (name.clone(), disk)
             })
@@ -335,7 +335,11 @@ impl ComputerRuntime for Fake {
         let state = self.computers.lock().unwrap()[name].state;
         assert_eq!(state, RuntimeState::Stopped, "reclaimed only while stopped");
         if let Some(disk) = self.disks.lock().unwrap().get_mut(name) {
-            disk.host = disk.data.expect("a readable disk");
+            match disk.files {
+                DiskFiles::Counted(data) => disk.host = data,
+                DiskFiles::Restored => disk.files = DiskFiles::Counted(disk.host / 2),
+                DiskFiles::Unknown => panic!("an unreadable disk"),
+            }
         }
         Ok(())
     }

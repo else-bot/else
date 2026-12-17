@@ -22,6 +22,7 @@ mod desktop;
 pub mod disk;
 mod error;
 pub mod ext4;
+mod flatten;
 pub mod jobs;
 mod leases;
 mod maintenance;
@@ -50,8 +51,8 @@ use sqlx::{SqliteConnection, SqlitePool};
 use uuid::Uuid;
 
 pub use runtime::{
-    ComputerRuntime, DiskBytes, DiskFormat, ExecOutput, Mount, ReadOnlyDisk, RuntimeError,
-    RuntimeState, Spec,
+    ComputerRuntime, DiskBytes, DiskFiles, DiskFormat, ExecOutput, Mount, ReadOnlyDisk,
+    RuntimeError, RuntimeState, Spec,
 };
 pub use state::{Desired, Observed, UpgradeState};
 use state::{Transition, Wake};
@@ -312,8 +313,9 @@ pub struct ComputerManager {
     upgrade_stop: tokio_util::sync::CancellationToken,
     browser_refs: Actor<HashMap<Uuid, HashMap<String, browser_refs::RefLabel>>>,
     disks: Actor<DiskScan>,
-    /// When maintenance last tried to reclaim each bot's disk.
-    reclaims: Actor<HashMap<Uuid, std::time::Instant>>,
+    /// When maintenance last tried to reclaim each bot's disk, and the
+    /// least wait before it tries again.
+    reclaims: Actor<HashMap<Uuid, (std::time::Instant, Duration)>>,
     /// The host's disk as last read, for the owner's live view.
     host: tokio::sync::watch::Sender<Option<disk::HostDisk>>,
 }
@@ -993,7 +995,7 @@ mod tests {
         scan.invalidate();
         let disk = DiskBytes {
             host: 1,
-            data: None,
+            files: DiskFiles::Unknown,
         };
         scan.scanned(Some(Arc::new(HashMap::from([("a".to_owned(), disk)]))));
         assert_eq!(

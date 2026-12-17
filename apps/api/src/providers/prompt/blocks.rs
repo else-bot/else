@@ -277,17 +277,15 @@ pub(crate) fn host_disk_block(input: &TurnInput) -> String {
             "[else.bot host disk] The server's disk is getting full: {free}% of its {total} GB \
              is free, and {reserve}% is kept in reserve. Below the reserve, routines and other \
              background work cannot use computers, and no computer is created or upgraded. \
-             Delete {CLEAN} now: the server gets that space back once your computer stops, \
-             unless it was restored from a backup. Tell the owner if your computer needs more \
-             space."
+             Delete {CLEAN} now: the server gets that space back once your computer stops. \
+             Tell the owner if your computer needs more space."
         ),
         HostDisk::Full(_) => format!(
             "[else.bot host disk] The server's disk is almost full: {free}% of its {total} GB \
              is free, below the {reserve}% kept in reserve. Until there is room, use your \
              computer only to delete {CLEAN}; the server gets that space back once your \
-             computer stops, unless it was restored from a backup. Do not install, download or \
-             build anything. Routines and other background work \
-             cannot use computers now. If the owner asks for other computer work, tell them: {}",
+             computer stops. Do not install, download or build anything. Routines and other \
+             background work cannot use computers now. If the owner asks for other computer work, tell them: {}",
             notice.disk.refusal().unwrap_or_default()
         ),
     };

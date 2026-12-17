@@ -69,7 +69,7 @@ async fn a_stopped_computers_freed_blocks_go_back_to_the_host_once_a_day() {
                 name.clone(),
                 DiskBytes {
                     host: 3 * GIB,
-                    data: Some(100 << 20),
+                    files: DiskFiles::Counted(100 << 20),
                 },
             );
         }
@@ -77,7 +77,7 @@ async fn a_stopped_computers_freed_blocks_go_back_to_the_host_once_a_day() {
             full_name.clone(),
             DiskBytes {
                 host: 12 * GIB,
-                data: Some(10 * GIB),
+                files: DiskFiles::Counted(10 * GIB),
             },
         );
     }
@@ -114,7 +114,7 @@ async fn a_host_near_its_reserve_reclaims_every_stopped_disk_at_once() {
     let manager = Arc::new(ComputerManager::new(
         db.pool.clone(),
         fake.clone(),
-        config(4),
+        config(5),
     ));
     manager.reconcile_startup().await.unwrap();
     let app = TestApp::builder()
@@ -123,11 +123,12 @@ async fn a_host_near_its_reserve_reclaims_every_stopped_disk_at_once() {
         .start()
         .await;
     let mut names = HashMap::new();
-    for (bot, host, data) in [
-        ("Large", 9 * GIB, Some(GIB)),
-        ("Small", 3 * GIB, Some(GIB)),
-        ("Medium", 6 * GIB, Some(GIB)),
-        ("Restored", 20 * GIB, None),
+    for (bot, host, files) in [
+        ("Large", 9 * GIB, DiskFiles::Counted(GIB)),
+        ("Small", 3 * GIB, DiskFiles::Counted(GIB)),
+        ("Medium", 6 * GIB, DiskFiles::Counted(GIB)),
+        ("Restored", 7 * GIB, DiskFiles::Restored),
+        ("Unread", 20 * GIB, DiskFiles::Unknown),
     ] {
         let id: Uuid = app.create_bot(bot).await.parse().unwrap();
         let (lease, name) = ready(&manager, id, &format!("turn:{bot}")).await;
@@ -135,7 +136,7 @@ async fn a_host_near_its_reserve_reclaims_every_stopped_disk_at_once() {
         fake.disks
             .lock()
             .unwrap()
-            .insert(name.clone(), DiskBytes { host, data });
+            .insert(name.clone(), DiskBytes { host, files });
         names.insert(bot, (id, name));
     }
     manager.tick(&no_cancel()).await.unwrap();
@@ -159,8 +160,58 @@ async fn a_host_near_its_reserve_reclaims_every_stopped_disk_at_once() {
     manager.reclaim_disks().await.unwrap();
     assert_eq!(
         reclaims(&fake),
-        vec![reclaim("Large"), reclaim("Medium"), reclaim("Small")],
+        vec![
+            reclaim("Large"),
+            reclaim("Restored"),
+            reclaim("Medium"),
+            reclaim("Small")
+        ],
         "near the reserve, every other reclaimable disk at once, most to give first; a \
-         restored disk shares its file and is never reclaimed"
+         restored disk is converted, and an unreadable one left alone"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restored_disk_is_converted_only_with_room_for_its_copy() {
+    let db = common::TestDb::migrated().await;
+    else_api::db::installation::setup(&db.pool).await.unwrap();
+    let fake = Arc::new(Fake::default());
+    let manager = Arc::new(ComputerManager::new(
+        db.pool.clone(),
+        fake.clone(),
+        config(2),
+    ));
+    manager.reconcile_startup().await.unwrap();
+    let app = TestApp::builder()
+        .db(Arc::new(db))
+        .computers(manager.clone())
+        .start()
+        .await;
+    let mut names = HashMap::new();
+    for (bot, host) in [("Big", 30 * GIB), ("Small", 2 * GIB)] {
+        let id: Uuid = app.create_bot(bot).await.parse().unwrap();
+        let (lease, name) = ready(&manager, id, &format!("turn:{bot}")).await;
+        manager.release(lease).await.unwrap();
+        fake.disks.lock().unwrap().insert(
+            name.clone(),
+            DiskBytes {
+                host,
+                files: DiskFiles::Restored,
+            },
+        );
+        names.insert(bot, (id, name));
+    }
+    manager.tick(&no_cancel()).await.unwrap();
+    listed_disk(&app, names["Small"].0, 2 * GIB).await;
+    *fake.host.lock().unwrap() = Some(else_api::computers::disk::Space {
+        free: 20 * GIB,
+        total: 400 * GIB,
+    });
+
+    manager.reclaim_disks().await.unwrap();
+    assert_eq!(
+        reclaims(&fake),
+        vec![format!("reclaim {}", names["Small"].1)],
+        "the larger copy would not fit in 20 GB free"
     );
 }

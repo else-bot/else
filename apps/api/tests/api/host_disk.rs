@@ -29,7 +29,7 @@ async fn with_computer() -> (Harness, Arc<Guest>) {
 
 const FULL: &str = "The server's disk is almost full (7% free, 10% is kept in reserve). Free \
     space on the server, or ask a bot to delete files on its computer: the server gets that space \
-    back once the computer stops, unless it was restored from a backup.";
+    back once the computer stops.";
 
 fn list() -> Value {
     json!({ "command": "du -sh ~/.cache", "effect": "local" })
