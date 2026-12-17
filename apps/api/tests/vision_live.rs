@@ -59,7 +59,7 @@ async fn both_providers_read_pixels_from_their_desktop() {
         return;
     }
     let started = Instant::now();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::live::vm_dir();
     let log = live::log_to("vision");
     let db = common::TestDb::empty().await;
     let data = dir.path().join("installation");

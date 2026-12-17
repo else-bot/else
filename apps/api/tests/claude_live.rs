@@ -446,7 +446,7 @@ async fn codex_to_claude_to_codex_keeps_the_job_and_context() {
         eprintln!("SKIPPED: set ELSE_LIVE_CLAUDE=1, ELSE_LIVE_CODEX=1, and ELSE_LIVE_VM=1");
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::live::vm_dir();
     let data = private_dir(dir.path());
     let msb_bin = format!("{}/.microsandbox/bin/msb", std::env::var("HOME").unwrap());
     let home = data.join("microsandbox");
