@@ -3,8 +3,9 @@
 //! else.bot keeps its own runtime home (`MSB_HOME` under the API data
 //! directory), so the owner's own Microsandbox state is never touched. The
 //! adapter only creates, starts, stops, pauses, resumes, inspects, and runs
-//! commands in named computers, and exports and restores their disks for
-//! backups. It never replaces, prunes, or removes a computer: those destroy
+//! commands in named computers, exports and restores their disks for
+//! backups, and gives a stopped computer's freed disk blocks back to the
+//! host. It never replaces, prunes, or removes a computer: those destroy
 //! saved disks and belong to an explicit future operation.
 //! `msb exec` starts a stopped computer as a side effect, so callers run
 //! commands only after the manager has established the computer is running.
@@ -119,6 +120,20 @@ pub struct Spec {
 pub enum DiskFormat {
     Raw,
     Qcow2,
+}
+
+/// What a computer's disk costs the host, and what its files take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiskBytes {
+    /// The bytes the host holds for the computer's files.
+    pub host: u64,
+    /// The bytes of files on its disk, when the disk is one raw file of
+    /// its own. Exact only while the computer is stopped: a running guest
+    /// updates the counts on its disk when it stops. Freed blocks
+    /// are reclaimed only from such a disk; a restored computer's disk
+    /// shares its base with the backup it came from and writes to a qcow2
+    /// layer over it, so neither file can be changed in place.
+    pub data: Option<u64>,
 }
 
 /// A computer's writable disk file, attached read-only at `guest` in
@@ -301,10 +316,20 @@ pub trait ComputerRuntime: Send + Sync {
         Ok(HashMap::new())
     }
 
-    /// The host bytes allocated to each computer's files, stopped ones
-    /// included, by name. This scans their files.
-    async fn disks(&self) -> Result<HashMap<String, u64>, RuntimeError> {
+    /// The disk of each computer, stopped ones included, by name. This
+    /// scans their files.
+    async fn disks(&self) -> Result<HashMap<String, DiskBytes>, RuntimeError> {
         Ok(HashMap::new())
+    }
+
+    /// Give the blocks a stopped computer's files no longer use back to the
+    /// host. The caller holds the computer stopped. Only a disk whose
+    /// [`DiskBytes::data`] is known can be reclaimed.
+    async fn reclaim_disk(&self, name: &str) -> Result<(), RuntimeError> {
+        let _ = name;
+        Err(RuntimeError::Unavailable(
+            "reclaiming disk space is not supported".into(),
+        ))
     }
 
     async fn state(&self, name: &str) -> Result<Option<RuntimeState>, RuntimeError> {
@@ -328,6 +353,8 @@ const CONTROL_TIMEOUT: Duration = Duration::from_secs(120);
 /// Metrics are read from shared memory; the list that shows them is polled.
 const METRICS_TIMEOUT: Duration = Duration::from_secs(10);
 const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(1800);
+/// One `e2fsck` pass over a disk of up to 64 GiB.
+const RECLAIM_TIMEOUT: Duration = Duration::from_secs(1800);
 
 /// The network policy for a restored computer. `msb snapshot restore` does
 /// not carry the source's policy (verified with v0.7.13: a restored sandbox
@@ -704,6 +731,81 @@ fn head_disk(json: &str) -> Option<(PathBuf, DiskFormat)> {
     Some((PathBuf::from(head["path"].as_str()?), format))
 }
 
+/// The disk of the computer `name` when it is one raw file that only this
+/// computer uses: not a restored disk, whose base is the imported backup's
+/// own file and whose writes go to a qcow2 layer over it.
+fn own_raw_disk(home: &Path, name: &str) -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    if name.is_empty() || name.contains(['/', '\\']) || name.starts_with('.') {
+        return None;
+    }
+    let json =
+        std::fs::read_to_string(home.join("sandboxes").join(name).join("root-disk.json")).ok()?;
+    let disk = sole_raw_layer(&json)?;
+    let meta = std::fs::metadata(&disk).ok()?;
+    (meta.is_file() && meta.nlink() == 1).then_some(disk)
+}
+
+fn sole_raw_layer(json: &str) -> Option<PathBuf> {
+    let value: serde_json::Value = serde_json::from_str(json).ok()?;
+    if value["schema"] != "microsandbox.runtime-root-disk/1" {
+        return None;
+    }
+    let [layer] = value["layers"].as_array()?.as_slice() else {
+        return None;
+    };
+    let path = PathBuf::from(layer["path"].as_str()?);
+    (layer["format"] == "raw" && path.is_absolute()).then_some(path)
+}
+
+fn ext4_data(disk: &Path) -> Option<u64> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(disk).ok()?;
+    file.seek(SeekFrom::Start(1024)).ok()?;
+    let mut superblock = [0u8; 1024];
+    file.read_exact(&mut superblock).ok()?;
+    super::disk::ext4_data_bytes(&superblock)
+}
+
+/// Kill the command if this process dies first, so a disk check never
+/// outlives the operation lock that keeps its computer stopped. The signal
+/// follows the thread that spawned it, a runtime worker that lives as long
+/// as the API's runtime.
+fn die_with_parent(command: &mut Command) {
+    #[cfg(target_os = "linux")]
+    {
+        let parent = rustix::process::getpid();
+        // SAFETY: prctl, getppid and kill are async-signal-safe, so they may
+        // run between fork and exec.
+        unsafe {
+            command.pre_exec(move || {
+                rustix::process::set_parent_process_death_signal(Some(
+                    rustix::process::Signal::KILL,
+                ))?;
+                if rustix::process::getppid() != Some(parent) {
+                    rustix::process::kill_process(
+                        rustix::process::getpid(),
+                        rustix::process::Signal::KILL,
+                    )?;
+                }
+                Ok(())
+            });
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = command;
+}
+
+/// `e2fsck` from `PATH`, or from the `sbin` directories a service's `PATH`
+/// may leave out.
+fn e2fsck() -> Option<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path)
+        .chain(["/usr/sbin", "/sbin"].map(PathBuf::from))
+        .map(|dir| dir.join("e2fsck"))
+        .find(|candidate| candidate.is_file())
+}
+
 fn inspected_mounts(json: &str) -> Option<Vec<Mount>> {
     let value: serde_json::Value = serde_json::from_str(json).ok()?;
     let mounts = value["config"]["mounts"].as_array()?;
@@ -761,20 +863,81 @@ impl ComputerRuntime for Msb {
         })
     }
 
-    async fn disks(&self) -> Result<HashMap<String, u64>, RuntimeError> {
+    async fn disks(&self) -> Result<HashMap<String, DiskBytes>, RuntimeError> {
         let out = self
             .run("df", &["df", "--format", "json"], CONTROL_TIMEOUT)
             .await?;
-        if out.status != Some(0) {
-            return Err(RuntimeError::Failed {
-                operation: "df".into(),
-                message: last_line(&out.stderr, &out.stdout),
-            });
-        }
-        parse_disks(&out.stdout).ok_or_else(|| RuntimeError::Failed {
+        let failed = |message: String| RuntimeError::Failed {
             operation: "df".into(),
-            message: "unreadable output".into(),
+            message,
+        };
+        if out.status != Some(0) {
+            return Err(failed(last_line(&out.stderr, &out.stdout)));
+        }
+        let hosts = parse_disks(&out.stdout).ok_or_else(|| failed("unreadable output".into()))?;
+        let home = self.home.clone();
+        tokio::task::spawn_blocking(move || {
+            hosts
+                .into_iter()
+                .map(|(name, host)| {
+                    let data = own_raw_disk(&home, &name).and_then(|disk| ext4_data(&disk));
+                    (name, DiskBytes { host, data })
+                })
+                .collect()
         })
+        .await
+        .map_err(|e| failed(e.to_string()))
+    }
+
+    /// Punch the blocks ext4 has free out of the computer's disk file with
+    /// `e2fsck -E discard`, which discards only after a full check passes
+    /// and only blocks the filesystem does not use.
+    async fn reclaim_disk(&self, name: &str) -> Result<(), RuntimeError> {
+        let failed = |message: String| RuntimeError::Failed {
+            operation: "reclaim".into(),
+            message,
+        };
+        if !cfg!(target_os = "linux") {
+            return Err(RuntimeError::Unavailable(
+                "punching holes in a disk file needs Linux".into(),
+            ));
+        }
+        let e2fsck = e2fsck().ok_or_else(|| {
+            RuntimeError::Unavailable("e2fsck (e2fsprogs) is not installed".into())
+        })?;
+        let (home, owned) = (self.home.clone(), name.to_owned());
+        let disk = tokio::task::spawn_blocking(move || own_raw_disk(&home, &owned))
+            .await
+            .ok()
+            .flatten()
+            .ok_or_else(|| failed(format!("{name}'s disk is not a raw file of its own")))?;
+        // A run that repairs anything, such as creating lost+found, skips its
+        // discard; the next run finds the disk clean and discards.
+        for _ in 0..2 {
+            let mut command = Command::new(&e2fsck);
+            command
+                .args(["-f", "-p", "-E", "discard"])
+                .arg(&disk)
+                .env("LC_ALL", "C")
+                .kill_on_drop(true);
+            die_with_parent(&mut command);
+            let run = command.output();
+            let out = tokio::time::timeout(RECLAIM_TIMEOUT, run)
+                .await
+                .map_err(|_| failed("e2fsck timed out".into()))?
+                .map_err(|e| failed(format!("e2fsck: {e}")))?;
+            match out.status.code() {
+                Some(0) => return Ok(()),
+                Some(1 | 2) => continue,
+                _ => {
+                    return Err(failed(last_line(
+                        &String::from_utf8_lossy(&out.stderr),
+                        &String::from_utf8_lossy(&out.stdout),
+                    )));
+                }
+            }
+        }
+        Err(failed("e2fsck repaired the disk twice".into()))
     }
 
     async fn create(&self, spec: &Spec) -> Result<(), RuntimeError> {
@@ -1289,6 +1452,59 @@ mod tests {
         ] {
             assert_eq!(head_disk(unknown), None, "{unknown}");
         }
+    }
+
+    /// Only a disk that is one raw file of its own is reclaimed: a restored
+    /// computer's raw base is a hard link to the imported backup's layer,
+    /// and its writes go to a qcow2 file over it.
+    #[test]
+    fn only_a_computers_own_raw_disk_is_reclaimable() {
+        let home = tempfile::tempdir().unwrap();
+        let chain = |name: &str, layers: &[(&str, &str)]| {
+            let dir = home.path().join("sandboxes").join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            let layers: Vec<_> = layers
+                .iter()
+                .map(|(file, format)| {
+                    let path = dir.join(file);
+                    if !path.exists() {
+                        std::fs::write(&path, b"").unwrap();
+                    }
+                    serde_json::json!({"path": path, "format": format})
+                })
+                .collect();
+            std::fs::write(
+                dir.join("root-disk.json"),
+                serde_json::json!({"schema": "microsandbox.runtime-root-disk/1", "layers": layers})
+                    .to_string(),
+            )
+            .unwrap();
+            dir
+        };
+        let created = chain("created", &[("upper.ext4", "raw")]);
+        assert_eq!(
+            own_raw_disk(home.path(), "created"),
+            Some(created.join("upper.ext4"))
+        );
+        chain(
+            "restored",
+            &[("upper.ext4", "raw"), ("upper-restore.qcow2", "qcow2")],
+        );
+        assert_eq!(own_raw_disk(home.path(), "restored"), None, "layered");
+        let shared = chain("shared", &[("upper.ext4", "raw")]);
+        std::fs::hard_link(
+            shared.join("upper.ext4"),
+            home.path().join("backup-layer.raw"),
+        )
+        .unwrap();
+        assert_eq!(
+            own_raw_disk(home.path(), "shared"),
+            None,
+            "linked to a backup"
+        );
+        chain("qcow2", &[("upper.qcow2", "qcow2")]);
+        assert_eq!(own_raw_disk(home.path(), "qcow2"), None);
+        assert_eq!(own_raw_disk(home.path(), "../created"), None);
     }
 
     #[test]

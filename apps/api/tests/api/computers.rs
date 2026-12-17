@@ -8,11 +8,12 @@ use async_trait::async_trait;
 use axum::http::StatusCode;
 use common::TestApp;
 use else_api::computers::{
-    Acquire, ComputerConfig, ComputerManager, ComputerRuntime, ExecOutput, IdleAction,
+    Acquire, ComputerConfig, ComputerManager, ComputerRuntime, DiskBytes, ExecOutput, IdleAction,
     RuntimeError, RuntimeState, Spec,
 };
 use uuid::Uuid;
 mod desktop;
+mod disks;
 mod lifecycle;
 mod owner_upgrades;
 mod upgrades;
@@ -47,6 +48,8 @@ struct Fake {
     specs: Mutex<Vec<Spec>>,
     packages: Mutex<Vec<String>>,
     reinstalled: Mutex<Vec<String>>,
+    /// Disks by name; any other computer's disk holds 1 MiB on the host.
+    disks: Mutex<HashMap<String, DiskBytes>>,
 }
 
 impl Fake {
@@ -296,14 +299,30 @@ impl ComputerRuntime for Fake {
             })
             .collect())
     }
-    async fn disks(&self) -> Result<HashMap<String, u64>, RuntimeError> {
+    async fn disks(&self) -> Result<HashMap<String, DiskBytes>, RuntimeError> {
+        let disks = self.disks.lock().unwrap();
         Ok(self
             .computers
             .lock()
             .unwrap()
             .keys()
-            .map(|name| (name.clone(), 1 << 20))
+            .map(|name| {
+                let disk = disks.get(name).copied().unwrap_or(DiskBytes {
+                    host: 1 << 20,
+                    data: None,
+                });
+                (name.clone(), disk)
+            })
             .collect())
+    }
+    async fn reclaim_disk(&self, name: &str) -> Result<(), RuntimeError> {
+        self.log(format!("reclaim {name}"));
+        let state = self.computers.lock().unwrap()[name].state;
+        assert_eq!(state, RuntimeState::Stopped, "reclaimed only while stopped");
+        if let Some(disk) = self.disks.lock().unwrap().get_mut(name) {
+            disk.host = disk.data.expect("a readable disk");
+        }
+        Ok(())
     }
     async fn remove(&self, name: &str) -> Result<(), RuntimeError> {
         self.log(format!("remove {name}"));

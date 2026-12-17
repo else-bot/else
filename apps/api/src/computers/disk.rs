@@ -7,11 +7,14 @@
 //! fill the host. The usual size is what the owner sees the disk against;
 //! going over it only shows a warning.
 //!
-//! The guest cannot discard blocks (msb 0.7.13 reports discard as not
-//! supported), so the host keeps a block the guest once wrote until the
-//! disk is replaced; an upgrade writes only the files still there.
+//! The guest cannot discard blocks: msb attaches a raw disk with bounded
+//! writeback, which turns virtio discard off (msb 0.7.13 through 0.8.5). So
+//! the host keeps a block the guest once wrote and then freed, until a
+//! stopped computer's free blocks are punched out of its file
+//! ([`reclaim_due`]) or an upgrade writes only the files still there.
 
 const MIB: u64 = 1 << 20;
+const GIB: u64 = 1 << 30;
 /// The disk bytes per inode of msb's ext4: 262,144 inodes on 4 GiB.
 const BYTES_PER_INODE: u64 = 16 << 10;
 
@@ -66,6 +69,40 @@ pub fn host_free(path: &std::path::Path) -> std::io::Result<u64> {
     Ok(stat.f_bavail.saturating_mul(stat.f_frsize))
 }
 
+/// Whether a stopped disk holding `host` bytes on the host for `data` bytes
+/// of files holds enough freed blocks to punch out: at least 1 GiB, and at
+/// least half as much again as its files.
+pub fn reclaim_due(host: u64, data: u64) -> bool {
+    host.saturating_sub(data) >= GIB.max(data / 2)
+}
+
+/// The bytes of files and metadata on an ext4 filesystem, from its
+/// superblock (the 1024 bytes at offset 1024). Inode slots still free are
+/// left out: msb's ext4 initializes its inode tables lazily, so they hold
+/// no host blocks. The counts are exact once the guest stopped cleanly.
+pub fn ext4_data_bytes(superblock: &[u8; 1024]) -> Option<u64> {
+    let u16_at = |at: usize| u64::from(u16::from_le_bytes([superblock[at], superblock[at + 1]]));
+    let u32_at = |at: usize| {
+        u64::from(u32::from_le_bytes(
+            superblock[at..at + 4].try_into().expect("four bytes"),
+        ))
+    };
+    if u16_at(0x38) != 0xEF53 {
+        return None;
+    }
+    let wide = u32_at(0x60) & 0x80 != 0;
+    let hi = |at: usize| if wide { u32_at(at) << 32 } else { 0 };
+    let blocks = u32_at(0x04) | hi(0x150);
+    let free = u32_at(0x0C) | hi(0x158);
+    let block_size = 1024u64.checked_shl(u32::try_from(u32_at(0x18)).ok()?)?;
+    let inode_size = match u32_at(0x4C) {
+        0 => 128,
+        _ => u16_at(0x58),
+    };
+    let used = blocks.checked_sub(free)?.checked_mul(block_size)?;
+    Some(used.saturating_sub(u32_at(0x10) * inode_size))
+}
+
 fn gb(bytes: u64) -> String {
     format!("{:.1}", bytes as f64 / (1u64 << 30) as f64)
 }
@@ -74,7 +111,53 @@ fn gb(bytes: u64) -> String {
 mod tests {
     use super::*;
 
-    const GIB: u64 = 1 << 30;
+    #[test]
+    fn freed_blocks_are_reclaimed_past_a_gib_and_half_the_files() {
+        assert!(reclaim_due(2_200_000_000, 50_000_000), "deleted 2 GB");
+        assert!(!reclaim_due(1_000_000_000, 50_000_000), "under a GiB");
+        assert!(!reclaim_due(14 * GIB, 10 * GIB), "under half the files");
+        assert!(reclaim_due(15 * GIB, 10 * GIB));
+        assert!(!reclaim_due(GIB, 3 * GIB), "host under the files");
+    }
+
+    fn superblock(fields: &[(usize, &[u8])]) -> [u8; 1024] {
+        let mut sb = [0u8; 1024];
+        for (at, bytes) in fields {
+            sb[*at..*at + bytes.len()].copy_from_slice(bytes);
+        }
+        sb
+    }
+
+    #[test]
+    fn data_bytes_come_from_used_blocks_less_free_inode_slots() {
+        // The 16 GiB disk measured live: 97,843 of 4,194,304 blocks used,
+        // 26 of 1,048,576 inodes used.
+        let sb = superblock(&[
+            (0x04, &4_194_304u32.to_le_bytes()),
+            (0x0C, &4_096_461u32.to_le_bytes()),
+            (0x10, &1_048_550u32.to_le_bytes()),
+            (0x18, &2u32.to_le_bytes()),
+            (0x38, &[0x53, 0xEF]),
+            (0x4C, &1u32.to_le_bytes()),
+            (0x58, &256u16.to_le_bytes()),
+        ]);
+        assert_eq!(ext4_data_bytes(&sb), Some(132_336_128));
+        let wide = superblock(&[
+            (0x04, &0u32.to_le_bytes()),
+            (0x0C, &0u32.to_le_bytes()),
+            (0x18, &2u32.to_le_bytes()),
+            (0x38, &[0x53, 0xEF]),
+            (0x60, &0x80u32.to_le_bytes()),
+            (0x150, &1u32.to_le_bytes()),
+            (0x158, &0u32.to_le_bytes()),
+        ]);
+        assert_eq!(
+            ext4_data_bytes(&wide),
+            Some(17_592_186_044_416),
+            "64-bit counts"
+        );
+        assert_eq!(ext4_data_bytes(&[0; 1024]), None, "not ext4");
+    }
 
     #[test]
     fn small_files_need_a_block_each() {

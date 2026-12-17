@@ -49,7 +49,8 @@ use sqlx::{SqliteConnection, SqlitePool};
 use uuid::Uuid;
 
 pub use runtime::{
-    ComputerRuntime, DiskFormat, ExecOutput, Mount, ReadOnlyDisk, RuntimeError, RuntimeState, Spec,
+    ComputerRuntime, DiskBytes, DiskFormat, ExecOutput, Mount, ReadOnlyDisk, RuntimeError,
+    RuntimeState, Spec,
 };
 pub use state::{Desired, Observed, UpgradeState};
 use state::{Transition, Wake};
@@ -307,10 +308,12 @@ pub struct ComputerManager {
     upgrade_stop: tokio_util::sync::CancellationToken,
     browser_refs: Actor<HashMap<Uuid, HashMap<String, browser_refs::RefLabel>>>,
     disks: Actor<DiskScan>,
+    /// When maintenance last tried to reclaim each bot's disk.
+    reclaims: Actor<HashMap<Uuid, std::time::Instant>>,
 }
 
-/// The host bytes of every computer's disk, by runtime name.
-type Disks = Arc<HashMap<String, u64>>;
+/// Every computer's disk, by runtime name.
+type Disks = Arc<HashMap<String, DiskBytes>>;
 
 /// How long a scan of the computers' disks is reused.
 const DISK_SCAN_TTL: Duration = Duration::from_secs(60);
@@ -391,6 +394,7 @@ impl ComputerManager {
             upgrade_stop: tokio_util::sync::CancellationToken::new(),
             browser_refs: Actor::default(),
             disks: Actor::default(),
+            reclaims: Actor::default(),
         }
     }
 
@@ -921,13 +925,21 @@ mod tests {
         scan.state = ScanState::Scanning { stale: false };
         assert!(!scan.due(), "one scan at a time");
         scan.invalidate();
-        scan.scanned(Some(Arc::new(HashMap::from([("a".to_owned(), 1)]))));
-        assert_eq!(scan.disks.get("a"), Some(&1), "the result is still shown");
+        let disk = DiskBytes {
+            host: 1,
+            data: None,
+        };
+        scan.scanned(Some(Arc::new(HashMap::from([("a".to_owned(), disk)]))));
+        assert_eq!(
+            scan.disks.get("a"),
+            Some(&disk),
+            "the result is still shown"
+        );
         assert!(scan.due(), "and scanned again");
         scan.state = ScanState::Scanning { stale: false };
         scan.scanned(None);
         assert!(!scan.due(), "a failed scan waits like a successful one");
-        assert_eq!(scan.disks.get("a"), Some(&1));
+        assert_eq!(scan.disks.get("a"), Some(&disk));
         scan.invalidate();
         assert!(scan.due());
     }

@@ -7,7 +7,7 @@ use common::TestApp;
 use else_api::computers::jobs::{JobStatus, Started};
 use else_api::computers::runtime::Msb;
 use else_api::computers::{
-    Acquire, ComputerConfig, ComputerManager, ComputerRuntime, RuntimeState, Spec,
+    Acquire, ComputerConfig, ComputerManager, ComputerRuntime, DiskBytes, RuntimeState, Spec,
 };
 use serde_json::Value;
 use uuid::Uuid;
@@ -878,6 +878,66 @@ async fn a_full_disk_of_small_files_upgrades() {
         before
     );
     run(&manager, bot, "head -c 1G /dev/zero > more && sync", 300).await;
+}
+
+/// The disk of a scan that `done` accepts, which waits out the scan cache.
+async fn scanned(
+    manager: &ComputerManager,
+    name: &str,
+    done: impl Fn(&DiskBytes) -> bool,
+) -> DiskBytes {
+    let deadline = Instant::now() + Duration::from_secs(300);
+    loop {
+        if let Some(disk) = manager.disks().await.get(name).copied().filter(&done) {
+            return disk;
+        }
+        assert!(Instant::now() < deadline, "{name}'s disk never scanned");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+/// A computer that wrote 3 GiB and deleted it gives those blocks back to
+/// the host once it is stopped (#904), and boots again with its files.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_computer_gives_its_deleted_files_blocks_back() {
+    if !live() {
+        eprintln!("SKIPPED: set ELSE_LIVE_VM=1 to boot real Microsandbox VMs");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("microsandbox");
+    std::fs::create_dir_all(&home).unwrap();
+    let _cleanup = Cleanup { home: home.clone() };
+    load(&home, dir.path(), "else-guest:2");
+    let app = TestApp::installed().await;
+    let manager = manager(&app, dir.path(), "else-guest:2").await;
+    let bot: Uuid = app.create_bot("Builder").await.parse().unwrap();
+    let kept = run(
+        &manager,
+        bot,
+        "head -c 50M /dev/urandom > kept && head -c 3G /dev/urandom > build && sync && \
+         rm build && sync && sha256sum kept | cut -c1-64",
+        600,
+    )
+    .await;
+    stop(&app, &manager, bot).await;
+    let (name, _) = runtime_name(&app, bot).await;
+    let before = scanned(&manager, &name, |disk| disk.data.is_some()).await;
+    let data = before.data.unwrap();
+    eprintln!("before: host {} data {data}", before.host);
+    assert!(before.host > data + (5 << 29), "{before:?}");
+
+    manager.reclaim_disks().await.unwrap();
+    let after = scanned(&manager, &name, |disk| disk.host < before.host).await;
+    eprintln!("after: host {} data {:?}", after.host, after.data);
+    assert!(
+        after.host < data + (256 << 20),
+        "the host holds about the files: {after:?}"
+    );
+    assert_eq!(
+        run(&manager, bot, "sha256sum kept | cut -c1-64", 300).await,
+        kept
+    );
 }
 
 /// A desktop bot installs as root with sudo; an upgrade carries its APT
