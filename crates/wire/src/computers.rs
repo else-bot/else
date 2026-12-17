@@ -48,6 +48,10 @@ pub struct Computer {
     /// The usual disk size, which the disk can grow past; a computer whose
     /// disk is smaller reports its own size.
     pub disk_size_bytes: Option<u64>,
+    /// What the computer's disk holds on the host, which can exceed
+    /// `disk_used_bytes` by the blocks its deleted files left behind.
+    #[serde(default)]
+    pub disk_host_bytes: Option<u64>,
     pub cpus: u32,
     pub cpu_percent: Option<f64>,
     pub memory_used_bytes: Option<u64>,

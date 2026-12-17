@@ -1,6 +1,6 @@
 use super::{
     ComputerError, ComputerManager, Desired, GUEST_CHECKPOINT, IdleAction, Observed, Ordering,
-    Reason, Transition,
+    Reason, RuntimeError, RuntimeState, Transition, disk,
 };
 use crate::db::turns::ACTIVE_STATUSES;
 use std::mem::DropGuard;
@@ -8,6 +8,9 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
+
+/// How long a bot whose disk was reclaimed, or tried, waits for the next try.
+const RECLAIM_RETRY: Duration = Duration::from_secs(24 * 3600);
 
 impl ComputerManager {
     /// Owner stop: no implicit wake until resumed. Active leases are
@@ -281,6 +284,79 @@ impl ComputerManager {
         Ok(())
     }
 
+    /// Give the host back the blocks a stopped computer's files no longer
+    /// use, for the one disk with the most to give ([`disk::reclaim_due`]),
+    /// at most once a day per bot. It holds the bot's operation lock until
+    /// done, so the computer cannot start while its disk file changes; a
+    /// bot that needs it meanwhile waits.
+    pub async fn reclaim_disks(&self) -> Result<(), ComputerError> {
+        if !self.inspected.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let disks = self.disks().await;
+        let stopped: Vec<(Uuid, String)> = sqlx::query_as(
+            "SELECT bot_id, runtime_name FROM bot_computers WHERE observed_state = 'stopped'",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let tried = self
+            .reclaims
+            .call(|tried| {
+                tried.retain(|_, at| at.elapsed() < RECLAIM_RETRY);
+                tried
+                    .keys()
+                    .copied()
+                    .collect::<std::collections::HashSet<_>>()
+            })
+            .await;
+        let Some((freed, bot, name)) = stopped
+            .into_iter()
+            .filter(|(bot, _)| !tried.contains(bot))
+            .filter_map(|(bot, name)| {
+                let bytes = disks.get(&name)?;
+                let data = bytes.data?;
+                disk::reclaim_due(bytes.host, data).then(|| (bytes.host - data, bot, name))
+            })
+            .max_by_key(|(freed, ..)| *freed)
+        else {
+            return Ok(());
+        };
+        let Some(_op) = self.try_op(bot).await else {
+            return Ok(());
+        };
+        let still_stopped: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM bot_computers
+                            WHERE bot_id = ?1 AND runtime_name = ?2 AND observed_state = 'stopped')",
+        )
+        .bind(bot)
+        .bind(&name)
+        .fetch_one(&self.pool)
+        .await?;
+        if !still_stopped || self.runtime.state(&name).await? != Some(RuntimeState::Stopped) {
+            return Ok(());
+        }
+        self.reclaims
+            .call(move |tried| tried.insert(bot, std::time::Instant::now()))
+            .await;
+        let started = std::time::Instant::now();
+        match self.runtime.reclaim_disk(&name).await {
+            Ok(()) => tracing::info!(
+                bot = %bot,
+                freed_bytes = freed,
+                seconds = started.elapsed().as_secs(),
+                "reclaimed a computer's freed disk blocks"
+            ),
+            Err(RuntimeError::Unavailable(reason)) => {
+                tracing::info!(bot = %bot, %reason, "cannot reclaim a computer's freed disk blocks");
+            }
+            Err(err) => {
+                tracing::warn!(bot = %bot, error = %err, "reclaiming a computer's freed disk blocks failed");
+            }
+        }
+        self.rescan_disks().await;
+        Ok(())
+    }
+
     pub(super) async fn holder_is_live(&self, holder: &str) -> Result<bool, sqlx::Error> {
         let Some((kind, id)) = holder.split_once(':') else {
             return Ok(false);
@@ -376,6 +452,25 @@ impl ComputerManager {
             })
         };
         let _orphans = DropGuard::new(orphans, |task| task.abort());
+        let reclaims = {
+            let manager = self.clone();
+            let cancel = cancel.clone();
+            tokio::spawn(async move {
+                // A pass reads the disk scan, so the first waits: a scan
+                // taken before any computer starts would be kept a minute.
+                loop {
+                    tokio::select! {
+                        _ = cancel.cancelled() => return,
+                        _ = tokio::time::sleep(Duration::from_secs(60)) => {}
+                    }
+                    if let Err(err) = manager.reclaim_disks().await {
+                        tracing::warn!(error = %err, "reclaiming computer disks failed");
+                    }
+                }
+            })
+        };
+        // Aborting drops a running `e2fsck`, which kills it.
+        let _reclaims = DropGuard::new(reclaims, |task| task.abort());
         loop {
             if let Err(err) = self.tick(&cancel).await {
                 tracing::warn!(error = %err, "computer maintenance failed");

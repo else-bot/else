@@ -227,8 +227,9 @@ const MIB: u64 = 1024 * 1024;
 
 /// Every created computer of an active bot, oldest bot first, with its
 /// upgrade and its use: CPU, memory and the disk's size only while it runs,
-/// as the guest reports them; otherwise the disk's host blocks, from a scan
-/// at most a minute old. `rollback_bytes` is the disk still held by the
+/// as the guest reports them; otherwise the files on its disk, or its host
+/// blocks when the disk cannot be read. Host blocks come from a scan at most
+/// a minute old. `rollback_bytes` is the disk still held by the
 /// computers that upgrades and rollbacks kept.
 async fn list(State(state): State<Arc<AppState>>) -> Result<Json<Computers>, ApiError> {
     let computers = manager(&state)?;
@@ -271,7 +272,7 @@ async fn list(State(state): State<Arc<AppState>>) -> Result<Json<Computers>, Api
     let latest = &computers.config().image;
     let rollback_bytes = replaced
         .iter()
-        .filter_map(|name| disks.get(name).copied())
+        .filter_map(|name| disks.get(name).map(|disk| disk.host))
         .reduce(|a, b| a + b);
     let mut listed = Vec::with_capacity(rows.len());
     for row in rows {
@@ -286,9 +287,10 @@ async fn list(State(state): State<Arc<AppState>>) -> Result<Json<Computers>, Api
             .and_then(|usage| usage.cpus)
             .unwrap_or(row.cpus.max(1) as u32);
         let usual = computers.config().disk_usual_bytes;
+        let scanned = disks.get(&row.runtime_name);
         let (disk_used, disk_size) = match live.and_then(|usage| usage.disk) {
             Some((used, size)) => (Some(used), size.min(usual)),
-            None => (disks.get(&row.runtime_name).copied(), usual),
+            None => (scanned.map(|disk| disk.data.unwrap_or(disk.host)), usual),
         };
         listed.push(Computer {
             bot_id: row.bot_id,
@@ -299,6 +301,7 @@ async fn list(State(state): State<Arc<AppState>>) -> Result<Json<Computers>, Api
             upgrade,
             disk_used_bytes: disk_used,
             disk_size_bytes: Some(disk_size),
+            disk_host_bytes: scanned.map(|disk| disk.host),
             cpus,
             cpu_percent: live
                 .map(|usage| f64::from((usage.cpu_percent / cpus as f32).clamp(0.0, 100.0))),

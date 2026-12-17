@@ -59,7 +59,7 @@ pub(super) fn summary(report: &Computers) -> String {
     let disk: u64 = report
         .computers
         .iter()
-        .filter_map(|c| c.disk_used_bytes)
+        .filter_map(|c| c.disk_host_bytes.or(c.disk_used_bytes))
         .sum();
     let mut text = format!(
         "{count} {} · {running} running · {outdated} outdated · {} GB disk",
@@ -70,6 +70,20 @@ pub(super) fn summary(report: &Computers) -> String {
         text.push_str(&format!(", plus {} GB kept for rollback", gb(rollback)));
     }
     text
+}
+
+/// The host space a computer's disk holds beyond its files, once that is a
+/// GB or more: the blocks its deleted files left behind.
+pub(super) fn host_line(computer: &Computer) -> Option<String> {
+    let used = computer.disk_used_bytes?;
+    let host = computer.disk_host_bytes?;
+    (host.saturating_sub(used) >= 1 << 30).then(|| {
+        format!(
+            "Holds {} GB on the host for {} GB of files.",
+            gb(host),
+            gb(used)
+        )
+    })
 }
 
 pub(super) fn queue_line(
@@ -187,6 +201,19 @@ mod tests {
         report.computers[2].upgrade = None;
         assert!(!queue_active(&report));
         assert!(queue_line(&report, |_| "Bot".into()).is_none());
+    }
+
+    #[test]
+    fn a_disk_holding_a_gb_more_than_its_files_shows_both() {
+        let mut computer = computer(1, json!(null));
+        assert_eq!(host_line(&computer), None, "an older server");
+        computer.disk_host_bytes = Some(13314398208 + (1 << 30) - 1);
+        assert_eq!(host_line(&computer), None);
+        computer.disk_host_bytes = Some(40 << 30);
+        assert_eq!(
+            host_line(&computer).as_deref(),
+            Some("Holds 40 GB on the host for 12.4 GB of files.")
+        );
     }
 
     #[test]

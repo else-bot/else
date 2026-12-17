@@ -412,6 +412,9 @@ impl View {
                 theme.warning,
             ));
         }
+        if let Some(line) = host_line(computer) {
+            card = card.child(notice(line, theme.muted_foreground));
+        }
         match &computer.upgrade {
             Some(ComputerUpgrade::Failed { error }) => card = card.child(notice(format!("Upgrade failed: {error} The bot stayed on its previous computer."), theme.danger)),
             Some(ComputerUpgrade::Waiting { reason }) => card = card.child(notice(format!("Waiting. {reason} The queue retries {name} after the others."), theme.warning)),
