@@ -660,6 +660,8 @@ pub struct DeletePrompt {
     pub title: String,
     /// Where its bots go.
     pub description: String,
+    /// What the desktop's confirmation says: what changes, what stays saved.
+    pub confirmation: String,
 }
 
 /// A choice of the category picker.
@@ -993,9 +995,11 @@ impl Categories {
             .find(|c| c.id == id)
             .map(|c| c.name)
             .unwrap_or_default();
+        let moved = untracked(|| count(Some(id)));
         Ok(DeletePrompt {
             title: format!("Delete {label}?"),
-            description: delete_description(untracked(|| count(Some(id)))),
+            description: delete_description(moved),
+            confirmation: super::details::delete_confirmation("category", moved)?,
         })
     }
 

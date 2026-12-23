@@ -656,7 +656,7 @@ function CategoryDialog(props: { category: string | null }) {
   const remove = () =>
     form.act(async (id) => {
       const prompt = await Categories.deletePrompt(id);
-      if (await confirm(prompt.title, prompt.description, "Delete")) {
+      if (await confirm(prompt.title, prompt.confirmation, "Delete")) {
         await Categories.deleteCategory(id).catch(alertProblem("Couldn't delete"));
       }
     });

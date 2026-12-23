@@ -34,6 +34,9 @@ export const bots: Accessor<BotItem[]> = await Session.bots();
 /** The bot list in sections, or narrowed by its search (`Session.search`), live. */
 export const botList: Accessor<BotList> = await Session.botList();
 
+/** The bot list as the desktop's sidebar lays it out, live. */
+export const sidebar: Accessor<BotList> = await Session.sidebar();
+
 /** Where a connect form is. */
 export type ConnectStep =
   | { kind: "editing" }

@@ -280,6 +280,11 @@ fn active_turn(conversation: &Conversation) -> Option<&Turn> {
         .filter(|turn| turn.status.is_working() || turn.status == TurnStatus::Waiting)
 }
 
+/// The turn Stop stops.
+pub fn active_turn_id(conversation: &Conversation) -> Option<Uuid> {
+    active_turn(conversation).map(|turn| turn.id)
+}
+
 /// The request of the turn Stop stops.
 pub fn active_request(conversation: &Conversation) -> Option<Uuid> {
     active_turn(conversation).map(|turn| turn.request_id)

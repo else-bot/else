@@ -63,6 +63,9 @@ import plug from "../../assets/icons/plug.svg";
 import send from "../../assets/icons/send.svg";
 import trash from "../../assets/icons/trash.svg";
 import zap from "../../assets/icons/zap.svg";
+// The sidebar's stopped and failed bots.
+import pause from "../../assets/icons/pause.svg";
+import circleX from "../../assets/icons/circle-x.svg";
 
 const ICONS = {
   "arrow-up": arrowUp,
@@ -133,6 +136,9 @@ const ICONS = {
   trash,
   // Create bot's Fast speed.
   zap,
+  // A stopped bot and a failed one, in the sidebar.
+  pause,
+  "circle-x": circleX,
 } as const;
 
 export type IconName = keyof typeof ICONS;

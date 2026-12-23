@@ -3,7 +3,7 @@
 // bar, the shortcuts and the buttons share. The server's state is Rust's
 // (`else-native`); this keeps only what the desktop's layout decides.
 import { type Accessor, type InputRef, signal, untracked, type ViewRef } from "nsh";
-import { Chats, Session } from "else-native";
+import { Chats, Details, Session } from "else-native";
 import { botList, bots } from "else-native/session";
 import { alertProblem, confirm } from "./ui/Dialog";
 
@@ -119,8 +119,23 @@ export function registerSidebar(view: ViewRef) {
   sidebarView = view;
 }
 
+/** A click on a bot's row asked for its composer, which may not be there yet. */
+let focusWhenOpen = false;
+
 export function registerComposer(input: InputRef | undefined) {
   composerInput = input;
+  if (input && focusWhenOpen) {
+    focusWhenOpen = false;
+    input.focus();
+  }
+}
+
+/** Opens `bot` with its composer focused, as a click on its row does in
+ * the GPUI sidebar. */
+export function openBot(bot: string) {
+  if (untracked(selectedBot) === bot) return focusComposer();
+  focusWhenOpen = true;
+  select(bot);
 }
 
 export function focusComposer() {
@@ -188,11 +203,7 @@ export function deletable(bot: string | null): boolean {
 export async function deleteBot(bot = untracked(selectedBot)) {
   const item = untracked(bots).find((b) => b.id === bot);
   if (!item || item.main) return;
-  const go = await confirm(
-    `Delete ${item.name}?`,
-    "Any work in progress stops and the bot leaves your list. Its history, memory and files are kept.",
-    "Delete",
-  );
+  const go = await confirm(`Delete ${item.name}?`, await Details.deleteConfirmation("bot", 0), "Delete");
   if (!go) return;
   await Session.deleteBot(item.id).catch(alertProblem("Couldn't delete the bot"));
 }

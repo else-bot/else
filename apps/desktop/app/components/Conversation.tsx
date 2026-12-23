@@ -2,13 +2,13 @@
 // the transcript at reading width, streaming in, the waits tray and the
 // composer. The chat's state is Rust's (`Chats`); this pane shows it.
 import { type Accessor, cleanup, computed, effect, keymap, List, type ListRef, Text, untracked, View } from "nsh";
-import { BotAvatar, type BotItem, type ChatLine, type ChatState, Chats } from "else-native";
+import { BotAvatar, type ChatLine, type ChatState, Chats, Session } from "else-native";
 import { bots } from "else-native/session";
 import { useScope } from "else-native/scope";
-import { details, finding, focusComposer, loadOlder, toggleDetails, toggleFind } from "../store";
+import { details, finding, focusComposer, loadOlder, newBot, toggleDetails, toggleFind } from "../store";
 import { alertProblem } from "../ui/Dialog";
 import { Button as BaseButton } from "nsh/base";
-import { IconButton } from "../ui/Button";
+import { Button, IconButton } from "../ui/Button";
 import { Icon } from "../ui/Icon";
 import { controlling } from "../computer";
 import { Composer } from "./Composer";
@@ -18,8 +18,12 @@ import { DiskLine } from "./DiskLine";
 import { PauseStrip } from "./PauseStrip";
 import { Line } from "./Lines";
 import { flash, revealRequest } from "./reveal";
+import { Faces } from "./Sidebar";
 import { WaitsTray } from "./Waits";
 import { keepWarm } from "./warm";
+
+/** What the pane says while no bot is selected, live. */
+const noConversation = await Session.noConversation();
 
 const EMPTY: ChatState = {
   status: "loading",
@@ -56,15 +60,6 @@ export function useChat(bot: string): Accessor<ChatState> {
   });
 }
 
-/** Where the bot stands, under its name in the header, as the GPUI app
- * writes it: waiting on the owner, working, or at rest. */
-function state(bot: BotItem | undefined): string {
-  if (!bot) return "";
-  if (bot.needsYou) return "Waiting for you";
-  if (bot.working) return "Working";
-  return bot.main ? "Main assistant" : "Idle";
-}
-
 export function Conversation(props: { bot: string }) {
   const chat = useChat(props.bot);
   // The chat stays open after switching away, to show at once again; its
@@ -77,20 +72,26 @@ export function Conversation(props: { bot: string }) {
     <View class="flex-1 bg-background">
       <View class="h-14 flex-row items-center gap-2.5 border-b border-border pr-3 pl-5">
         <If when={record()}>
-          {(bot) => <BotAvatar shape={bot().avatarShape} color={bot().avatarColor} size={28} live working={bot().working} />}
+          {(bot) => <BotAvatar shape={bot().avatarShape} color={bot().avatarColor} size={28} live working={bot().busy} />}
         </If>
         <View class="flex-1">
           <Text role="header" class="line-clamp-1 text-base font-semibold text-foreground">
             {name()}
           </Text>
-          <Text class="line-clamp-1 text-xs text-muted-foreground">{state(record())}</Text>
+          {/* Where it stands, after the faces of the bots it waits on, as in the GPUI app. */}
+          <View class="min-w-0 flex-row items-center gap-1">
+            <If when={(record()?.waitingOn.length ?? 0) > 0}>
+              <Faces faces={record()!.waitingOn} />
+            </If>
+            <Text class="min-w-0 flex-1 line-clamp-1 text-xs text-muted-foreground">{record()?.headerStatus ?? ""}</Text>
+          </View>
         </View>
         {/* While the details show, these sit in their header, as in the GPUI app. */}
         <If when={!details()}>
           <IconButton icon="search" label="Find in conversation" shortcut="mod+f" selected={finding()} onPress={toggleFind} />
           <IconButton
             icon="panel-right"
-            label="Bot details"
+            label="Show bot details"
             shortcut="mod+shift+b"
             onPress={toggleDetails}
             testID="toggle-details"
@@ -212,11 +213,15 @@ function Transcript(props: { bot: string; lines: ChatLine[]; unseenBelow: boolea
   );
 }
 
-/** The pane while no bot is selected. */
+/** The pane while no bot is selected, as the GPUI app has it: what the
+ * connection allows, and Create bot once the list is in. */
 export function NoConversation() {
   return (
-    <View class="flex-1 items-center justify-center bg-background">
-      <Text class="text-[13px] text-muted-foreground">Select a bot to start a conversation.</Text>
+    <View class="flex-1 items-center justify-center gap-3 bg-background">
+      <Text class="text-sm text-muted-foreground">{noConversation().message}</Text>
+      <If when={noConversation().create}>
+        <Button label="Create bot" variant="primary" onPress={newBot} testID="empty-create" />
+      </If>
     </View>
   );
 }

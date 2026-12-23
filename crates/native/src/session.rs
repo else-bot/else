@@ -374,6 +374,23 @@ pub fn bots() -> Signal<Bots> {
     global::<Bots>()
 }
 
+/// The stops this app sent, by bot: the turn each stopped. The sidebar
+/// says Stopping while that turn is still the bot's active one.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StopsSent(pub HashMap<Uuid, Uuid>);
+
+impl StopsSent {
+    /// This app stopped `bot`'s turn at work.
+    pub fn stopping(&self, bot: &Bot) -> bool {
+        let active = bot.activity.as_ref().and_then(|a| a.active_turn_id);
+        active.is_some() && self.0.get(&bot.id).copied() == active
+    }
+}
+
+pub fn stops_sent() -> Signal<StopsSent> {
+    global::<StopsSent>()
+}
+
 /// The live connection, as the owner sees it.
 #[derive(Clone, Default, PartialEq)]
 pub enum LiveState {
@@ -875,6 +892,23 @@ mod tests {
     use super::*;
     use crate::bots::Reading;
     use else_wire::bots::ReplyPosition;
+
+    #[test]
+    fn a_sent_stop_says_stopping_only_while_its_turn_is_at_work() {
+        let turn = Uuid::from_u128(7);
+        let bot = |active: Option<Uuid>| -> Bot {
+            serde_json::from_value(serde_json::json!({
+                "id": Uuid::nil(), "name": "Dev",
+                "activity": { "phase": "working", "active_turn_id": active, "queued_count": 0 }
+            }))
+            .unwrap()
+        };
+        let sent = StopsSent(HashMap::from([(Uuid::nil(), turn)]));
+        assert!(sent.stopping(&bot(Some(turn))));
+        assert!(!sent.stopping(&bot(Some(Uuid::from_u128(8)))));
+        assert!(!sent.stopping(&bot(None)));
+        assert!(!StopsSent::default().stopping(&bot(Some(turn))));
+    }
 
     #[test]
     fn problems_never_show_a_remembered_owner_key() {

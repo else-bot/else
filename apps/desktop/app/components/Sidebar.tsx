@@ -9,24 +9,23 @@ import { type JSX, keymap, List, signal, Text, untracked, View, type ViewRef } f
 import { Button as BaseButton } from "nsh/base";
 import { isAvailable, type MenuItem } from "nsh/desktop";
 import { showMenu } from "../ui/ContextMenu";
-import { type BotItem, type BotLine, BotAvatar, Categories, type SectionItem, Session } from "else-native";
-import { botList, link } from "else-native/session";
+import { type BotItem, type BotLine, BotAvatar, Categories, type Face, type SectionItem, Session } from "else-native";
+import { link, sidebar as botList } from "else-native/session";
 import { IconButton, label as shortcutLabel } from "../ui/Button";
 import { openSettings } from "../settings/sheet";
 import { alertProblem, confirm } from "../ui/Dialog";
-import { Icon, type IconName } from "../ui/Icon";
+import { Icon, type IconName, type IconTone } from "../ui/Icon";
 import { pointerOff, pointerOn } from "./warm";
 import {
   deleteBot,
   editBot,
   focusComposer,
-  focusSidebar,
   moveSelection,
   newBot,
   newCategory,
+  openBot,
   openDialog,
   registerSidebar,
-  select,
   selected,
 } from "../store";
 
@@ -106,7 +105,14 @@ function ListKeys() {
 function Line(props: { line: BotLine }) {
   return (
     <DropZone line={props.line}>
-      <If when={props.line.header} else={<DraggableBot line={props.line} />}>
+      <If
+        when={props.line.header}
+        else={
+          <If when={props.line.bot} else={<NoBots />}>
+            <DraggableBot line={props.line} />
+          </If>
+        }
+      >
         {(header) => (
           <DraggableCategory category={header().collapsible ? header().section : ""} title={header().title}>
             <HeaderButton header={header()} line={props.line} />
@@ -114,6 +120,15 @@ function Line(props: { line: BotLine }) {
         )}
       </If>
     </DropZone>
+  );
+}
+
+/** An open category without bots, as the GPUI sidebar says it. */
+function NoBots() {
+  return (
+    <View class="px-2 py-1">
+      <Text class="text-xs text-muted-foreground">No bots</Text>
+    </View>
   );
 }
 
@@ -192,7 +207,7 @@ function DropZone(props: { line: BotLine; children: JSX.Element }) {
 /** A bot's row, which drags onto a category while the list has them. */
 function DraggableBot(props: { line: BotLine }) {
   const bot = () => props.line.bot!;
-  const draggable = () => !bot().main && botList().lines.some((line) => line.header?.collapsible);
+  const draggable = () => !bot().main && !bot().deleting && botList().lines.some((line) => line.header?.collapsible);
   return (
     <View
       dragValue={draggable() ? ({ kind: "bot", id: bot().id } satisfies Dragged) : undefined}
@@ -249,7 +264,7 @@ function HeaderButton(props: { header: SectionItem; line: BotLine }) {
       }`}
     >
       <Text class="flex-1 text-xs font-semibold text-muted-foreground">
-        {props.line.key === "waiting" ? "Needs you" : header().title}
+        {header().title}
       </Text>
       <If
         when={header().collapsible}
@@ -268,33 +283,30 @@ function HeaderButton(props: { header: SectionItem; line: BotLine }) {
 function BotRow(props: { bot: BotItem }) {
   const bot = () => props.bot;
   const isSelected = () => selected() === bot().id;
-  const tone = () =>
-    bot().working
-      ? "text-primary"
-      : bot().needsYou
-        ? "text-warning"
-        : bot().problem
-          ? "text-destructive"
-          : "text-muted-foreground";
+  // A bot being deleted stays, dimmed, and takes no clicks or menu.
+  const dimmed = () => bot().deleting || (bot().muted && !bot().needsYou && !isSelected());
   return (
     <BaseButton
-      onPress={() => {
-        select(bot().id);
-        // The list takes the keyboard, as the GPUI sidebar does: ↑ and ↓ go on from here.
-        focusSidebar();
-      }}
+      onPress={() => openBot(bot().id)}
       onContextMenu={(e) => openBotMenu(bot(), e.pagePosition)}
       onMouseEnter={() => pointerOn(bot().id)}
       onMouseLeave={pointerOff}
-      accessibilityLabel={`${bot().name}, ${bot().subtitle}`}
+      disabled={bot().deleting}
+      accessibilityLabel={`${bot().name}, ${bot().statusText}`}
       accessibilityState={{ selected: isSelected() }}
       testID={`bot-${bot().id}`}
-      class={`min-h-[42px] cursor-pointer flex-row items-center gap-2.5 rounded-(--radius) px-2 py-[3px] ${
-        isSelected() ? "bg-selected" : "hover:bg-hover"
-      } ${bot().muted && !isSelected() ? "opacity-60" : ""}`}
+      class={`min-h-[42px] flex-row items-center gap-2.5 rounded-(--radius) px-2 py-[3px] ${
+        isSelected() ? "bg-selected" : bot().deleting ? "" : "cursor-pointer hover:bg-hover"
+      } ${dimmed() ? "opacity-50" : ""}`}
     >
       <View class="size-[30px] items-center justify-center">
-        <BotAvatar shape={bot().avatarShape} color={bot().avatarColor} size={26} live working={bot().working} />
+        <BotAvatar
+          shape={bot().avatarShape}
+          color={bot().avatarColor}
+          size={26}
+          live={!bot().deleting}
+          working={bot().busy}
+        />
         <If when={bot().main}>
           <View
             accessibilityLabel="Main bot"
@@ -307,15 +319,16 @@ function BotRow(props: { bot: BotItem }) {
       <View class="flex-1 gap-px">
         <View class="flex-row items-center gap-1">
           <Text class="line-clamp-1 shrink text-sm font-medium text-sidebar-foreground">{bot().name}</Text>
-          <If when={bot().muted}>
+          <If when={bot().muted && !bot().deleting}>
             <Icon name="bell-off" tone="muted" size="xs" label="Muted" />
           </If>
+          <If when={bot().watching}>{(label) => <Icon name="eye" tone="muted" size="xs" label={label()} />}</If>
           <View class="flex-1" />
           <If when={bot().waited}>
             {(waited) => <Text class="pl-2 text-xs text-faint-foreground">{waited()}</Text>}
           </If>
         </View>
-        <Subtitle bot={bot()} tone={tone()} />
+        <Subtitle bot={bot()} />
       </View>
       <If when={bot().unread}>
         <View accessibilityLabel="Unread" class="size-2 rounded-full bg-primary" />
@@ -324,32 +337,69 @@ function BotRow(props: { bot: BotItem }) {
   );
 }
 
-/** What a waiting bot needs, by `BotItem.need`, as the GPUI sidebar marks it. */
-const NEED_ICONS: Record<string, IconName> = {
+/** Each status's icon, by `BotItem.status`, as the GPUI sidebar marks it;
+ * a message and work have none, and a bot parked on others shows their
+ * faces instead of the hourglass. */
+const STATUS_ICONS: Record<string, IconName> = {
+  waiting: "hourglass",
+  queued: "clock",
   answer: "circle-question-mark",
   approval: "badge-check",
   takeover: "laptop",
+  has_computer: "laptop",
   credentials: "lock-keyhole",
+  stopping: "square",
+  stopped: "pause",
+  failed: "circle-x",
+  uncertain: "triangle-alert",
+  deleting: "trash",
 };
 
-/** The line under a bot's name, as the GPUI sidebar draws it: a waiting
- * bot's need with its icon in the warning tone over muted words, the
- * working dots, else its newest reply. */
-function Subtitle(props: { bot: BotItem; tone: string }) {
+/** The icon's tone by status: work in the primary color, a need in the
+ * warning one, a failure in the destructive one; muted while disconnected. */
+function statusTone(status: string): IconTone {
+  if (link().live !== "live") return "muted";
+  if (status === "working") return "primary";
+  if (["answer", "approval", "takeover", "credentials"].includes(status)) return "warning";
+  if (status === "failed" || status === "uncertain") return "destructive";
+  return "muted";
+}
+
+/** The line under a bot's name, as the GPUI sidebar draws it: the working
+ * dots, the faces of the bots it waits on or its status's icon, then the
+ * status in muted words. */
+function Subtitle(props: { bot: BotItem }) {
   const bot = () => props.bot;
+  const faces = () => (bot().status === "waiting" ? bot().waitingOn : []);
+  const icon = () => (faces().length > 0 ? undefined : STATUS_ICONS[bot().status]);
   return (
     <View class="min-w-0 flex-row items-center gap-1">
-      <If when={NEED_ICONS[bot().need]}>{(icon) => <Icon name={icon()} tone="warning" size="xs" />}</If>
-      <If when={bot().working}>
+      <If when={bot().busy}>
         <Text class="text-[12.5px] leading-[17px] text-primary">•••</Text>
       </If>
-      <Text
-        class={`min-w-0 flex-1 line-clamp-1 text-[12.5px] leading-[17px] ${
-          bot().need || bot().working ? "text-muted-foreground" : props.tone
-        }`}
-      >
-        {bot().needLabel || (bot().working ? "Working" : bot().subtitle)}
+      <If when={faces().length > 0}>
+        <Faces faces={faces()} />
+      </If>
+      <If when={icon()}>{(name) => <Icon name={name()} tone={statusTone(bot().status)} size="xs" />}</If>
+      <Text class="min-w-0 flex-1 line-clamp-1 text-[12.5px] leading-[17px] text-muted-foreground">
+        {bot().statusText}
       </Text>
+    </View>
+  );
+}
+
+/** Up to three overlapping faces, each 14 points, as the GPUI app stacks
+ * the bots a bot waits on. */
+export function Faces(props: { faces: Face[] }) {
+  return (
+    <View class="flex-row">
+      <Each of={props.faces} key={(face) => face.id}>
+        {(face, index) => (
+          <View class={index() > 0 ? "-ml-[5px]" : ""}>
+            <BotAvatar shape={face().avatarShape} color={face().avatarColor} size={14} />
+          </View>
+        )}
+      </Each>
     </View>
   );
 }
@@ -377,7 +427,7 @@ async function deleteCategory(category: string) {
   const form = await Categories.openEditor(category);
   try {
     const prompt = await Categories.deletePrompt(form);
-    if (await confirm(prompt.title, prompt.description, "Delete")) {
+    if (await confirm(prompt.title, prompt.confirmation, "Delete")) {
       await Categories.deleteCategory(form).catch(alertProblem("Couldn't delete the category"));
     }
   } catch (error) {
@@ -390,7 +440,7 @@ async function deleteCategory(category: string) {
 /** A bot's menu: move it, mark it read or unread, mute it, rename it or
  * delete it. Each item's label says what it does now. */
 async function openBotMenu(bot: BotItem, at?: { x: number; y: number }) {
-  if (!isAvailable) return;
+  if (!isAvailable || bot.deleting) return;
   const move = await moveItems(bot.id);
   // As the GPUI bot menu: a silenced bot (muted, not waiting on the owner)
   // has no read mark to toggle, and the main bot's Delete shows disabled.

@@ -37,10 +37,11 @@ impl Room {
     /// is no longer at work, or the server refused the stop; a second
     /// press meanwhile sends nothing.
     pub async fn stop(&self) -> Result<(), String> {
-        let Some(request) = self
-            .chat
-            .with_untracked(|c| c.conversation().and_then(conversation::active_request))
-        else {
+        let Some((request, turn)) = self.chat.with_untracked(|c| {
+            let conversation = c.conversation()?;
+            conversation::active_request(conversation)
+                .zip(conversation::active_turn_id(conversation))
+        }) else {
             return Ok(());
         };
         if self.stopping.get_untracked() == Some(request) {
@@ -48,6 +49,10 @@ impl Room {
         }
         let server = session::current()?;
         self.stopping.set(Some(request));
+        let bot = self.bot;
+        session::stops_sent().update(|sent| {
+            sent.0.insert(bot, turn);
+        });
         let result = server
             .client
             .clone()
@@ -59,6 +64,11 @@ impl Room {
             session::try_update(self.stopping, |stopping| {
                 if *stopping == Some(request) {
                     *stopping = None;
+                }
+            });
+            session::stops_sent().update(|sent| {
+                if sent.0.get(&bot) == Some(&turn) {
+                    sent.0.remove(&bot);
                 }
             });
         }

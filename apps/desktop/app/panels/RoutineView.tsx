@@ -1,7 +1,7 @@
 // One routine or reminder: when it runs, its task, its switches, Retry
 // Now, Clear Failures and Delete; its check and recent runs (`BotRoutines`).
 import { effect, Scroll, Text, untracked, View } from "nsh";
-import { BotRoutines, type RoutineState } from "else-native";
+import { BotRoutines, Details, type RoutineState } from "else-native";
 import { Button } from "../ui/Button";
 import { alertProblem, confirm } from "../ui/Dialog";
 import { Switch } from "../ui/Switch";
@@ -108,7 +108,7 @@ export function RoutineView(props: { bot: string; routine: string; onGone: () =>
                 label={`${view().deleteLabel}…`}
                 variant="quiet-destructive"
                 disabled={!idle()}
-                onPress={() => remove(view().deleteNote)}
+                onPress={async () => remove(await Details.deleteConfirmation(view().reminder ? "reminder" : "routine", 0))}
               />
             </View>
           </View>

@@ -562,6 +562,114 @@ fn details_state(bot: Uuid, page: &Scope<OpenBot>) -> DetailsState {
     state
 }
 
+/// What a delete confirmation says on the desktop, as the GPUI app's
+/// dialog lays it out: what happens, "What changes" (two consequences) and,
+/// for some, "What stays saved".
+pub fn delete_confirmation(kind: &str, bots: usize) -> Result<String, String> {
+    let (noun, changes, kept): (&str, [(&str, String); 2], Option<&str>) = match kind {
+        "bot" => (
+            "bot",
+            [
+                (
+                    "Current work stops",
+                    "Any work in progress will stop.".into(),
+                ),
+                (
+                    "The bot leaves the sidebar",
+                    "You won't be able to message it.".into(),
+                ),
+            ],
+            Some("History, memory, and files are kept."),
+        ),
+        "category" => (
+            "category",
+            [
+                (
+                    "The category is removed",
+                    "Only the grouping is deleted.".into(),
+                ),
+                match bots {
+                    0 => ("No bots are affected", "This category has no bots.".into()),
+                    1 => (
+                        "Its bot moves to Unassigned",
+                        "Its bot is kept and can still be messaged.".into(),
+                    ),
+                    n => (
+                        "Bots move to Unassigned",
+                        format!("Its {n} bots are kept and can still be messaged."),
+                    ),
+                },
+            ],
+            Some("Bots, conversations, memory, and files are kept."),
+        ),
+        "webhook" => (
+            "webhook",
+            [
+                (
+                    "Its URL stops working",
+                    "Calls to it are refused and won't wake the bot again.".into(),
+                ),
+                (
+                    "Current work finishes",
+                    "Work already in progress won't be stopped.".into(),
+                ),
+            ],
+            None,
+        ),
+        "trigger" => (
+            "trigger",
+            [
+                (
+                    "No more automatic reactions",
+                    "This trigger leaves the list and won't wake the bot again.".into(),
+                ),
+                (
+                    "Current work finishes",
+                    "Work already in progress won't be stopped.".into(),
+                ),
+            ],
+            Some("The connection stays available when you ask the bot to use it."),
+        ),
+        "reminder" => (
+            "reminder",
+            [
+                (
+                    "It won't run",
+                    "The reminder leaves this list and its task won't run.".into(),
+                ),
+                (
+                    "A current run finishes",
+                    "A run already in progress won't be stopped.".into(),
+                ),
+            ],
+            None,
+        ),
+        "routine" => (
+            "routine",
+            [
+                (
+                    "No more scheduled runs",
+                    "The routine leaves this list and won't run again.".into(),
+                ),
+                (
+                    "A current run finishes",
+                    "A run already in progress won't be stopped.".into(),
+                ),
+            ],
+            None,
+        ),
+        other => return Err(format!("Nothing deletes as a {other}.")),
+    };
+    let mut text = format!("Here's what happens when you delete this {noun}.\n\nWhat changes");
+    for (title, detail) in &changes {
+        text.push_str(&format!("\n{title}. {detail}"));
+    }
+    if let Some(kept) = kept {
+        text.push_str(&format!("\n\nWhat stays saved\n{kept}"));
+    }
+    Ok(text)
+}
+
 /// A bot's details: its rows, mute and delete, and what watches or wakes
 /// it. Open it while a page of the bot shows and close it when the page
 /// goes; the pages of one bot share it, and it keeps the bot's chat open
@@ -572,6 +680,17 @@ pub struct Details;
 
 #[module]
 impl Details {
+    /// What the desktop's confirmation says before deleting a `kind`
+    /// (`"bot"`, `"category"` holding `bots`, `"webhook"`, `"trigger"`,
+    /// `"reminder"`, `"routine"`).
+    pub fn delete_confirmation(
+        kind: String,
+        bots: u32,
+        _cx: &mut ModuleCx,
+    ) -> Result<String, String> {
+        delete_confirmation(&kind, bots as usize)
+    }
+
     /// Opens `bot`'s details (and its chat), or shares them when they are
     /// open; the page's lease, to read and close them by.
     pub fn open(bot: String, _cx: &mut ModuleCx) -> Result<Lease, String> {
@@ -676,6 +795,34 @@ impl Details {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_delete_confirmation_says_what_changes_and_what_stays_saved() {
+        assert_eq!(
+            delete_confirmation("bot", 0).unwrap(),
+            "Here's what happens when you delete this bot.\n\nWhat changes\n\
+             Current work stops. Any work in progress will stop.\n\
+             The bot leaves the sidebar. You won't be able to message it.\n\n\
+             What stays saved\nHistory, memory, and files are kept."
+        );
+        assert!(
+            delete_confirmation("category", 3).unwrap().contains(
+                "Bots move to Unassigned. Its 3 bots are kept and can still be messaged."
+            )
+        );
+        assert!(
+            delete_confirmation("category", 1)
+                .unwrap()
+                .contains("Its bot moves to Unassigned.")
+        );
+        assert!(
+            !delete_confirmation("routine", 0)
+                .unwrap()
+                .contains("What stays saved")
+        );
+        assert!(delete_confirmation("server", 0).is_err());
+    }
+
     use super::*;
     use serde_json::json;
 

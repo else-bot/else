@@ -101,7 +101,7 @@ export function DetailsPanel(props: { bot: string }) {
             <IconButton icon="search" label="Find in conversation" shortcut="mod+f" selected={finding()} onPress={toggleFind} />
             <IconButton
               icon="panel-right"
-              label="Close details"
+              label="Hide bot details"
               shortcut="mod+shift+b"
               onPress={() => setDetails(false)}
             />
@@ -113,7 +113,7 @@ export function DetailsPanel(props: { bot: string }) {
           <Text role="header" class="flex-1 text-[13px] font-semibold text-sidebar-foreground">
             {title()}
           </Text>
-          <IconButton icon="x" label="Close details" shortcut="mod+shift+b" onPress={() => setDetails(false)} />
+          <IconButton icon="x" label="Hide bot details" shortcut="mod+shift+b" onPress={() => setDetails(false)} />
         </View>
       </If>
       <View class="flex-1">
@@ -436,7 +436,9 @@ function Item(props: { bot: string; item: DetailsItem; onOpen: (view: PanelView)
                 disabled={busy()}
                 onPress={async () => {
                   const now = item();
-                  if (await confirm(`Delete ${now.sheetTitle}?`, trigger().deleteNote, "Delete")) {
+                  const what = trigger().kind === "webhook" ? "webhook" : "trigger";
+                  const note = await Details.deleteConfirmation(what, 0);
+                  if (await confirm(`Delete ${now.sheetTitle}?`, note, "Delete")) {
                     run(() => Details.deleteTrigger(props.bot, trigger().kind, now.id), "Couldn't delete");
                   }
                 }}
@@ -491,9 +493,7 @@ async function routineMenu(bot: string, item: DetailsItem, button?: ViewRef) {
   if (!isAvailable) return;
   const remove = async () => {
     const reminder = item.quiet === null;
-    const note = reminder
-      ? "The reminder leaves the list and its task won't run. A run already in progress finishes."
-      : "The routine leaves the list and won't run again. A run already in progress finishes.";
+    const note = await Details.deleteConfirmation(reminder ? "reminder" : "routine", 0);
     if (await confirm(`Delete ${item.title}?`, note, "Delete")) {
       await BotRoutines.deleteRoutine(bot, item.id).catch(alertProblem("Couldn't delete"));
     }
