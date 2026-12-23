@@ -200,8 +200,15 @@ function Transcript(props: {
   };
   // The lines in view, so the paused strip steps aside while a card it
   // waits on shows.
-  const shown = signal<ReadonlySet<string | number>>(new Set());
-  const waitingShows = computed(() => props.paused?.keys.some((key) => shown().has(key)) ?? false);
+  // Kept by place, as the list reports only places that come into view or
+  // leave it: a card that takes the typing line's place is in view too.
+  const shown = signal<{ first: number; last: number } | null>(null);
+  const waitingShows = computed(() => {
+    const range = shown();
+    const keys = props.paused?.keys;
+    if (!range || !keys) return false;
+    return props.lines.slice(range.first, range.last + 1).some((line) => keys.includes(line.key));
+  });
   const jump = () => {
     const key = props.paused?.keys[0];
     const index = props.lines.findIndex((line) => line.key === key);
@@ -239,18 +246,13 @@ function Transcript(props: {
           alignment="bottom"
           maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 80 }}
           onLoadMoreAtStart={() => loadOlder(props.bot)}
-          onViewableItemsChange={({ changed }) => {
+          onViewableItemsChange={({ viewableItems, changed }) => {
             // The hairline after the latest reply: its reply's end is in view.
             const end = changed.find((token) => token.key === "end");
             if (end) Chats.seeing(props.bot, end.isViewable).catch(() => {});
-            shown.update((now) => {
-              const next = new Set(now);
-              for (const token of changed) {
-                if (token.isViewable) next.add(token.key);
-                else next.delete(token.key);
-              }
-              return next;
-            });
+            const first = viewableItems[0];
+            const last = viewableItems.at(-1);
+            shown.set(first && last ? { first: first.index, last: last.index } : null);
           }}
           class="flex-1"
           contentClass="py-4"

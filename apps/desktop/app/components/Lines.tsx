@@ -82,7 +82,17 @@ export function Line(props: { bot: string; line: ChatLine }) {
   // only for a line of another kind or key, so a card keeps what is typed
   // into it; the views read `props.line` where they use it.
   const kind = computed(() => props.line.kind);
-  const shape = computed(() => `${kind()}:${props.line.key}`);
+  // Which of a kind's views it takes: a sent message with actions or one
+  // not confirmed yet, a note or a settled card's receipt. Read apart from
+  // the line, which is a new object at each update of the chat, so an open
+  // receipt stays open while a reply streams.
+  const form = computed(() => {
+    const line = props.line;
+    if (line.unsent) return "unsent";
+    if (line.receipt) return "receipt";
+    return line.draftReceipt ? "draft-receipt" : "";
+  });
+  const shape = computed(() => `${kind()}:${form()}:${props.line.key}`);
   return (
     <View>
       {/* The first line of each day names it, as the GPUI app does. */}
@@ -104,7 +114,7 @@ export function Line(props: { bot: string; line: ChatLine }) {
         switch (kind()) {
           case "owner":
             // A message not confirmed yet has no actions of its own.
-            if (props.line.unsent) return <OwnerMessage bot={props.bot} line={props.line} />;
+            if (form() === "unsent") return <OwnerMessage bot={props.bot} line={props.line} />;
             return (
               <Hoverable bot={props.bot} line={props.line}>
                 <OwnerMessage bot={props.bot} line={props.line} />
@@ -117,10 +127,10 @@ export function Line(props: { bot: string; line: ChatLine }) {
               </Hoverable>
             );
           case "note":
-            return props.line.receipt ? (
-              <Receipt receipt={props.line.receipt} />
-            ) : props.line.draftReceipt ? (
-              <DraftReceipt bot={props.bot} receipt={props.line.draftReceipt} />
+            return form() === "receipt" ? (
+              <Receipt receipt={props.line.receipt!} />
+            ) : form() === "draft-receipt" ? (
+              <DraftReceipt bot={props.bot} receipt={props.line.draftReceipt!} />
             ) : (
               <View class="flex-row flex-wrap items-center justify-center gap-x-2 py-2">
                 <Text class="text-center text-xs leading-4 text-muted-foreground">{props.line.text}</Text>

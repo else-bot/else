@@ -13,11 +13,14 @@ test("words typed in a choice card's own answer outlive an update of the card", 
   expect(app.shows("label:B. HTML digest")).toBe(true);
 });
 
-test("a settled card's receipt shows its context on a press", async () => {
+test("a settled card's receipt shows its context on a press, and keeps it while the chat updates", async () => {
   const app = await fixture();
   expect(app.shows("text:restic backup /srv")).toBe(false);
   await app.press("label:Run the backup? Approved once.");
   await app.waitFor("text:restic backup /srv");
+  await app.press("label:Tick");
+  await app.waitFor("text:Which format? (1)");
+  expect(app.shows("text:restic backup /srv")).toBe(true);
 });
 
 test("an uncertain draft's receipt says to check before retrying, and expands to its text", async () => {
@@ -36,6 +39,14 @@ test("a pasted multi-line secret hides behind Replace, and Replace brings the fi
   await app.press("label:Replace");
   await app.waitFor("label:DEPLOY_KEY value");
   expect(app.value("label:DEPLOY_KEY value")).toBe("");
+});
+
+test("a secret refused before it was sent keeps its values to fix", async () => {
+  const app = await fixture();
+  await app.type("label:DEPLOY_KEY value", "s3cret");
+  await app.press("label:Save and continue");
+  await app.wait(300);
+  expect(app.value("label:DEPLOY_KEY value")).toBe("s3cret");
 });
 
 test("About saving shows what saving does, and hides it again", async () => {

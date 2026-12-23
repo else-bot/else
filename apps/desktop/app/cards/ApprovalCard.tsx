@@ -8,6 +8,7 @@ import { Button as BaseButton } from "nsh/base";
 import { type ApprovalCard as Approval, type AskItem, BotAvatar, Cards, type ScopeItem } from "else-native";
 import { Button } from "../ui/Button";
 import { Icon, type IconName } from "../ui/Icon";
+import { alertProblem } from "../ui/Dialog";
 import { CardContext, Failure, Frame, Heading, Note } from "./CardParts";
 
 export function ApprovalCard(props: { bot: string; ask: AskItem }) {
@@ -52,7 +53,7 @@ export function ApprovalCard(props: { bot: string; ask: AskItem }) {
       <If when={shown()}>{(context) => <CardContext context={context()} />}</If>
       <If when={card().preview}>
         <BaseButton
-          onPress={() => Cards.toggleQuestionDetails(props.bot, ask().key)}
+          onPress={() => Cards.toggleQuestionDetails(props.bot, ask().key).catch(alertProblem("Couldn't show the command"))}
           accessibilityLabel={card().expanded ? "Hide the rest of the command" : "Show the whole command"}
           class="cursor-pointer flex-row items-center gap-1.5 self-start rounded-(--radius) py-0.5 hover:bg-hover"
         >
@@ -69,7 +70,9 @@ export function ApprovalCard(props: { bot: string; ask: AskItem }) {
                 scope={scope()}
                 on={card().selected === scope().id}
                 enabled={!locked()}
-                onPress={() => Cards.chooseApprovalScope(props.bot, ask().key, scope().id)}
+                onPress={() =>
+                  Cards.chooseApprovalScope(props.bot, ask().key, scope().id).catch(alertProblem("Couldn't choose it"))
+                }
               />
             )}
           </Each>

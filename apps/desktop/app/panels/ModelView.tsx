@@ -82,7 +82,7 @@ export function ModelView(props: { bot: string; routine?: string; onSaved: () =>
                   <Switch
                     label="Use bot model"
                     checked={now.follow === true}
-                    onChange={(on) => picker.act((lease) => BotModel.followBot(lease, on))}
+                    onChange={(on) => picker.act((lease) => BotModel.followBot(lease, on).catch(alertProblem("Couldn't change it")))}
                   />
                   <If when={now.followDetail}>{(detail) => <Note text={detail()} />}</If>
                 </View>

@@ -323,6 +323,14 @@ function RulesSection(props: { state: DetailsState; onOpen: () => void }) {
 /** Routines, Reminders, Watching (only while something is watched) and
  * Triggers. */
 function Lists(props: { bot: string; state: DetailsState; onOpen: (view: PanelView) => void }) {
+  // The watchers whose log shows, by item: the rows are made again at each
+  // update, such as a watcher's next check.
+  const logs = signal<ReadonlySet<string>>(new Set());
+  const toggleLog = (key: string) => {
+    const next = new Set(logs());
+    if (!next.delete(key)) next.add(key);
+    logs.set(next);
+  };
   return (
     <View>
       {() => {
@@ -350,7 +358,13 @@ function Lists(props: { bot: string; state: DetailsState; onOpen: (view: PanelVi
                   ) : (
                     <View class="gap-3">
                       {list.items.map((item) => (
-                        <Item bot={props.bot} item={item} onOpen={props.onOpen} />
+                        <Item
+                          bot={props.bot}
+                          item={item}
+                          onOpen={props.onOpen}
+                          logOpen={logs().has(item.key)}
+                          onToggleLog={() => toggleLog(item.key)}
+                        />
                       ))}
                     </View>
                   )}
@@ -380,8 +394,8 @@ function Alert(props: { text: string }) {
 }
 
 /** A watcher's last output behind View log, as the GPUI panel shows it. */
-function WatcherLog(props: { title: string; log: string }) {
-  const open = signal(false);
+function WatcherLog(props: { title: string; log: string; open: boolean; onToggle: () => void }) {
+  const open = () => props.open;
   return (
     <View class="items-start gap-1">
       <Button
@@ -389,7 +403,7 @@ function WatcherLog(props: { title: string; log: string }) {
         size="sm"
         variant="ghost"
         accessibilityLabel={`${open() ? "Hide" : "View"} log for ${props.title}`}
-        onPress={() => open.set(!open())}
+        onPress={props.onToggle}
       />
       <If when={open()}>
         <View selectable class="w-full rounded-(--radius) bg-secondary p-2">
@@ -405,7 +419,13 @@ function WatcherLog(props: { title: string; log: string }) {
 /** An item of a list: its name over one meta line and a warning; beside
  * it, a routine's actions and switch, a trigger's delete and switch, or a
  * watcher's Stop. A press on a routine's name opens its page. */
-function Item(props: { bot: string; item: DetailsItem; onOpen: (view: PanelView) => void }) {
+function Item(props: {
+  bot: string;
+  item: DetailsItem;
+  onOpen: (view: PanelView) => void;
+  logOpen: boolean;
+  onToggleLog: () => void;
+}) {
   const item = () => props.item;
   // A trigger's change, while the server has not answered.
   const saving = signal(false);
@@ -496,7 +516,9 @@ function Item(props: { bot: string; item: DetailsItem; onOpen: (view: PanelView)
         </View>
       </View>
       <If when={item().warning}>{(warning) => <Alert text={warning()} />}</If>
-      <If when={item().log}>{(log) => <WatcherLog title={item().title} log={log()} />}</If>
+      <If when={item().log}>{(log) => (
+          <WatcherLog title={item().title} log={log()} open={props.logOpen} onToggle={props.onToggleLog} />
+        )}</If>
     </View>
   );
 }

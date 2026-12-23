@@ -296,8 +296,8 @@ function BotRow(props: { bot: BotItem }) {
       accessibilityState={{ selected: isSelected() }}
       testID={`bot-${bot().id}`}
       class={`min-h-[42px] flex-row items-center gap-2.5 rounded-(--radius) px-2 py-[3px] ${
-        isSelected() ? "bg-selected" : bot().deleting ? "" : "cursor-pointer hover:bg-hover"
-      } ${dimmed() ? "opacity-50" : ""}`}
+        isSelected() ? "bg-selected" : bot().deleting ? "" : "hover:bg-hover"
+      } ${bot().deleting ? "" : "cursor-pointer"} ${dimmed() ? "opacity-50" : ""}`}
     >
       <View class="size-[30px] items-center justify-center">
         <BotAvatar

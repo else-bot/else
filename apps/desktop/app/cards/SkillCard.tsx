@@ -62,7 +62,8 @@ export function SkillCard(props: { bot: string; ask: AskItem }) {
   return (
     <View onFocusIn={() => focused.set(true)} onFocusOut={() => focused.set(false)}>
       <Frame>
-        <If when={focused()}>
+        {/* Not while the files dialog is open: its Escape only closes it. */}
+        <If when={focused() && !reviewing()}>
           <CardKeys install={install} decline={escape} />
         </If>
         <Eyebrow label={ask().eyebrow} />

@@ -6,7 +6,7 @@
 // opens GPUI's editor page in the pane (`serverPage`), and a status link
 // the server's update page. The Settings sheet (another component) lays
 // the pane out; this is the pane alone.
-import { cleanup, signal, Text, untracked, View } from "nsh";
+import { cleanup, computed, signal, Text, untracked, View } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import { type ServerEntry, Servers } from "else-native";
 import { type RowFact, Updates } from "else-native-desktop";
@@ -78,7 +78,7 @@ function ServerUpdatePage(props: { server: string; onDone: () => void }) {
 
 function ServerList() {
   // Every row's update state, for "Update all".
-  const rows = () => servers().map((entry) => serverRow(entry));
+  const rows = computed(() => servers().map((entry) => serverRow(entry)));
   const updating = () => rows().some((row) => row.busy);
   return (
     <View class="gap-6" testID="server-pane">
@@ -134,7 +134,7 @@ function ServerRow(props: {
   onOpen: () => void;
 }) {
   const entry = () => props.entry;
-  const row = () => serverRow(entry());
+  const row = computed(() => serverRow(entry()));
   const renaming = signal(false);
   const name = signal(entry().name);
   const rename = () => {
@@ -223,37 +223,40 @@ const FACT_TONES: Record<string, string> = {
 function Facts(props: { entry: ServerEntry; facts: RowFact[] }) {
   return (
     <View class="flex-row flex-wrap items-center gap-x-2 gap-y-0.5">
-      {props.facts.map((fact, at) => (
+      {/* Kept by place, so a spinner turns on while its server reports. */}
+      <Each of={props.facts} key={(_, at) => String(at)}>
+      {(fact, at) => (
         <View class="flex-row items-center gap-2">
-          <If when={at > 0}>
+          <If when={at() > 0}>
             <Text class="text-xs text-faint-foreground">·</Text>
           </If>
           <View class="flex-row items-center gap-1.5">
-            <If when={fact.spinner}>
+            <If when={fact().spinner}>
               <View class="animate-spin">
                 <Icon name="loader-circle" tone="muted" size="xs" />
               </View>
             </If>
-            <If when={fact.done}>
+            <If when={fact().done}>
               <Icon name="check" tone="success" size="xs" />
             </If>
             <If
-              when={fact.details}
-              else={<Text class={`text-xs ${FACT_TONES[fact.tone] ?? "text-muted-foreground"}`}>{fact.text}</Text>}
+              when={fact().details}
+              else={<Text class={`text-xs ${FACT_TONES[fact().tone] ?? "text-muted-foreground"}`}>{fact().text}</Text>}
             >
               <BaseButton
                 onPress={() => showUpdate(props.entry)}
-                accessibilityLabel={`${fact.text} Show update details for ${props.entry.name}`}
+                accessibilityLabel={`${fact().text} Show update details for ${props.entry.name}`}
                 class="cursor-pointer"
               >
-                <Text class={`text-xs ${FACT_TONES[fact.tone] ?? "text-muted-foreground"} hover:text-foreground`}>
-                  {fact.text}
+                <Text class={`text-xs ${FACT_TONES[fact().tone] ?? "text-muted-foreground"} hover:text-foreground`}>
+                  {fact().text}
                 </Text>
               </BaseButton>
             </If>
           </View>
         </View>
-      ))}
+      )}
+      </Each>
     </View>
   );
 }

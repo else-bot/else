@@ -3,10 +3,10 @@
 import { mount, signal, View } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import { Window } from "nsh/desktop";
-import type { AskItem } from "else-native";
+import type { AskItem, ChatLine } from "else-native";
+import { Line } from "../components/Lines";
 import { AskCard } from "./AskCard";
 import { DraftReceipt } from "./DraftReceipt";
-import { Receipt } from "./Receipt";
 
 const ask = (tick: number): AskItem =>
   ({
@@ -54,6 +54,22 @@ const secret = {
   },
 } as unknown as AskItem;
 
+/** A settled question's line, a new object at each update of the chat. */
+const settled = (tick: number): ChatLine =>
+  ({
+    kind: "note",
+    key: "n1",
+    id: "n1",
+    text: `Settled (${tick})`,
+    receipt: {
+      done: true,
+      title: "Run the backup?",
+      outcome: "Approved once.",
+      marker: null,
+      context: { text: "restic backup /srv", markdown: null },
+    },
+  }) as unknown as ChatLine;
+
 const tick = signal(0);
 
 mount(() => (
@@ -63,15 +79,7 @@ mount(() => (
         <AskCard bot="00000000-0000-0000-0000-000000000000" ask={ask(tick())} />
         <AskCard bot="00000000-0000-0000-0000-000000000000" ask={secret} />
         <BaseButton accessibilityLabel="Tick" onPress={() => tick.set(tick() + 1)} class="cursor-pointer p-2" />
-        <Receipt
-          receipt={{
-            done: true,
-            title: "Run the backup?",
-            outcome: "Approved once.",
-            marker: null,
-            context: { text: "restic backup /srv", markdown: null },
-          }}
-        />
+        <Line bot="00000000-0000-0000-0000-000000000000" line={settled(tick())} />
         <DraftReceipt
           bot="00000000-0000-0000-0000-000000000000"
           receipt={{

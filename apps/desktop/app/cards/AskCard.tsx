@@ -359,7 +359,9 @@ function DraftCard(props: { bot: string; ask: AskItem }) {
                 size="sm"
                 variant="ghost"
                 disabled={!idle()}
-                onPress={() => Cards.retryCard(props.bot, ask().key)}
+                onPress={() =>
+                  Cards.retryCard(props.bot, ask().key).catch(alertProblem("Couldn't send it again"))
+                }
               />
             </View>
           </If>
@@ -434,16 +436,13 @@ function SecretCard(props: { bot: string; ask: AskItem }) {
   };
   const save = () => {
     const entered = secret().env.map((name) => ({ name, value: value(name) }));
-    try {
-      Cards.saveSecret(props.bot, ask().key, description(), website(), entered);
-    } catch (error) {
-      // Checked before anything was sent: the values stay to fix.
-      alertProblem("Couldn't save it")(error);
-      return;
-    }
     // The values leave the fields with the request: a lost response never
-    // leaves them on screen.
-    clear();
+    // leaves them on screen. Refused before anything was sent, they stay
+    // to fix.
+    Cards.saveSecret(props.bot, ask().key, description(), website(), entered).then(
+      clear,
+      alertProblem("Couldn't save it"),
+    );
   };
   const paste = (name: string, text: string) => {
     if (isMultiline(text)) {
