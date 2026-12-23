@@ -70,6 +70,21 @@ export function UpdatesPane(props: { target?: string; name?: string | null }) {
   const outputOpen = signal<boolean | null>(null);
   const feedback = signal<string | null>(null);
   let operation = untracked(pane).operation;
+  // Opening the pane checks again, as GPUI's does, unless a check or an
+  // update runs: once, when the updater's state first arrives.
+  let opened = false;
+  effect(() => {
+    const now = pane();
+    if (opened || now === EMPTY) return;
+    opened = true;
+    if (now.idle && !now.checking) {
+      try {
+        Updates.check(target);
+      } catch {
+        // Its state says why it cannot check.
+      }
+    }
+  });
   effect(() => {
     const now = pane();
     if (now.operation !== operation) {
