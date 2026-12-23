@@ -7,10 +7,20 @@ import { cleanup, Clipboard, computed, effect, type JSX, signal, Text, untracked
 import { Button as BaseButton, TextView, type TextViewCodeBlock, type TextViewRef } from "nsh/base";
 import { isAvailable, type MenuItem } from "nsh/desktop";
 import { showMenu } from "../ui/ContextMenu";
-import { BotAvatar, type ChatLine, Chats, type ExchangeItem, Links, type MailItem, type OutcomeItem } from "else-native";
+import {
+  BotAvatar,
+  type ChatLine,
+  Chats,
+  type ExchangeItem,
+  Links,
+  type MailItem,
+  type OutcomeItem,
+  type UnsentItem,
+} from "else-native";
 import { AskCard } from "../cards/AskCard";
 import { DraftReceipt } from "../cards/DraftReceipt";
 import { Receipt } from "../cards/Receipt";
+import { keptDraft } from "../drafts";
 import { focusComposer, select } from "../store";
 import { bots } from "else-native/session";
 import { Button, IconButton } from "../ui/Button";
@@ -70,6 +80,8 @@ export function Line(props: { bot: string; line: ChatLine }) {
         shape();
         switch (kind()) {
           case "owner":
+            // A message not confirmed yet has no actions of its own.
+            if (props.line.unsent) return <OwnerMessage bot={props.bot} line={props.line} />;
             return (
               <Hoverable bot={props.bot} line={props.line}>
                 <OwnerMessage bot={props.bot} line={props.line} />
@@ -187,6 +199,69 @@ function OwnerMessage(props: { bot: string; line: ChatLine }) {
         </View>
       </If>
       <If when={line().outcome}>{(outcome) => <Outcome bot={props.bot} outcome={outcome()} />}</If>
+      <If when={line().unsent}>{(unsent) => <Unsent bot={props.bot} unsent={unsent()} />}</If>
+    </View>
+  );
+}
+
+const UNSENT_TONE: Record<string, { text: string; dot: string | null }> = {
+  pending: { text: "text-muted-foreground", dot: null },
+  warning: { text: "text-warning", dot: "bg-warning" },
+  danger: { text: "text-destructive", dot: "bg-destructive" },
+};
+
+/** Where a message the server has not confirmed stands, as the GPUI app
+ * words it, and what the owner can do: Retry under its request ID, Switch
+ * model, Edit (back to the composer) and Dismiss. */
+function Unsent(props: { bot: string; unsent: UnsentItem }) {
+  const unsent = () => props.unsent;
+  const tone = () => UNSENT_TONE[unsent().tone] ?? UNSENT_TONE.pending;
+  const failed = (title: string) => alertProblem(title);
+  const edit = () =>
+    Chats.editUnsent(props.bot, unsent().request).then((words) => {
+      if (words === null) return;
+      const draft = keptDraft(props.bot);
+      const now = draft();
+      draft.set(now.trim() === "" ? words : `${now}\n${words}`);
+      focusComposer();
+    }, failed("Couldn't edit the message"));
+  return (
+    <View class="flex-row flex-wrap items-center justify-end gap-x-2">
+      <If when={tone().dot}>{(dot) => <View class={`size-1.5 rounded-full ${dot()}`} />}</If>
+      <Text
+        tooltip={unsent().reason ?? undefined}
+        accessibilityLabel={unsent().reason ? `${unsent().status}: ${unsent().reason}` : unsent().status}
+        class={`text-xs ${tone().text}`}
+      >
+        {unsent().status}
+      </Text>
+      <If when={unsent().retry || unsent().edit || unsent().dismiss}>
+        <Text class="text-xs text-muted-foreground">·</Text>
+      </If>
+      <If when={unsent().retry}>
+        <Button
+          label="Retry"
+          size="sm"
+          variant="ghost"
+          accessibilityLabel="Send this message again"
+          onPress={() => Chats.retryUnsent(props.bot, unsent().request).catch(failed("Couldn't send the message"))}
+        />
+      </If>
+      <If when={unsent().switchModel}>
+        <Button label="Switch model" size="sm" variant="ghost" onPress={() => switchModel(props.bot)} />
+      </If>
+      <If when={unsent().edit}>
+        <Button label="Edit" size="sm" variant="ghost" accessibilityLabel="Edit this message" onPress={edit} />
+      </If>
+      <If when={unsent().dismiss}>
+        <Button
+          label="Dismiss"
+          size="sm"
+          variant="ghost"
+          accessibilityLabel="Dismiss this message"
+          onPress={() => Chats.dismissUnsent(props.bot, unsent().request).catch(failed("Couldn't dismiss the message"))}
+        />
+      </If>
     </View>
   );
 }

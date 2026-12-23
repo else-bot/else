@@ -35,16 +35,17 @@ export function Composer(props: { bot: string; state: ChatState }) {
   // GPUI names the field after the bot: "Message Ada".
   const botName = computed(() => bots().find((bot) => bot.id === props.bot)?.name ?? null);
 
+  // As the GPUI app: the message leaves the field at once and shows in the
+  // transcript, "Sending…", until the server confirms it (Rust's outbox).
   const send = () => {
     if (!canSend()) return;
     const typed = draft().trim();
-    Chats.send(props.bot, typed)
-      .then((taken) => {
-        // Only once the server took it, and only what was sent: a refused
-        // or lost message keeps its words, and words typed meanwhile stay.
-        if (taken && draft().trim() === typed) draft.set("");
-      })
-      .catch(() => {});
+    draft.set("");
+    Chats.post(props.bot, typed).catch((error) => {
+      // Nothing was sent: the words come back unless the owner typed anew.
+      if (draft() === "") draft.set(typed);
+      alertProblem("Couldn't send the message")(error);
+    });
   };
 
   const offers = signal<MentionOffer[]>([]);

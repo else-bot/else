@@ -9,6 +9,7 @@ use nsh_core::prelude::*;
 
 use super::composer::Upload;
 use super::reading::Reading;
+use super::sends::{Delivery, PROVIDER_UNAVAILABLE, Unsent};
 use super::window::GapLoad;
 use super::{AskItem, Room};
 use crate::conversation::{self, Outcome, Row};
@@ -61,6 +62,31 @@ pub struct OutcomeItem {
     /// Why the last retry failed.
     pub retry_error: Option<String>,
     /// It failed because the bot's model cannot run now: offer another.
+    pub switch_model: bool,
+}
+
+/// An owner's message the server has not confirmed yet, as the desktop
+/// shows it under the message.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct UnsentItem {
+    /// Its request ID, for `Chats.retryUnsent`, `dismissUnsent` and
+    /// `editUnsent`.
+    pub request: String,
+    /// "Sending…", "Checking delivery…", "Not confirmed", "Not sent" or
+    /// "Not sent. {reason}".
+    pub status: String,
+    /// Why it failed, when the status does not say it.
+    pub reason: Option<String>,
+    /// `"pending"`, `"warning"` (its outcome is unknown) or `"danger"`
+    /// (the server refused it).
+    pub tone: String,
+    /// Retry sends it again under its request ID.
+    pub retry: bool,
+    /// Edit takes it back to the composer.
+    pub edit: bool,
+    /// Dismiss drops it.
+    pub dismiss: bool,
+    /// Its model cannot run now: offer another.
     pub switch_model: bool,
 }
 
@@ -160,6 +186,8 @@ pub struct ChatLine {
     pub files: Vec<FileItem>,
     /// What became of an owner message's reply.
     pub outcome: Option<OutcomeItem>,
+    /// An owner's message not confirmed yet (its key `unsent-<request>`).
+    pub unsent: Option<UnsentItem>,
     /// An exchange line's card.
     pub exchange: Option<ExchangeItem>,
     /// A mail line's emails.
@@ -541,6 +569,57 @@ fn line(
     out
 }
 
+/// The line of the owner's message `unsent`, which the server has not
+/// confirmed.
+fn unsent_line(unsent: &Unsent, registry: &else_client::mention::Registry) -> ChatLine {
+    let text = unsent.message.text.clone();
+    let parsed = else_client::reply::Replying::parse(&text);
+    let body = parsed
+        .as_ref()
+        .map_or_else(|| text.clone(), |r| r.body.to_owned());
+    ChatLine {
+        key: format!("unsent-{}", unsent.request_id),
+        kind: "owner".into(),
+        id: unsent.request_id.to_string(),
+        quoted: parsed.as_ref().map(|r| r.original()),
+        pieces: crate::mentions::plain(&body, registry)
+            .into_iter()
+            .map(|(text, mention)| TextPiece { text, mention })
+            .collect(),
+        files: unsent.message.files.iter().map(files::item).collect(),
+        unsent: Some(unsent_item(unsent)),
+        text,
+        ..ChatLine::default()
+    }
+}
+
+/// What the line of `unsent` says under it, and what the owner can do.
+fn unsent_item(unsent: &Unsent) -> UnsentItem {
+    let mut item = UnsentItem {
+        request: unsent.request_id.to_string(),
+        retry: unsent.is_retryable(),
+        edit: unsent.is_rejected(),
+        dismiss: unsent.is_dismissible(),
+        ..UnsentItem::default()
+    };
+    let (status, reason, tone) = match unsent.delivery() {
+        Delivery::Sending => ("Sending…".to_owned(), None, "pending"),
+        Delivery::Checking { .. } => ("Checking delivery…".to_owned(), None, "pending"),
+        Delivery::Unknown { reason } => ("Not confirmed".to_owned(), Some(reason), "warning"),
+        Delivery::Rejected { reason, code } if code.as_deref() == Some(PROVIDER_UNAVAILABLE) => {
+            item.switch_model = true;
+            (format!("Not sent. {reason}"), None, "danger")
+        }
+        Delivery::Rejected { reason, .. } => ("Not sent".to_owned(), Some(reason), "danger"),
+    };
+    UnsentItem {
+        status,
+        reason: reason.cloned(),
+        tone: tone.to_owned(),
+        ..item
+    }
+}
+
 fn outcome_item(outcome: &Outcome, room: &Room) -> OutcomeItem {
     let retry = outcome.retry;
     let request = retry.map(|r| room.retry_request(r.turn, r.attempt).get());
@@ -599,6 +678,16 @@ impl Room {
                             ask: Some(room.card_item(ask)),
                             ..ChatLine::default()
                         }));
+                        // The owner's messages not confirmed yet, newest last;
+                        // one the chat holds already is confirmed.
+                        super::sends::outbox().with(|o| {
+                            lines.extend(
+                                o.of(room.bot)
+                                    .iter()
+                                    .filter(|u| !conversation.has_request(u.request_id))
+                                    .map(|u| unsent_line(u, &registry)),
+                            );
+                        });
                         if conversation::thinking(conversation) && !waiting {
                             lines.push(ChatLine {
                                 key: "typing".into(),

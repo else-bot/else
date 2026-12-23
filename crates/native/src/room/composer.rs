@@ -178,9 +178,10 @@ impl Room {
         problem.map_or(Ok(false), Err)
     }
 
-    async fn send_from(&self, typed: String, from: SentFrom) -> Result<bool, String> {
-        let bot = self.bot;
-        let typed = typed.trim().to_owned();
+    /// The message the composer (or a card, with its words alone) sends
+    /// for `typed`, and the quote it answers; refused while there is
+    /// nothing to send or a file still uploads.
+    fn compose(&self, typed: &str, from: SentFrom) -> Result<(Message, Option<Quote>), String> {
         let composer = from == SentFrom::Composer;
         let files: Vec<Attachment> = if composer {
             self.pending
@@ -202,8 +203,8 @@ impl Room {
         };
         // A reply quotes the message it answers, as the desktop writes it.
         let text = match &quoted {
-            Some(q) => else_client::reply::replying_to(q.author.subject(), &q.text, &typed),
-            None => typed.clone(),
+            Some(q) => else_client::reply::replying_to(q.author.subject(), &q.text, typed),
+            None => typed.to_owned(),
         };
         let message = Message {
             text,
@@ -213,6 +214,82 @@ impl Room {
             answers_notice: None,
             reaction: None,
         };
+        Ok((message, quoted))
+    }
+
+    /// The composer's message has left it: its files and the quote it
+    /// answers go with its words.
+    fn sent_off(&self, message: &Message, quoted: &Option<Quote>) {
+        if self.quote.try_get().is_some_and(|now| now == *quoted) {
+            self.quote.try_set(None);
+        }
+        session::try_update(self.pending, |p| {
+            p.retain(|item| !message.files.contains(&item.file))
+        });
+        // A file taken out before this send stays out.
+        self.removed.try_set(None);
+    }
+
+    /// The message the server took joins the loaded chat.
+    pub(super) fn insert_sent(&self, sent: else_wire::conversation::Sent) {
+        session::try_update(self.chat, |c| {
+            // A late answer can name a message older than the loaded page;
+            // inserting it would open a gap below.
+            if let Some(conversation) = c.conversation_mut()
+                && conversation
+                    .items()
+                    .next()
+                    .is_none_or(|oldest| sent.item.seq >= oldest.seq)
+            {
+                conversation.insert_item(sent.item);
+                conversation.insert_turn(sent.turn);
+            }
+        });
+    }
+
+    /// Sends `typed` with the picked files, replying to the quote, as the
+    /// desktop does: the message leaves the composer at once and shows in
+    /// the transcript, "Sending…", until the server confirms it
+    /// (`super::sends`). The caller empties its field.
+    pub fn post(&self, typed: String) -> Result<(), String> {
+        let typed = typed.trim().to_owned();
+        let (message, quoted) = self.compose(&typed, SentFrom::Composer)?;
+        let unsent = super::sends::Unsent::new(message.clone(), typed, quoted.clone());
+        batch(|| {
+            super::sends::post(self.bot, unsent)?;
+            self.sent_off(&message, &quoted);
+            Ok(())
+        })
+    }
+
+    /// Takes the refused message `request` back into the composer: its
+    /// files and quote return, and its words, which the caller puts in
+    /// its field.
+    pub fn edit_unsent(&self, request: Uuid) -> Option<String> {
+        let unsent = super::sends::take_rejected(self.bot, request)?;
+        batch(|| {
+            if let Some(quote) = unsent.quote.clone() {
+                self.quote.set(Some(quote));
+            }
+            self.pending.update(|p| {
+                for file in &unsent.message.files {
+                    if !p.iter().any(|item| item.file.id == file.id) {
+                        p.push(Pending {
+                            file: file.clone(),
+                            upload: Upload::Done,
+                        });
+                    }
+                }
+            });
+        });
+        Some(unsent.typed)
+    }
+
+    async fn send_from(&self, typed: String, from: SentFrom) -> Result<bool, String> {
+        let bot = self.bot;
+        let typed = typed.trim().to_owned();
+        let composer = from == SentFrom::Composer;
+        let (message, quoted) = self.compose(&typed, from)?;
         let outbox = if composer { self.outbox } else { self.answers };
         if !composer && outbox.with_untracked(Request::busy) {
             return Err("Your answer is still sending.".into());
@@ -225,10 +302,7 @@ impl Room {
             },
         });
         let client = session::current()?.client.clone();
-        let pending = self.pending;
-        let removed = self.removed;
-        let quote = self.quote;
-        let chat = self.chat;
+        let room = super::room(bot)?;
         let sent = self.owner.run(|| {
             session::submit_and_wait(
                 outbox,
@@ -241,27 +315,9 @@ impl Room {
                         }
                         // The words and the quote they answer leave together.
                         if composer {
-                            if quote.get_untracked() == quoted {
-                                quote.set(None);
-                            }
-                            pending
-                                .update(|p| p.retain(|item| !message.files.contains(&item.file)));
-                            // A file taken out before this send stays out.
-                            removed.set(None);
+                            room.sent_off(&message, &quoted);
                         }
-                        chat.update(|c| {
-                            // A late answer can name a message older than the
-                            // loaded page; inserting it would open a gap below.
-                            if let Some(conversation) = c.conversation_mut()
-                                && conversation
-                                    .items()
-                                    .next()
-                                    .is_none_or(|oldest| sent.item.seq >= oldest.seq)
-                            {
-                                conversation.insert_item(sent.item);
-                                conversation.insert_turn(sent.turn);
-                            }
-                        });
+                        room.insert_sent(sent);
                     });
                 },
             )
@@ -675,6 +731,127 @@ mod tests {
             reply.send(took(&asked)).unwrap();
             assert_eq!(sending.await, Ok(true));
             // Nothing else came; the refusal sent nothing.
+            timer(std::time::Duration::from_millis(200)).await;
+            assert!(!server.waiting());
+        });
+    }
+
+    use super::super::sends::{self, Delivery};
+
+    /// A server whose new messages and lookups of them the test answers.
+    fn looked_up_server() -> Server {
+        Server::start(
+            |r| {
+                (r.method == "POST" && r.path == format!("/v1/bots/{BOT}/turns"))
+                    || r.path
+                        .starts_with(&format!("/v1/bots/{BOT}/turns/by-request/"))
+            },
+            |r| {
+                if r.path == format!("/v1/bots/{BOT}/conversation?limit=50") {
+                    (
+                        200,
+                        json!({
+                            "event_cursor": "srv:bot:1", "items": [], "turns": [],
+                            "activity": {"phase": "idle", "active_turn_id": null, "queued_count": 0},
+                        }),
+                    )
+                } else {
+                    (503, testing::error("unavailable", "not here"))
+                }
+            },
+        )
+    }
+
+    fn deliveries() -> Vec<Delivery> {
+        sends::outbox().with_untracked(|o| o.of(BOT).iter().map(|u| u.delivery().clone()).collect())
+    }
+
+    fn quote() -> Quote {
+        Quote {
+            author: Author::Bot,
+            text: "Earlier".into(),
+        }
+    }
+
+    #[test]
+    fn a_posted_message_leaves_the_composer_at_once_and_a_lost_one_resends_under_its_id_after_a_lookup()
+     {
+        testing::run(async {
+            let mut server = looked_up_server();
+            let room = open(&server);
+            room.pending.set(vec![picked(1, "a.txt")]);
+            room.quote.set(Some(quote()));
+            room.post(" Hello ".into()).unwrap();
+            // Its files and quote leave with it, before the server answers.
+            assert!(room.pending.with_untracked(Vec::is_empty));
+            assert_eq!(room.quote.get_untracked(), None);
+            assert_eq!(deliveries(), [Delivery::Sending]);
+
+            let (first, reply) = server.next().await;
+            reply.send(lost()).unwrap();
+            testing::until("the send is unknown", || {
+                matches!(deliveries().as_slice(), [Delivery::Unknown { .. }])
+            })
+            .await;
+            let id = first.body["request_id"].as_str().unwrap().to_owned();
+
+            // A reconnect looks it up; twice looks it up once.
+            sends::resolve(BOT);
+            sends::resolve(BOT);
+            let (lookup, reply) = server.next().await;
+            assert_eq!(lookup.path, format!("/v1/bots/{BOT}/turns/by-request/{id}"));
+            assert!(matches!(
+                deliveries().as_slice(),
+                [Delivery::Checking { .. }]
+            ));
+            reply
+                .send((404, testing::error("not_found", "none")))
+                .unwrap();
+
+            // Not on the server: sent again, under the same ID.
+            let (again, reply) = server.next().await;
+            assert_eq!(again.body["request_id"], first.body["request_id"]);
+            assert_eq!(again.body["text"], first.body["text"]);
+            reply.send(took(&again)).unwrap();
+            testing::until("the send is confirmed", || deliveries().is_empty()).await;
+            timer(std::time::Duration::from_millis(200)).await;
+            assert!(!server.waiting(), "nothing else was sent");
+        });
+    }
+
+    #[test]
+    fn a_refused_message_goes_back_to_the_composer_and_one_on_its_way_stays() {
+        testing::run(async {
+            let mut server = looked_up_server();
+            let room = open(&server);
+            room.quote.set(Some(quote()));
+            room.post("Hello".into()).unwrap();
+            let request = sends::outbox().with_untracked(|o| o.of(BOT)[0].request_id);
+            // On its way: no Dismiss, no Edit, no second request.
+            sends::dismiss(BOT, request);
+            assert_eq!(room.edit_unsent(request), None);
+            sends::retry(BOT, request).unwrap();
+            assert_eq!(deliveries(), [Delivery::Sending]);
+
+            let (_, reply) = server.next().await;
+            reply
+                .send((400, testing::error("too_long", "Too long.")))
+                .unwrap();
+            testing::until("the send is refused", || {
+                matches!(deliveries().as_slice(), [Delivery::Rejected { .. }])
+            })
+            .await;
+            // A refused message is never resent by a lookup or Retry.
+            sends::resolve(BOT);
+            sends::retry(BOT, request).unwrap();
+            assert!(matches!(
+                deliveries().as_slice(),
+                [Delivery::Rejected { .. }]
+            ));
+
+            assert_eq!(room.edit_unsent(request), Some("Hello".to_owned()));
+            assert_eq!(room.quote.get_untracked(), Some(quote()));
+            assert!(deliveries().is_empty());
             timer(std::time::Duration::from_millis(200)).await;
             assert!(!server.waiting());
         });

@@ -89,6 +89,39 @@ impl Chats {
         room(parse_id(&bot, "bot")?)?.send(text).await
     }
 
+    /// Sends `text` with the files picked, replying to the quoted message,
+    /// as the desktop does: it leaves the composer at once (empty the
+    /// field) and shows in the transcript until the server confirms it;
+    /// rejects only when there is nothing to send yet.
+    pub fn post(bot: String, text: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        room(parse_id(&bot, "bot")?)?.post(text)
+    }
+
+    /// Sends the unconfirmed message `request` again under its request ID
+    /// (its line's `unsent.retry`); nothing while it is on its way.
+    pub fn retry_unsent(bot: String, request: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        let request = parse_id(&request, "message")?;
+        super::sends::retry(parse_id(&bot, "bot")?, request)
+    }
+
+    /// Drops the unconfirmed message `request` from the transcript.
+    pub fn dismiss_unsent(bot: String, request: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        let request = parse_id(&request, "message")?;
+        super::sends::dismiss(parse_id(&bot, "bot")?, request);
+        Ok(())
+    }
+
+    /// Takes the refused message `request` back to the composer: its files
+    /// and quote return; its words, for the field, or none when it is gone.
+    pub fn edit_unsent(
+        bot: String,
+        request: String,
+        _cx: &mut ModuleCx,
+    ) -> Result<Option<String>, String> {
+        let request = parse_id(&request, "message")?;
+        Ok(room(parse_id(&bot, "bot")?)?.edit_unsent(request))
+    }
+
     /// Sends `text` alone, without the composer's files or quote: what the
     /// owner typed on a question card instead of picking an answer. It
     /// skips the card as a new message does; whether the server took it.

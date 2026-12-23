@@ -26,6 +26,7 @@ mod composer;
 mod paste;
 mod quoted;
 mod reading;
+mod sends;
 mod tsx;
 mod turns;
 mod view;
@@ -188,6 +189,7 @@ fn open_with(bot: Uuid, policy: Policy) -> Result<Lease, String> {
         let chat = session::open_chat(bot);
         let reading = signal(Reading::of(policy, reading::unread_since(bot)));
         keep_read(bot, chat, reading);
+        resolve_on_reconnect(bot);
         Ok(Rc::new(Room {
             bot,
             owner: Owner::current(),
@@ -219,8 +221,19 @@ pub fn close(lease: Lease) {
 pub fn close_all() {
     turns::forget_reactions();
     reading::forget();
+    sends::forget();
     warm::forget();
     ROOMS.close_all();
+}
+
+/// Looks up the bot's sends whose outcome is unknown each time the live
+/// connection is back, and once when its chat opens live.
+fn resolve_on_reconnect(bot: Uuid) {
+    effect(move || {
+        if session::live_state().get() == session::LiveState::Live {
+            untracked(|| sends::resolve(bot));
+        }
+    });
 }
 
 /// Marks the bot read through its newest reply while its loaded chat is
