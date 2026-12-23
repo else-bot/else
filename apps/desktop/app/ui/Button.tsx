@@ -25,6 +25,12 @@ const LABELS: Record<ButtonVariant, string> = {
   "quiet-destructive": "text-destructive",
 };
 
+/** A shortcut beside the label: quiet, but legible on a filled button. */
+const HINTS: Partial<Record<ButtonVariant, string>> = {
+  primary: "text-primary-foreground opacity-75",
+  destructive: "text-destructive-foreground opacity-75",
+};
+
 const ICON_TONES: Record<ButtonVariant, IconTone> = {
   primary: "on-primary",
   secondary: "foreground",
@@ -65,16 +71,15 @@ export function Button(props: {
     >
       <If when={props.icon}>{(name) => <Icon name={name()} tone={ICON_TONES[variant()]} />}</If>
       <Text class={`text-[13px] font-medium ${LABELS[variant()]}`}>{props.label}</Text>
-      <If when={props.shortcut}>{(keys) => <Shortcut keys={keys()} />}</If>
+      <If when={props.shortcut}>{(keys) => <Shortcut keys={keys()} tone={HINTS[variant()]} />}</If>
     </BaseButton>
   );
 }
 
 /** A keystroke as the platform writes it (`⇧⌘N`), quiet, after a label. */
-export function Shortcut(props: { keys: string }) {
-  return <Text class="text-[11px] text-faint-foreground">{label(props.keys)}</Text>;
+export function Shortcut(props: { keys: string; tone?: string }) {
+  return <Text class={`text-[11px] ${props.tone ?? "text-faint-foreground"}`}>{label(props.keys)}</Text>;
 }
-
 
 /** `keystroke` as menus show it here. */
 export function label(keystroke: string): string {

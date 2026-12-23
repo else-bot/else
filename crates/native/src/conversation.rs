@@ -3,6 +3,8 @@
 //! conversation itself, its pages and the live events applied on top, is
 //! the shared `else_client::model::Conversation` the desktop uses too.
 
+use std::collections::HashMap;
+
 use else_client::model::{Conversation, GapSize};
 use else_wire::bots::Phase;
 use else_wire::email::TurnMail;
@@ -294,10 +296,8 @@ pub fn active_request(conversation: &Conversation) -> Option<Uuid> {
 pub fn rows(conversation: &Conversation) -> Vec<Row> {
     let mut rows = Vec::new();
     let mut previous: Option<Uuid> = None;
+    let mut settled = receipts(conversation);
     for item in conversation.items() {
-        if previous.is_some_and(|turn| turn != item.turn_id) {
-            receipts(conversation, previous, &mut rows);
-        }
         let first_of_turn = previous != Some(item.turn_id);
         previous = Some(item.turn_id);
         if let Some(size) = conversation.gap_below(item.seq) {
@@ -306,126 +306,9 @@ pub fn rows(conversation: &Conversation) -> Vec<Row> {
                 size,
             });
         }
-        let turn = conversation.turn(item.turn_id);
-        // A turn new mail woke opens with that mail.
-        if first_of_turn
-            && let Some(turn) = turn.filter(|turn| !turn.mail.is_empty())
-            && !rows
-                .iter()
-                .any(|row| matches!(row, Row::Mail { turn: t, .. } if *t == turn.id))
-        {
-            rows.push(Row::Mail {
-                turn: turn.id,
-                mails: turn.mail.clone(),
-            });
-        }
-        match item.kind {
-            // A reaction shows as its mark on the message it is about.
-            ItemKind::User if item.reaction.is_some() => {}
-            ItemKind::User => {
-                if let Some(task) = &item.bot_task {
-                    rows.push(Row::Exchange(Box::new(Exchange {
-                        id: item.id,
-                        peer: task.sender_bot_id,
-                        peer_name: task.sender_name.clone(),
-                        title: task.title.clone(),
-                        prompt: task.prompt.clone(),
-                        kind: ExchangeKind::Received {
-                            answer: exchange::answer(item, conversation),
-                            reason: exchange::turn_reason(item, conversation),
-                        },
-                        activity: exchange::activity(item, conversation),
-                        owner_line: exchange::owner_line(item),
-                    })));
-                    continue;
-                }
-                let (text, files) = message_parts(item);
-                rows.push(Row::Owner {
-                    id: item.id,
-                    text,
-                    files,
-                    outcome: turn.and_then(outcome),
-                });
-            }
-            ItemKind::Assistant => {
-                // The bot's "Thanks, noted" to a reaction says nothing new.
-                if item.text.trim().is_empty() || conversation.is_feedback_acknowledgement(item) {
-                    continue;
-                }
-                let streaming = turn.is_some_and(|turn| turn.status.is_working())
-                    && conversation
-                        .activity
-                        .as_ref()
-                        .is_some_and(|a| a.active_turn_id == Some(item.turn_id));
-                let (text, files) = message_parts(item);
-                rows.push(Row::Bot {
-                    id: item.id,
-                    text,
-                    files,
-                    streaming,
-                    reaction: conversation.reaction_for(item.id),
-                });
-            }
-            ItemKind::Status | ItemKind::Routine => {
-                // A task another bot sent arrives as a status item.
-                if let Some(task) = &item.bot_task {
-                    rows.push(Row::Exchange(Box::new(Exchange {
-                        id: item.id,
-                        peer: task.sender_bot_id,
-                        peer_name: task.sender_name.clone(),
-                        title: task.title.clone(),
-                        prompt: task.prompt.clone(),
-                        kind: ExchangeKind::Received {
-                            answer: exchange::answer(item, conversation),
-                            reason: exchange::turn_reason(item, conversation),
-                        },
-                        activity: exchange::activity(item, conversation),
-                        owner_line: exchange::owner_line(item),
-                    })));
-                } else if let Some(reply) = &item.bot_reply {
-                    rows.push(Row::Exchange(Box::new(Exchange {
-                        id: item.id,
-                        peer: reply.sender_bot_id,
-                        peer_name: reply.sender_name.clone(),
-                        title: reply.title.clone(),
-                        prompt: reply.prompt.clone(),
-                        kind: ExchangeKind::Answered {
-                            status: reply.status.clone(),
-                            answer: item.text.clone(),
-                            // A server may quote a request in it.
-                            reason: reply.reason.clone().map(crate::session::redact_keys),
-                        },
-                        activity: exchange::activity(item, conversation),
-                        owner_line: exchange::owner_line(item),
-                    })));
-                } else if let Some(update) = &item.routine_update {
-                    rows.push(Row::Event(Event {
-                        id: item.id,
-                        change: Change::RoutineUpdated {
-                            name: update.name.clone(),
-                        },
-                    }));
-                } else if let Some(created) = &item.bot_created {
-                    rows.push(Row::Event(Event {
-                        id: item.id,
-                        change: Change::BotCreated(created.clone()),
-                    }));
-                } else if let Some(update) = &item.rules_update {
-                    rows.push(Row::Rule {
-                        id: item.id,
-                        update: Box::new(update.clone()),
-                    });
-                } else if !item.text.trim().is_empty() {
-                    rows.push(Row::Note {
-                        id: item.id,
-                        text: item.text.clone(),
-                    });
-                }
-            }
-            ItemKind::Connector | ItemKind::Unknown => {}
-        }
+        item_rows(conversation, item, first_of_turn, &mut rows);
+        rows.extend(settled.remove(&item.id).into_iter().flatten());
     }
-    receipts(conversation, previous, &mut rows);
     // Mail that woke a turn which ended before writing anything (failed,
     // stopped, unknown) still shows, with what became of the turn.
     for turn in conversation.turns_in_order() {
@@ -482,13 +365,148 @@ fn routine_failure(turn: &Turn) -> Option<Row> {
     })
 }
 
-/// The settled asks of `turn`, after its messages.
-fn receipts(conversation: &Conversation, turn: Option<Uuid>, rows: &mut Vec<Row>) {
-    let Some(turn) = turn.and_then(|turn| conversation.turn(turn)) else {
-        return;
-    };
+/// The rows of one item, after `rows`: none for one that says nothing.
+fn item_rows(conversation: &Conversation, item: &Item, first_of_turn: bool, rows: &mut Vec<Row>) {
+    let turn = conversation.turn(item.turn_id);
+    // A turn new mail woke opens with that mail.
+    if first_of_turn
+        && let Some(turn) = turn.filter(|turn| !turn.mail.is_empty())
+        && !rows
+            .iter()
+            .any(|row| matches!(row, Row::Mail { turn: t, .. } if *t == turn.id))
+    {
+        rows.push(Row::Mail {
+            turn: turn.id,
+            mails: turn.mail.clone(),
+        });
+    }
+    match item.kind {
+        // A reaction shows as its mark on the message it is about.
+        ItemKind::User if item.reaction.is_some() => {}
+        ItemKind::User => {
+            if let Some(task) = &item.bot_task {
+                rows.push(Row::Exchange(Box::new(Exchange {
+                    id: item.id,
+                    peer: task.sender_bot_id,
+                    peer_name: task.sender_name.clone(),
+                    title: task.title.clone(),
+                    prompt: task.prompt.clone(),
+                    kind: ExchangeKind::Received {
+                        answer: exchange::answer(item, conversation),
+                        reason: exchange::turn_reason(item, conversation),
+                    },
+                    activity: exchange::activity(item, conversation),
+                    owner_line: exchange::owner_line(item),
+                })));
+                return;
+            }
+            let (text, files) = message_parts(item);
+            rows.push(Row::Owner {
+                id: item.id,
+                text,
+                files,
+                outcome: turn.and_then(outcome),
+            });
+        }
+        ItemKind::Assistant => {
+            // The bot's "Thanks, noted" to a reaction says nothing new.
+            if item.text.trim().is_empty() || conversation.is_feedback_acknowledgement(item) {
+                return;
+            }
+            let streaming = turn.is_some_and(|turn| turn.status.is_working())
+                && conversation
+                    .activity
+                    .as_ref()
+                    .is_some_and(|a| a.active_turn_id == Some(item.turn_id));
+            let (text, files) = message_parts(item);
+            rows.push(Row::Bot {
+                id: item.id,
+                text,
+                files,
+                streaming,
+                reaction: conversation.reaction_for(item.id),
+            });
+        }
+        ItemKind::Status | ItemKind::Routine => {
+            // A task another bot sent arrives as a status item.
+            if let Some(task) = &item.bot_task {
+                rows.push(Row::Exchange(Box::new(Exchange {
+                    id: item.id,
+                    peer: task.sender_bot_id,
+                    peer_name: task.sender_name.clone(),
+                    title: task.title.clone(),
+                    prompt: task.prompt.clone(),
+                    kind: ExchangeKind::Received {
+                        answer: exchange::answer(item, conversation),
+                        reason: exchange::turn_reason(item, conversation),
+                    },
+                    activity: exchange::activity(item, conversation),
+                    owner_line: exchange::owner_line(item),
+                })));
+            } else if let Some(reply) = &item.bot_reply {
+                rows.push(Row::Exchange(Box::new(Exchange {
+                    id: item.id,
+                    peer: reply.sender_bot_id,
+                    peer_name: reply.sender_name.clone(),
+                    title: reply.title.clone(),
+                    prompt: reply.prompt.clone(),
+                    kind: ExchangeKind::Answered {
+                        status: reply.status.clone(),
+                        answer: item.text.clone(),
+                        // A server may quote a request in it.
+                        reason: reply.reason.clone().map(crate::session::redact_keys),
+                    },
+                    activity: exchange::activity(item, conversation),
+                    owner_line: exchange::owner_line(item),
+                })));
+            } else if let Some(update) = &item.routine_update {
+                rows.push(Row::Event(Event {
+                    id: item.id,
+                    change: Change::RoutineUpdated {
+                        name: update.name.clone(),
+                    },
+                }));
+            } else if let Some(created) = &item.bot_created {
+                rows.push(Row::Event(Event {
+                    id: item.id,
+                    change: Change::BotCreated(created.clone()),
+                }));
+            } else if let Some(update) = &item.rules_update {
+                rows.push(Row::Rule {
+                    id: item.id,
+                    update: Box::new(update.clone()),
+                });
+            } else if !item.text.trim().is_empty() {
+                rows.push(Row::Note {
+                    id: item.id,
+                    text: item.text.clone(),
+                });
+            }
+        }
+        ItemKind::Connector | ItemKind::Unknown => {}
+    }
+}
+
+/// The settled asks of every turn, by the message each settled after: a
+/// turn's messages may come between another's, and each ask shows once. One
+/// that settled among messages not loaded is not shown.
+fn receipts(conversation: &Conversation) -> HashMap<Uuid, Vec<Row>> {
+    let mut settled = HashMap::<Uuid, Vec<Row>>::new();
+    for turn in conversation.turns_in_order() {
+        turn_receipts(conversation, turn, |anchor, row| {
+            if let Some(anchor) = anchor {
+                settled.entry(anchor).or_default().push(row);
+            }
+        });
+    }
+    settled
+}
+
+/// Gives `put` each settled ask of `turn` with the item it follows.
+fn turn_receipts(conversation: &Conversation, turn: &Turn, mut put: impl FnMut(Option<Uuid>, Row)) {
+    let last = conversation.question_anchor(turn.id, None);
     if let Some(note) = routine_failure(turn) {
-        rows.push(note);
+        put(last, note);
     }
     for question in &turn.questions {
         let text = match (&question.status, &question.answer) {
@@ -506,10 +524,13 @@ fn receipts(conversation: &Conversation, turn: Option<Uuid>, rows: &mut Vec<Row>
             }
             _ => continue,
         };
-        rows.push(Row::Note {
-            id: question.id,
-            text,
-        });
+        put(
+            conversation.question_anchor(turn.id, question.settled_at),
+            Row::Note {
+                id: question.id,
+                text,
+            },
+        );
     }
     for request in &turn.secret_requests {
         let text = match request.status {
@@ -520,10 +541,13 @@ fn receipts(conversation: &Conversation, turn: Option<Uuid>, rows: &mut Vec<Row>
             SecretRequestStatus::Skipped => format!("{} was skipped", request.name),
             SecretRequestStatus::Pending | SecretRequestStatus::Unknown => continue,
         };
-        rows.push(Row::Note {
-            id: request.id,
-            text,
-        });
+        put(
+            conversation.question_anchor(turn.id, request.settled_at),
+            Row::Note {
+                id: request.id,
+                text,
+            },
+        );
     }
     for notice in &turn.owner_notices {
         let label = match notice.status {
@@ -534,10 +558,13 @@ fn receipts(conversation: &Conversation, turn: Option<Uuid>, rows: &mut Vec<Row>
             | OwnerNoticeStatus::Superseded
             | OwnerNoticeStatus::Other(_) => continue,
         };
-        rows.push(Row::Note {
-            id: notice.id,
-            text: format!("{label} · {}", notice.summary),
-        });
+        put(
+            last,
+            Row::Note {
+                id: notice.id,
+                text: format!("{label} · {}", notice.summary),
+            },
+        );
     }
     for install in &turn.skill_installs {
         let text = match install.status {
@@ -561,10 +588,13 @@ fn receipts(conversation: &Conversation, turn: Option<Uuid>, rows: &mut Vec<Row>
             SkillInstallStatus::Cancelled => format!("{} was not installed", install.name),
             SkillInstallStatus::Pending | SkillInstallStatus::Unknown => continue,
         };
-        rows.push(Row::Note {
-            id: install.id,
-            text,
-        });
+        put(
+            conversation.question_anchor(turn.id, install.settled_at),
+            Row::Note {
+                id: install.id,
+                text,
+            },
+        );
     }
     for setup in &turn.social_setups {
         let text = match setup.status {
@@ -574,14 +604,17 @@ fn receipts(conversation: &Conversation, turn: Option<Uuid>, rows: &mut Vec<Row>
             }
             SetupStatus::Pending | SetupStatus::Unknown => continue,
         };
-        rows.push(Row::Note { id: setup.id, text });
+        put(last, Row::Note { id: setup.id, text });
     }
     for draft in &turn.outgoing_drafts {
         if !draft.is_open() && draft.status != DraftStatus::Superseded {
-            rows.push(Row::Note {
-                id: draft.id,
-                text: format!("{}: {}", draft.content.title(), draft.label()),
-            });
+            put(
+                conversation.draft_anchor(turn.id, draft.created_at, draft.settled_at),
+                Row::Note {
+                    id: draft.id,
+                    text: format!("{}: {}", draft.content.title(), draft.label()),
+                },
+            );
         }
     }
 }

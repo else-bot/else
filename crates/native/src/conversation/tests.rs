@@ -95,6 +95,55 @@ fn a_pending_question_is_an_ask_until_answered() {
 }
 
 #[test]
+fn a_receipt_shows_once_where_it_settled_when_two_turns_messages_mix() {
+    let other = "00000000-0000-0000-0000-000000000009";
+    let item = |seq: i64, turn: &str, kind: &str| {
+        json!({
+            "id": format!("00000000-0000-0000-0000-0000000000f{seq}"), "seq": seq,
+            "turn_id": turn, "request_id": null, "kind": kind, "text": format!("m{seq}"),
+            "provider_id": null, "created_at": format!("2026-11-23T10:0{seq}:00Z"),
+        })
+    };
+    let turn = |id: &str, no: i64, questions: serde_json::Value| {
+        json!({
+            "id": id, "request_id": id, "turn_no": no, "provider_id": "codex",
+            "status": "completed", "error": null, "effect_uncertain": false,
+            "questions": questions,
+        })
+    };
+    let snapshot: Snapshot = serde_json::from_value(json!({
+        "selected_provider_id": null, "event_cursor": "srv:bot:4",
+        "items": [
+            item(1, TURN, "user"), item(2, other, "user"),
+            item(3, TURN, "assistant"), item(4, other, "assistant"),
+        ],
+        "turns": [
+            turn(TURN, 1, json!([{
+                "id": "00000000-0000-0000-0000-00000000000a", "kind": "choice",
+                "title": "Which plan?", "choices": [{ "id": "a", "label": "A" }],
+                "status": "skipped", "settled_at": "2026-11-23T10:01:30Z",
+            }])),
+            turn(other, 2, json!([])),
+        ],
+        "activity": { "phase": "idle", "active_turn_id": null, "queued_count": 0 },
+        "older_before_seq": null,
+    }))
+    .unwrap();
+    let conversation = Conversation::from_snapshot(snapshot).unwrap();
+    let keys: Vec<String> = rows(&conversation).iter().map(Row::key).collect();
+    assert_eq!(
+        keys,
+        [
+            "00000000-0000-0000-0000-0000000000f1",
+            "00000000-0000-0000-0000-00000000000a",
+            "00000000-0000-0000-0000-0000000000f2",
+            "00000000-0000-0000-0000-0000000000f3",
+            "00000000-0000-0000-0000-0000000000f4",
+        ]
+    );
+}
+
+#[test]
 fn a_pending_secret_request_is_an_ask_until_settled() {
     let mut conversation = conversation();
     let request = |status: &str| {
