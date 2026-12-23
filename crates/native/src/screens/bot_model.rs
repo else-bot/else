@@ -36,6 +36,26 @@ pub struct ModelState {
     pub can_save: bool,
     /// Why the last save failed.
     pub save_problem: Option<String>,
+    /// Under the models: the picked provider's list could not be refreshed
+    /// ("Couldn't refresh Codex's models. Showing the last list it gave.").
+    pub refresh_note: Option<String>,
+    /// No provider can run on the server's computer yet.
+    pub unavailable: Option<String>,
+}
+
+/// What the picker says when `provider`'s latest list failed, as the GPUI
+/// picker says it: which list it shows instead.
+pub fn refresh_note(provider: &else_wire::settings::ProviderInfo) -> Option<String> {
+    provider.catalog.refresh_error.as_ref()?;
+    let shown = if provider.catalog.listed_at.is_some() {
+        "Showing the last list it gave."
+    } else {
+        "Showing the built-in list."
+    };
+    Some(format!(
+        "Couldn't refresh {}'s models. {shown}",
+        provider.state.label
+    ))
 }
 
 struct Picker {
@@ -71,6 +91,11 @@ fn model_state(
         .is_none_or(|s| !s.own)
         .then(|| model::FOLLOWS_NOTE.to_owned());
     state.lists = profile::lists(&info.providers, choice, new);
+    state.refresh_note = choice
+        .and_then(|c| info.providers.iter().find(|p| p.state.id == c.provider_id))
+        .and_then(refresh_note);
+    state.unavailable = (!info.providers.iter().any(|p| p.state.cli_available))
+        .then(|| "No provider is available on this computer yet.".to_owned());
     state
 }
 
@@ -288,6 +313,42 @@ mod tests {
             .into_iter()
             .find(|e| e.picked)
             .map(|e| e.id)
+    }
+
+    #[test]
+    fn the_picker_says_when_a_list_is_stale_or_no_provider_runs() {
+        let mut codex = provider("codex", false, &[("m1", &["low"], &["default"])]);
+        assert_eq!(refresh_note(&codex), None);
+        codex.catalog.refresh_error = Some("timed out".into());
+        assert_eq!(
+            refresh_note(&codex).as_deref(),
+            Some("Couldn't refresh CODEX's models. Showing the built-in list.")
+        );
+        codex.catalog.listed_at = Some(chrono::Utc::now());
+        assert_eq!(
+            refresh_note(&codex).as_deref(),
+            Some("Couldn't refresh CODEX's models. Showing the last list it gave.")
+        );
+        let info = ProfileInfo {
+            providers: vec![codex.clone()],
+            saved: None,
+        };
+        let choice = crate::screens::profile::tests::choice("codex", "m1", "low", "default");
+        let state = model_state(Some(&info), None, Some(&choice), &Default::default());
+        assert_eq!(
+            state.unavailable.as_deref(),
+            Some("No provider is available on this computer yet.")
+        );
+        assert!(state.refresh_note.is_some());
+        codex.state.cli_available = true;
+        let info = ProfileInfo {
+            providers: vec![codex],
+            saved: None,
+        };
+        assert_eq!(
+            model_state(Some(&info), None, Some(&choice), &Default::default()).unavailable,
+            None
+        );
     }
 
     #[test]

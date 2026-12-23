@@ -150,8 +150,9 @@ pub fn webhook_lines(hook: &Webhook) -> Lines {
 /// The Watching list's items.
 pub fn watching(extras: &BotExtras, now: DateTime<Utc>, today: NaiveDate) -> Vec<DetailsItem> {
     watchers(extras)
-        .map(|w| {
-            item(
+        .map(|w| DetailsItem {
+            log: w.last_output.clone().filter(|log| !log.trim().is_empty()),
+            ..item(
                 format!("watcher-{}", w.id),
                 ItemKind::Watcher,
                 w.id,
@@ -310,6 +311,32 @@ mod tests {
                 delete_note: DELETE_WEBHOOK.into(),
             })
         );
+    }
+
+    #[test]
+    fn a_watcher_offers_its_last_output_as_its_log() {
+        let watcher = |output: serde_json::Value| -> BotExtras {
+            serde_json::from_value(serde_json::json!({
+                "watchers": [{
+                    "id": Uuid::nil(), "purpose": "PR checks", "until": "2026-12-30T00:00:00Z",
+                    "status": "active", "outcome": null, "last_status": null,
+                    "last_checked_at": null, "next_check_at": null, "last_output": output,
+                    "created_turn_id": null,
+                }],
+            }))
+            .unwrap()
+        };
+        let log = |output| {
+            let now = "2026-12-23T12:00:00Z".parse().unwrap();
+            let today = NaiveDate::from_ymd_opt(2026, 12, 23).unwrap();
+            watching(&watcher(output), now, today)[0].log.clone()
+        };
+        assert_eq!(
+            log("2 checks pending".into()).as_deref(),
+            Some("2 checks pending")
+        );
+        assert_eq!(log(" \n".into()), None);
+        assert_eq!(log(serde_json::Value::Null), None);
     }
 
     #[test]

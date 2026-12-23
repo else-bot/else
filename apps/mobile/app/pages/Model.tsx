@@ -19,6 +19,8 @@ const LOADING: ModelState = {
   saveLabel: "Save",
   canSave: false,
   saveProblem: null,
+  refreshNote: null,
+  unavailable: null,
 };
 
 export function Model(props: { bot: string }) {

@@ -374,6 +374,29 @@ function Alert(props: { text: string }) {
   );
 }
 
+/** A watcher's last output behind View log, as the GPUI panel shows it. */
+function WatcherLog(props: { title: string; log: string }) {
+  const open = signal(false);
+  return (
+    <View class="items-start gap-1">
+      <Button
+        label={open() ? "Hide log" : "View log"}
+        size="sm"
+        variant="ghost"
+        accessibilityLabel={`${open() ? "Hide" : "View"} log for ${props.title}`}
+        onPress={() => open.set(!open())}
+      />
+      <If when={open()}>
+        <View selectable class="w-full rounded-(--radius) bg-secondary p-2">
+          <Text class="font-mono text-xs leading-[18px] text-muted-foreground">
+            {props.log}
+          </Text>
+        </View>
+      </If>
+    </View>
+  );
+}
+
 /** An item of a list: its name over one meta line and a warning; beside
  * it, a routine's actions and switch, a trigger's delete and switch, or a
  * watcher's Stop. A press on a routine's name opens its page. */
@@ -468,6 +491,7 @@ function Item(props: { bot: string; item: DetailsItem; onOpen: (view: PanelView)
         </View>
       </View>
       <If when={item().warning}>{(warning) => <Alert text={warning()} />}</If>
+      <If when={item().log}>{(log) => <WatcherLog title={item().title} log={log()} />}</If>
     </View>
   );
 }

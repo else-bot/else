@@ -292,6 +292,9 @@ pub struct DetailsItem {
     /// A trigger's or webhook's sheet actions; none for a routine, which
     /// opens its page, or a watcher, which is stopped.
     pub trigger: Option<TriggerActions>,
+    /// A watcher's last check output, which View log shows; none while it
+    /// has none.
+    pub log: Option<String>,
 }
 
 /// What a tap on an item opens.

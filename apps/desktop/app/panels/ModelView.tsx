@@ -18,6 +18,8 @@ const LOADING: ModelState = {
   saveLabel: "Save",
   canSave: false,
   saveProblem: null,
+  refreshNote: null,
+  unavailable: null,
 };
 
 export function ModelView(props: { bot: string; onSaved: () => void }) {
@@ -78,12 +80,14 @@ export function ModelView(props: { bot: string; onSaved: () => void }) {
                   <View>{options("effort", now.lists.efforts)}</View>
                 </Group>
               </If>
+              <If when={now.refreshNote}>{(note) => <Note text={note()} />}</If>
               <If when={now.lists.speeds.length > 0}>
                 <Group title="Speed">
                   <View>{options("speed", now.lists.speeds)}</View>
                 </Group>
               </If>
               <If when={now.followsNote}>{(note) => <Note text={note()} />}</If>
+              <If when={now.unavailable}>{(note) => <Problem text={note()} />}</If>
             </View>
           );
         }}

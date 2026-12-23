@@ -40,13 +40,49 @@ impl Change {
         match self {
             Change::Enable(on) => client.set_routine_enabled(bot, id, on).await.map(drop),
             Change::Quiet(on) => client.set_routine_quiet(bot, id, on).await.map(drop),
-            Change::Retry(request_id) => client.retry_routine(bot, id, request_id).await.map(drop),
+            Change::Retry(request_id) => client
+                .retry_routine(bot, id, request_id)
+                .await
+                .map(drop)
+                .map_err(retry_failure),
             Change::ClearFailures(seen) => client
                 .dismiss_routine_failures(bot, id, seen)
                 .await
                 .map(drop),
             Change::Delete => client.delete_routine(bot, id).await,
         }
+    }
+}
+
+/// A refused retry in plain words, as the GPUI panel says it; the error
+/// keeps its kind, so an unknown outcome stays unknown.
+fn retry_failure(err: ClientError) -> ClientError {
+    let ClientError::Api {
+        status,
+        code,
+        message,
+        retryable,
+    } = err
+    else {
+        return err;
+    };
+    let message = match code.as_str() {
+        "provider_unavailable" => "Couldn't retry. No provider can run this routine now. \
+            Check Settings or choose another model for the routine."
+            .to_owned(),
+        "already_running" => "A run of this routine is already in progress.".to_owned(),
+        "nothing_to_retry" => "This routine's last run no longer needs a retry.".to_owned(),
+        "queue_full" => {
+            "Couldn't retry. The bot's queue is full; try again once its requests finish."
+                .to_owned()
+        }
+        _ => format!("Couldn't retry. {message}"),
+    };
+    ClientError::Api {
+        status,
+        code,
+        message,
+        retryable,
     }
 }
 
@@ -487,6 +523,40 @@ impl BotRoutines {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_refused_retry_says_why_in_plain_words() {
+        let refused = |code: &str| {
+            retry_failure(ClientError::Api {
+                status: 409,
+                code: code.into(),
+                message: "raw".into(),
+                retryable: false,
+            })
+            .to_string()
+        };
+        assert_eq!(
+            refused("provider_unavailable"),
+            "Couldn't retry. No provider can run this routine now. Check Settings or choose another model for the routine."
+        );
+        assert_eq!(
+            refused("already_running"),
+            "A run of this routine is already in progress."
+        );
+        assert_eq!(
+            refused("nothing_to_retry"),
+            "This routine's last run no longer needs a retry."
+        );
+        assert_eq!(
+            refused("queue_full"),
+            "Couldn't retry. The bot's queue is full; try again once its requests finish."
+        );
+        assert_eq!(refused("other"), "Couldn't retry. raw");
+        // An unknown outcome stays one.
+        let lost = retry_failure(ClientError::Protocol("HTTP 502".into()));
+        assert!(lost.outcome_unknown());
+    }
+
     use super::*;
     use serde_json::json;
 
