@@ -40,10 +40,18 @@ const VARIANTS: Record<Fill, ButtonVariant> = {
 
 /** A card's action: filled for the main one, quiet for the others, red for
  * one that cannot be undone. */
-export function CardButton(props: { label: string; fill: Fill; enabled?: boolean; onPress: () => void }) {
+export function CardButton(props: {
+  label: string;
+  fill: Fill;
+  enabled?: boolean;
+  /** Its key, shown beside the label (`"mod+enter"`). */
+  shortcut?: string;
+  onPress: () => void;
+}) {
   return (
     <Button
       label={props.label}
+      shortcut={props.shortcut}
       variant={VARIANTS[props.fill] ?? "secondary"}
       disabled={props.enabled === false}
       onPress={props.onPress}
@@ -103,4 +111,21 @@ export function CardContext(props: { context: ContextItem; muted?: boolean }) {
       )}
     </If>
   );
+}
+
+/** Whether a paste holds a line break before its end: a value such as a
+ * private key, kept whole and hidden. */
+export function isMultiline(text: string) {
+  return /[\r\n]/.test(text.replace(/[\r\n]+$/, ""));
+}
+
+/** "Pasted 3 lines (1.2 kB…)": the count only, never the value. */
+export function pastedLabel(text: string) {
+  let bytes = 0;
+  for (const c of text) {
+    const code = c.codePointAt(0)!;
+    bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+  }
+  const lines = text.replace(/[\r\n]+$/, "").split(/\r\n|\r|\n/).length;
+  return `Pasted ${lines} lines (${bytes} bytes), hidden.`;
 }

@@ -29,6 +29,8 @@ import { DraftReceipt } from "../cards/DraftReceipt";
 import { Receipt } from "../cards/Receipt";
 import { keptDraft } from "../drafts";
 import { focusComposer, select, setDetails } from "../store";
+import type { SectionId } from "../settings/sections";
+import { openSettings } from "../settings/sheet";
 import { bots } from "else-native/session";
 import { Button, IconButton } from "../ui/Button";
 import { alertProblem } from "../ui/Dialog";
@@ -120,8 +122,19 @@ export function Line(props: { bot: string; line: ChatLine }) {
             ) : props.line.draftReceipt ? (
               <DraftReceipt bot={props.bot} receipt={props.line.draftReceipt} />
             ) : (
-              <View class="items-center py-2">
+              <View class="flex-row flex-wrap items-center justify-center gap-x-2 py-2">
                 <Text class="text-center text-xs leading-4 text-muted-foreground">{props.line.text}</Text>
+                {/* An installed skill's receipt opens it in Settings, as in the GPUI app. */}
+                <If when={props.line.settings}>
+                  {(section) => (
+                    <Button
+                      label="Open in Settings"
+                      size="sm"
+                      variant="ghost"
+                      onPress={() => openSettings(section() as SectionId)}
+                    />
+                  )}
+                </If>
               </View>
             );
           case "exchange":

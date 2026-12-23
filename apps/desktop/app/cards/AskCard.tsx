@@ -8,7 +8,18 @@ import { Button } from "../ui/Button";
 import { Icon } from "../ui/Icon";
 import { type AskItem, Cards, Chats, type WriteIn } from "else-native";
 import { alertProblem } from "../ui/Dialog";
-import { CardButton, CardContext, Eyebrow, Failure, Frame, Heading, Note, Title } from "./CardParts";
+import {
+  CardButton,
+  CardContext,
+  Eyebrow,
+  Failure,
+  Frame,
+  Heading,
+  isMultiline,
+  Note,
+  pastedLabel,
+  Title,
+} from "./CardParts";
 import { ApprovalCard } from "./ApprovalCard";
 import { ConnectionCard } from "./ConnectionCard";
 import { SkillCard } from "./SkillCard";
@@ -530,23 +541,6 @@ function SecretCard(props: { bot: string; ask: AskItem }) {
       </View>
     </Frame>
   );
-}
-
-/** Whether a paste holds a line break before its end: a value such as a
- * private key, kept whole and hidden. */
-function isMultiline(text: string) {
-  return /[\r\n]/.test(text.replace(/[\r\n]+$/, ""));
-}
-
-/** "Pasted 3 lines (1.2 kB…)": the count only, never the value. */
-function pastedLabel(text: string) {
-  let bytes = 0;
-  for (const c of text) {
-    const code = c.codePointAt(0)!;
-    bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
-  }
-  const lines = text.replace(/[\r\n]+$/, "").split(/\r\n|\r|\n/).length;
-  return `Pasted ${lines} lines (${bytes} bytes), hidden.`;
 }
 
 /** The bot is blocked or needs a decision: its ask in its own words, what it

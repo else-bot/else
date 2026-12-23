@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use else_client::request::Request;
 use else_wire::items::ReactionKind;
+use else_wire::skills::SkillInstallStatus;
 use nsh_core::prelude::*;
 
 use super::composer::Upload;
@@ -264,6 +265,9 @@ pub struct ChatLine {
     pub receipt: Option<super::cards::ReceiptItem>,
     /// A note line of a settled draft: the receipt the desktop folds it to.
     pub draft_receipt: Option<super::cards::DraftReceiptItem>,
+    /// The Settings section a note's "Open in Settings" opens (`"skills"`
+    /// for an installed skill).
+    pub settings: Option<String>,
     /// The day it starts ("Today", "Yesterday", "Thursday, 29 October"),
     /// on the first line of each day, which a separator above it names.
     pub day: Option<String>,
@@ -965,6 +969,11 @@ fn line(
                         .map(|item| item.text.as_str());
                     super::cards::receipt(question, me.1, reply, stamp)
                 });
+            // An installed skill's note opens it in Settings → Skills.
+            out.settings = conversation
+                .skill_install(*id)
+                .filter(|install| install.status == SkillInstallStatus::Installed)
+                .map(|_| "skills".to_owned());
             out.draft_receipt = conversation
                 .outgoing_draft(*id)
                 .filter(|draft| !draft.is_open())
