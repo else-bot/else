@@ -392,6 +392,24 @@ impl Cards {
         room(parse_id(&bot, "bot")?)?.answer_secret(card_key(&key)?, values.map(self::values))
     }
 
+    /// Saves a secret card's values with the Vault description and website
+    /// host as edited. The card keeps no copy of them.
+    pub fn save_secret(
+        bot: String,
+        key: String,
+        description: String,
+        website: String,
+        values: Vec<SecretValue>,
+        _cx: &mut ModuleCx,
+    ) -> Result<(), String> {
+        room(parse_id(&bot, "bot")?)?.save_secret(
+            card_key(&key)?,
+            description,
+            website,
+            self::values(values),
+        )
+    }
+
     /// Marks a notice card handled.
     pub fn dismiss_notice(bot: String, key: String, _cx: &mut ModuleCx) -> Result<(), String> {
         room(parse_id(&bot, "bot")?)?.dismiss_notice(card_key(&key)?)

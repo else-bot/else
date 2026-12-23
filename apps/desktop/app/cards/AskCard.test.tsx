@@ -27,3 +27,21 @@ test("an uncertain draft's receipt says to check before retrying, and expands to
   await app.press("label:Telegram Not sure it was sent Family");
   await app.waitFor("text:Home at six");
 });
+
+test("a pasted multi-line secret hides behind Replace, and Replace brings the field back", async () => {
+  const app = await fixture();
+  await app.paste("label:DEPLOY_KEY value", { text: "-----BEGIN-----\nabc\n" });
+  await app.waitFor("text:Pasted 2 lines (20 bytes), hidden.");
+  expect(app.shows("label:DEPLOY_KEY value")).toBe(false);
+  await app.press("label:Replace");
+  await app.waitFor("label:DEPLOY_KEY value");
+  expect(app.value("label:DEPLOY_KEY value")).toBe("");
+});
+
+test("About saving shows what saving does, and hides it again", async () => {
+  const app = await fixture();
+  await app.press("label:About saving credentials");
+  await app.waitFor("text:Saved in the Vault as DEPLOY_KEY for every bot on this server.");
+  await app.press("label:Hide details about saving credentials");
+  expect(app.shows("text:Saved in the Vault as DEPLOY_KEY for every bot on this server.")).toBe(false);
+});

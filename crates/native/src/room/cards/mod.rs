@@ -245,7 +245,7 @@ impl Room {
                 item.saves = saves.get();
                 draft::show(&mut item, draft, request.with(Request::unconfirmed));
             }
-            (Ask::Secret(asked), _) => secret::show(&mut item, asked),
+            (Ask::Secret(asked), _) => secret::show(&mut item, asked, &self.bot_name()),
             (Ask::Notice(notice), CardState::Plain { request }) => {
                 notice::show(&mut item, notice, *request);
             }

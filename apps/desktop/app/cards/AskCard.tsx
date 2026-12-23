@@ -2,13 +2,13 @@
 // question, a draft, a secret, a notice, a skill, a connection. Each reflects the server: once settled, its
 // turn's update replaces it with a receipt. Their requests are Rust's
 // (`Cards`), so a resend after a lost answer repeats the same request.
-import { computed, type JSX, signal, Text, untracked, View } from "nsh";
+import { computed, type InputRef, signal, Text, untracked, View } from "nsh";
 import { AlertDialog, Button as BaseButton, Input } from "nsh/base";
 import { Button } from "../ui/Button";
 import { Icon } from "../ui/Icon";
 import { type AskItem, Cards, Chats, type WriteIn } from "else-native";
 import { alertProblem } from "../ui/Dialog";
-import { CardButton, CardContext, Eyebrow, Failure, Frame, Note, Title } from "./CardParts";
+import { CardButton, CardContext, Eyebrow, Failure, Frame, Heading, Note, Title } from "./CardParts";
 import { ApprovalCard } from "./ApprovalCard";
 import { ConnectionCard } from "./ConnectionCard";
 import { SkillCard } from "./SkillCard";
@@ -396,60 +396,157 @@ function DraftCard(props: { bot: string; ask: AskItem }) {
   );
 }
 
-/** A bot's request for credentials: one masked field per variable it named.
- * Save stores them in the server's vault, where every bot may use them; the
- * card never shows a stored value again. */
+/** A bot's request for credentials, as the GPUI card draws it: the Vault
+ * description and website host to save it under, one masked field per
+ * variable it named (a pasted multi-line value, such as a private key, is
+ * kept hidden behind Replace), and Save and continue. Values never show
+ * again; they leave the fields with the request. */
 function SecretCard(props: { bot: string; ask: AskItem }) {
   const ask = () => props.ask;
   const secret = () => ask().secret!;
   const values = signal<Record<string, string>>({});
+  // Multi-line values pasted whole, by variable: shown only as a count.
+  const pasted = signal<Record<string, string>>({});
+  const description = signal(untracked(secret).description);
+  const website = signal(untracked(secret).website);
+  const about = signal(false);
+  const fields: Record<string, InputRef | undefined> = {};
   const idle = () => !ask().busy;
-  const complete = () => secret().env.every((name) => (values()[name] ?? "") !== "");
-  const answer = (save: boolean) => {
-    const entered = save ? secret().env.map((name) => ({ name, value: values()[name] ?? "" })) : null;
+  const value = (name: string) => pasted()[name] ?? values()[name] ?? "";
+  const clear = () => {
+    values.set({});
+    pasted.set({});
+  };
+  const decline = () => {
+    clear();
+    Cards.answerSecret(props.bot, ask().key, null);
+  };
+  const save = () => {
+    const entered = secret().env.map((name) => ({ name, value: value(name) }));
+    try {
+      Cards.saveSecret(props.bot, ask().key, description(), website(), entered);
+    } catch (error) {
+      // Checked before anything was sent: the values stay to fix.
+      alertProblem("Couldn't save it")(error);
+      return;
+    }
     // The values leave the fields with the request: a lost response never
     // leaves them on screen.
-    values.set({});
-    Cards.answerSecret(props.bot, ask().key, entered);
+    clear();
   };
+  const paste = (name: string, text: string) => {
+    if (isMultiline(text)) {
+      values.set({ ...values(), [name]: "" });
+      pasted.set({ ...pasted(), [name]: text });
+    } else {
+      fields[name]?.insertText(text);
+    }
+  };
+  const replace = (name: string) => {
+    const { [name]: _, ...rest } = pasted();
+    pasted.set(rest);
+  };
+  const field = "h-8 rounded-(--radius) border border-input bg-background px-2.5 text-[13px] text-foreground";
   return (
     <Frame>
-      <Eyebrow label={ask().eyebrow} />
-      <Title text={ask().title} />
-      <Text class="text-[13px] leading-5 text-foreground">{secret().reason}</Text>
-      <If when={secret().detail}>
-        {(detail) => <Text class="text-[13px] leading-5 text-muted-foreground">{detail()}</Text>}
-      </If>
-      <If when={secret().site}>
-        {(site) => <Text class="text-[13px] text-muted-foreground">{`For ${site()}`}</Text>}
-      </If>
+      <Heading icon="lock" title={secret().heading} />
+      <Text class="text-sm leading-5 text-foreground">{secret().reason}</Text>
+      <View class="gap-2">
+        <Input
+          value={description()}
+          onChange={({ value }) => description.set(value)}
+          placeholder="Description, such as X, @username"
+          accessibilityLabel="Vault description"
+          disabled={!idle()}
+          class={field}
+        />
+        <Input
+          value={website()}
+          onChange={({ value }) => website.set(value)}
+          placeholder="Website host, such as x.com"
+          accessibilityLabel="Website host"
+          autoCapitalize="none"
+          autoCorrect={false}
+          disabled={!idle()}
+          class={field}
+        />
+      </View>
       <View class="gap-3">
         {/* Kept by name: a new card state must not recreate a field being typed in. */}
         <Each of={secret().env}>
           {(name) => (
-            <View class="gap-1">
+            <View class="gap-1.5">
               <Text class="font-mono text-xs text-muted-foreground">{name()}</Text>
-              <Input
-                masked
-                value={values()[name()] ?? ""}
-                onChange={({ value }) => values.set({ ...values(), [name()]: value })}
-                autoCapitalize="none"
-                autoCorrect={false}
-                accessibilityLabel={name()}
-                class="h-8 rounded-(--radius) border border-input bg-background px-2.5 text-[13px] text-foreground"
-              />
+              <If
+                when={pasted()[name()]}
+                else={
+                  <Input
+                    ref={(ref) => (fields[name()] = ref)}
+                    masked
+                    value={values()[name()] ?? ""}
+                    onChange={({ value }) => values.set({ ...values(), [name()]: value })}
+                    pasteBehavior="report"
+                    onPaste={(e) => paste(name(), e.text)}
+                    placeholder="Paste or type the value"
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    accessibilityLabel={`${name()} value`}
+                    disabled={!idle()}
+                    class={field}
+                  />
+                }
+              >
+                {(text) => (
+                  <View class="flex-row items-center gap-2">
+                    <Text class="text-[13px] text-foreground">{pastedLabel(text())}</Text>
+                    <Button label="Replace" size="sm" variant="ghost" disabled={!idle()} onPress={() => replace(name())} />
+                  </View>
+                )}
+              </If>
             </View>
           )}
         </Each>
+        <Note text="Values shorter than 4 bytes cannot be redacted from command or job output." />
       </View>
-      <Text class="text-xs text-muted-foreground">Saved in the server's vault, where every bot can use it.</Text>
-      <View class="flex-row flex-wrap justify-end gap-2">
-        <CardButton label="Decline" fill="plain-destructive" enabled={idle()} onPress={() => answer(false)} />
-        <CardButton label="Save" fill="prominent" enabled={idle() && complete()} onPress={() => answer(true)} />
-      </View>
+      <If when={about()}>
+        <Note text={secret().about} />
+      </If>
       <Failure ask={ask()} />
+      <View class="gap-3 pt-1">
+        <View class="flex-row flex-wrap items-center gap-x-1">
+          <Note text="Encrypted on this server. Values stay out of chat." />
+          <BaseButton
+            onPress={() => about.set(!about())}
+            accessibilityLabel={about() ? "Hide details about saving credentials" : "About saving credentials"}
+            class="cursor-pointer"
+          >
+            <Text class="text-xs text-primary">{about() ? "Hide details" : "About saving"}</Text>
+          </BaseButton>
+        </View>
+        <View class="flex-row flex-wrap justify-end gap-2">
+          <CardButton label="Decline" fill="plain" enabled={idle()} onPress={decline} />
+          <CardButton label={ask().busy ? "Saving…" : "Save and continue"} fill="prominent" enabled={idle()} onPress={save} />
+        </View>
+      </View>
     </Frame>
   );
+}
+
+/** Whether a paste holds a line break before its end: a value such as a
+ * private key, kept whole and hidden. */
+function isMultiline(text: string) {
+  return /[\r\n]/.test(text.replace(/[\r\n]+$/, ""));
+}
+
+/** "Pasted 3 lines (1.2 kB…)": the count only, never the value. */
+function pastedLabel(text: string) {
+  let bytes = 0;
+  for (const c of text) {
+    const code = c.codePointAt(0)!;
+    bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+  }
+  const lines = text.replace(/[\r\n]+$/, "").split(/\r\n|\r|\n/).length;
+  return `Pasted ${lines} lines (${bytes} bytes), hidden.`;
 }
 
 /** The bot is blocked or needs a decision: its ask in its own words, what it

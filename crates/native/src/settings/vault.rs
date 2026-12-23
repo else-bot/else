@@ -362,7 +362,7 @@ fn row(entry: &VaultEntry, phase: &Phase, now: chrono::DateTime<chrono::Utc>) ->
 
 /// The editor's fields as typed, each with whether it was saved already.
 /// A saved field left empty keeps its value.
-fn collect_fields(
+pub(crate) fn collect_fields(
     fields: impl Iterator<Item = (String, String, bool)>,
 ) -> Result<BTreeMap<String, String>, String> {
     let mut seen = BTreeSet::new();

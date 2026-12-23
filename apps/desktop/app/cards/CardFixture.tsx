@@ -1,4 +1,4 @@
-// A choice card, a question's receipt and a draft's, for `AskCard.test.tsx`: Tick sends the card
+// A choice card, a secret card, a question's receipt and a draft's, for `AskCard.test.tsx`: Tick sends the card
 // again as a live update does, with new objects of the same choices.
 import { mount, signal, View } from "nsh";
 import { Button as BaseButton } from "nsh/base";
@@ -33,13 +33,35 @@ const ask = (tick: number): AskItem =>
     },
   }) as unknown as AskItem;
 
+const secret = {
+  kind: "secret",
+  id: "s1",
+  key: "secret:s1",
+  eyebrow: "NEEDS A SECRET",
+  title: "DEPLOY_KEY",
+  busy: false,
+  accepted: false,
+  saves: 0,
+  secret: {
+    reason: "To push the release",
+    detail: null,
+    site: null,
+    env: ["DEPLOY_KEY"],
+    heading: "Save DEPLOY_KEY",
+    description: "",
+    website: "github.com",
+    about: "Saved in the Vault as DEPLOY_KEY for every bot on this server.",
+  },
+} as unknown as AskItem;
+
 const tick = signal(0);
 
 mount(() => (
-  <Window id="main" title="Cards" defaultSize={{ width: 640, height: 640 }}>
+  <Window id="main" title="Cards" defaultSize={{ width: 640, height: 1200 }}>
     {() => (
       <View class="flex-1 gap-4 bg-background p-6">
         <AskCard bot="00000000-0000-0000-0000-000000000000" ask={ask(tick())} />
+        <AskCard bot="00000000-0000-0000-0000-000000000000" ask={secret} />
         <BaseButton accessibilityLabel="Tick" onPress={() => tick.set(tick() + 1)} class="cursor-pointer p-2" />
         <Receipt
           receipt={{
