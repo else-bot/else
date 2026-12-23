@@ -4,15 +4,14 @@
 // nothing is typed. ↑ and ↓ (Ctrl+P and Ctrl+N) move, Enter opens, Tab on a
 // server searches within it, Esc closes or leaves that server; the footer
 // says so.
-import { computed, keymap, Scroll, signal, Text, View } from "nsh";
+import { cleanup, computed, effect, keymap, Scroll, signal, Text, View } from "nsh";
 import { Button as BaseButton, Dialog as BaseDialog, Input } from "nsh/base";
 import { BotAvatar, type SwitcherOutcome, type SwitcherRow, Servers } from "else-native";
-import { openBot, openServer, servers, switcher } from "../servers";
+import { activeServer, openBot, openServer, servers, switcher } from "../servers";
 import { useModal } from "../ui/Dialog";
 import { Icon } from "../ui/Icon";
 import { ServerIcon } from "./ServerIcon";
-
-const PLACEHOLDER = "Open a bot or server…";
+import { pointerOff, pointerOn } from "./warm";
 
 /** Opens what a key or a pick chose. */
 function follow(outcome: SwitcherOutcome) {
@@ -50,6 +49,18 @@ export function QuickSwitcher() {
 function Body() {
   // The field keeps its own text; Rust searches what it holds.
   const query = signal("");
+  // The highlighted bot of the server in use preloads its chat, as GPUI's
+  // switcher does, once the highlight rests on it.
+  const highlighted = computed(() => {
+    const row = switcher().rows[switcher().selected];
+    return row?.bot && row.server === activeServer()?.id ? row.bot : null;
+  });
+  effect(() => {
+    const bot = highlighted();
+    if (bot) pointerOn(bot);
+    else pointerOff();
+  });
+  cleanup(pointerOff);
   keymap.bind(
     {
       down: () => press("down"),
@@ -92,7 +103,7 @@ function Body() {
             // Leaving a server's scope empties the search.
             Servers.switcherKey("backspace").then(follow, () => {});
           }}
-          placeholder={PLACEHOLDER}
+          placeholder={switcher().placeholder}
           autoFocus
           autoCapitalize="none"
           autoCorrect={false}

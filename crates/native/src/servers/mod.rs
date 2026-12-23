@@ -1016,6 +1016,9 @@ pub struct SwitcherView {
     pub query: String,
     /// The server the search is narrowed to (Tab on a server), by name.
     pub scope: Option<String>,
+    /// The search field's placeholder: "Search bots on Studio…" within
+    /// a server.
+    pub placeholder: String,
     /// Its rows, best first.
     pub rows: Vec<SwitcherRow>,
     /// Over the rows: "Recent" while nothing is typed outside a server.
@@ -1091,14 +1094,16 @@ fn switcher_view() -> SwitcherView {
             })
         })
         .collect();
+    let scope = picker
+        .scope
+        .and_then(|id| index.server(id).map(|s| s.name.clone()));
     SwitcherView {
         open: true,
         heading: switcher::heading(&query, scoped, rows.len()).map(str::to_owned),
         empty: switcher::empty_text(&query, scoped),
         query,
-        scope: picker
-            .scope
-            .and_then(|id| index.server(id).map(|s| s.name.clone())),
+        placeholder: switcher::placeholder(scope.as_deref()),
+        scope,
         rows,
         selected: picker.selected as u32,
     }

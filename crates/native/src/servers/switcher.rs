@@ -450,6 +450,14 @@ pub fn row_detail(target: Target, server: &str, scoped: bool, trouble: Option<&s
     parts.join(" · ")
 }
 
+/// The search field's placeholder, within server `scope` or over all.
+pub fn placeholder(scope: Option<&str>) -> String {
+    match scope {
+        Some(name) => format!("Search bots on {name}…"),
+        None => "Open a bot or server…".to_owned(),
+    }
+}
+
 /// Over the rows: "Recent" while nothing is typed outside a server.
 pub fn heading(query: &str, scoped: bool, rows: usize) -> Option<&'static str> {
     (query.is_empty() && !scoped && rows > 0).then_some("Recent")
@@ -910,6 +918,8 @@ mod tests {
         );
         assert_eq!(trouble("checking"), None);
         assert_eq!(trouble("online"), None);
+        assert_eq!(placeholder(None), "Open a bot or server…");
+        assert_eq!(placeholder(Some("Studio")), "Search bots on Studio…");
         assert_eq!(heading("", false, 2), Some("Recent"));
         assert_eq!(heading("re", false, 2), None);
         assert_eq!(
