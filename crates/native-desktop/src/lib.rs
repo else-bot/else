@@ -33,6 +33,12 @@ pub struct Desktop;
 
 #[module]
 impl Desktop {
+    /// The window's title: `ELSE_DESKTOP_TITLE` from the launch settings,
+    /// as the GPUI app reads it, else "else.bot".
+    pub fn window_title(_cx: &mut ModuleCx) -> String {
+        crate::launch::launch_settings()("ELSE_DESKTOP_TITLE").unwrap_or_else(|| "else.bot".into())
+    }
+
     /// The app's version, as the About window shows it.
     pub fn version(_cx: &mut ModuleCx) -> String {
         env!("ELSE_VERSION").to_owned()

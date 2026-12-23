@@ -22,6 +22,10 @@ import { TitleBar } from "./app/components/TitleBar";
 import { ServerWindow } from "./app/components/ServerWindow";
 import { Desktop } from "else-native-desktop";
 import { MenuHost } from "./app/ui/ContextMenu";
+import { closeSettings } from "./app/settings/sheet";
+
+/** The window's title: `ELSE_DESKTOP_TITLE`, else "else.bot". */
+const windowTitle = await Desktop.windowTitle();
 
 /** How the start went: still going, done, the saved server is this
  * computer's installed one (the connect screen starts it), or why the
@@ -93,7 +97,7 @@ if (platform.os === "linux") Desktop.followLinuxAppearance();
 mount(() => (
   <Window
     id="main"
-    title="else.bot"
+    title={windowTitle}
     defaultSize={{ width: 1100, height: 720 }}
     minSize={{ width: 640, height: 420 }}
     // macOS reopens it where the GPUI app's frame file says, per display;
@@ -105,7 +109,10 @@ mount(() => (
     onDisplayChange={() => hides && rememberFrame("main")}
     closeOnPress={!hides}
     onClosePress={() => {
-      if (hides) Window.get("main")?.hide();
+      if (!hides) return;
+      // Settings closes with the window, as the GPUI app's does.
+      closeSettings(true);
+      Window.get("main")?.hide();
     }}
     titleBar={platform.os === "macos" ? { style: "hidden" } : undefined}
   >
