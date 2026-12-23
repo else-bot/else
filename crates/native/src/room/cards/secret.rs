@@ -138,7 +138,7 @@ impl Room {
         self.submit_secret(asked.id, request, Some(secret))
     }
 
-    fn submit_secret(
+    pub(super) fn submit_secret(
         &self,
         id: uuid::Uuid,
         request: Signal<Request<CardOp>>,

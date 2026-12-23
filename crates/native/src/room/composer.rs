@@ -224,9 +224,7 @@ impl Room {
         batch(|| {
             self.quotes.update(|q| {
                 for quote in &unsent.quotes {
-                    if !q.iter().any(|now| now.id == quote.id) {
-                        q.push(quote.clone());
-                    }
+                    super::quotes::restore(q, quote.clone());
                 }
             });
             self.pending.update(|p| {
@@ -733,6 +731,49 @@ mod tests {
     }
 
     #[test]
+    fn a_lost_answer_settles_when_the_chat_gains_the_message() {
+        testing::run(async {
+            let mut server = looked_up_server();
+            let room = open(&server);
+            testing::until("the chat loads", || {
+                room.chat.with_untracked(|c| c.conversation().is_some())
+            })
+            .await;
+            room.post("Hello".into()).unwrap();
+            let (first, reply) = server.next().await;
+            reply.send(lost()).unwrap();
+            testing::until("the send is unknown", || {
+                matches!(deliveries().as_slice(), [Delivery::Unknown { .. }])
+            })
+            .await;
+            let (_, stored) = took(&first);
+            room.insert_sent(serde_json::from_value(stored).unwrap());
+            testing::until("the send is confirmed", || deliveries().is_empty()).await;
+            assert!(!server.waiting(), "no lookup was needed");
+        });
+    }
+
+    #[test]
+    fn a_reconnect_settles_a_message_whose_chat_is_closed() {
+        testing::run(async {
+            let mut server = looked_up_server();
+            let room = open(&server);
+            room.post("Hello".into()).unwrap();
+            let (first, reply) = server.next().await;
+            reply.send(lost()).unwrap();
+            testing::until("the send is unknown", || {
+                matches!(deliveries().as_slice(), [Delivery::Unknown { .. }])
+            })
+            .await;
+            crate::room::close_all();
+            sends::resolve_all();
+            let (_, reply) = server.next().await;
+            reply.send(took(&first)).unwrap();
+            testing::until("the send is confirmed", || deliveries().is_empty()).await;
+        });
+    }
+
+    #[test]
     fn a_switch_of_servers_keeps_a_message_on_its_way_as_unknown() {
         testing::run(async {
             let mut server = looked_up_server();
@@ -784,6 +825,13 @@ mod tests {
                 [Delivery::Rejected { .. }]
             ));
 
+            // Its reply takes the place of one picked since: a message has
+            // one at most.
+            room.quotes.set(vec![Quote {
+                id: Uuid::from_u128(79),
+                text: "Later".into(),
+                ..quote()
+            }]);
             assert_eq!(room.edit_unsent(request), Some("Hello".to_owned()));
             assert_eq!(room.quotes.get_untracked(), [quote()]);
             assert!(deliveries().is_empty());

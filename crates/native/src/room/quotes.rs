@@ -233,22 +233,27 @@ pub(super) fn passage_range(shown: &str, passage: &str) -> Option<TextRange> {
     })
 }
 
+/// Puts `quote` in `quotes`: a whole-message reply takes the place of the
+/// one there, as a message has one at most; a passage there already stays.
+pub(super) fn restore(quotes: &mut Vec<Quote>, quote: Quote) {
+    let place = quotes.iter_mut().find(|now| {
+        now.id == quote.id || (now.kind == QuoteKind::Reply && quote.kind == QuoteKind::Reply)
+    });
+    match place {
+        Some(now) => *now = quote,
+        None => quotes.push(quote),
+    }
+}
+
 impl Room {
     /// Sets the whole message the next one replies to: message `item` of
     /// the chat, in place of any earlier one; cited passages stay. None
     /// drops the reply.
     pub fn reply_to(&self, item: Option<Uuid>) {
         let reply = item.and_then(|item| self.find_row(|row| quote_of(row, item, None)));
-        self.quotes.update(|quotes| {
-            let at = quotes.iter().position(|q| q.kind == QuoteKind::Reply);
-            match (at, reply) {
-                (Some(at), Some(reply)) => quotes[at] = reply,
-                (Some(at), None) => {
-                    quotes.remove(at);
-                }
-                (None, Some(reply)) => quotes.push(reply),
-                (None, None) => {}
-            }
+        self.quotes.update(|quotes| match reply {
+            Some(reply) => restore(quotes, reply),
+            None => quotes.retain(|q| q.kind != QuoteKind::Reply),
         });
     }
 

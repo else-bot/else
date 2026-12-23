@@ -330,7 +330,13 @@ impl BotModel {
             own: saved.model,
             request: page.change(id),
         };
-        PICKERS.open(Key::Routine(id), || Ok(picker(bot, Some(opening))))
+        PICKERS.open(Key::Routine(id), || {
+            // The change request is the details'; they stay open for as long
+            // as the picker reads it.
+            let details = super::bot::open(bot)?;
+            cleanup(move || super::bot::close(details));
+            Ok(picker(bot, Some(opening)))
+        })
     }
 
     /// Turns a routine picker's "Use bot model" on or off.

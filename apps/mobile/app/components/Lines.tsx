@@ -80,12 +80,26 @@ function OwnerBubble(props: { bot: string; line: ChatLine }) {
               </View>
             )}
           </If>
+          {/* A reply to several passages: each numbered, then what the
+              owner said of it. */}
+          {line().passages.map((passage) => (
+            <View class="gap-1">
+              <View class="border-l-2 border-white/60 pl-2">
+                <Text class="text-sm leading-[19px] text-white/80">{`${passage.number} · ${passage.excerpt}`}</Text>
+              </View>
+              <If when={passage.comment !== ""}>
+                <Text class="select-text text-[17px] leading-[22px] text-white">{passage.comment}</Text>
+              </If>
+            </View>
+          ))}
           {/* Mentions of bots show in bold, the rest exactly as typed. */}
-          <Text class="select-text text-[17px] leading-[22px] text-white">
-            {line().pieces.map((piece) => (
-              <Text class={piece.mention ? "font-bold" : ""}>{piece.text}</Text>
-            ))}
-          </Text>
+          <If when={line().pieces.length > 0}>
+            <Text class="select-text text-[17px] leading-[22px] text-white">
+              {line().pieces.map((piece) => (
+                <Text class={piece.mention ? "font-bold" : ""}>{piece.text}</Text>
+              ))}
+            </Text>
+          </If>
         </View>
       </If>
       <If when={line().outcome}>{(outcome) => <OutcomeLine bot={props.bot} outcome={outcome()} />}</If>

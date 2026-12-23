@@ -345,7 +345,11 @@ impl Room {
         let op = request
             .with(|r| r.unconfirmed_op().cloned())
             .ok_or("Nothing is waiting to be retried.")?;
-        self.submit_card(request, op, self.bot, || {})
+        match op {
+            // Drops its values once accepted.
+            CardOp::Secret(id, secret) => self.submit_secret(id, request, secret),
+            op => self.submit_card(request, op, self.bot, || {}),
+        }
     }
 
     /// Forgets a card's last request, as Cancel in its editor does. A

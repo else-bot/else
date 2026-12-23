@@ -557,6 +557,11 @@ fn event_item(event: &conversation::Event, registry: &else_client::mention::Regi
 /// as its files, and a link to one elsewhere is never fetched.
 fn unavailable_images(markdown: &str) -> String {
     use markdown::mdast::Node;
+    // An image starts with this; without one, a streamed reply is not
+    // parsed here at each update.
+    if !markdown.contains("![") {
+        return markdown.to_owned();
+    }
     fn visit(node: &Node, spans: &mut Vec<(usize, usize, String)>) {
         let label = match node {
             Node::Image(image) if image.alt.is_empty() => Some(&image.url),

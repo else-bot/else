@@ -79,6 +79,10 @@ impl Room {
                     .await
                     .map_err(|err| err.to_string())??
             };
+            // The chat may have closed while the disk was read.
+            if !super::is_open(self.bot, self) {
+                return Ok(());
+            }
             match read {
                 Some(data) => self.add_file(name.clone(), media_type(&name).to_owned(), data),
                 None => self.too_large(&name),

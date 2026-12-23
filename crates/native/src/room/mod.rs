@@ -28,7 +28,7 @@ mod quoted;
 mod quotes;
 mod reading;
 mod sends;
-pub(crate) use sends::forget as forget_sends;
+pub(crate) use sends::{forget as forget_sends, resolve_all as resolve_sends};
 mod tsx;
 mod turns;
 mod view;
@@ -194,6 +194,7 @@ fn open_with(bot: Uuid, policy: Policy) -> Result<Lease, String> {
         let chat = session::open_chat(bot);
         let reading = signal(Reading::of(policy, reading::unread_since(bot)));
         keep_read(bot, chat, reading);
+        prune_confirmed(bot, chat);
         resolve_on_reconnect(bot);
         Ok(Rc::new(Room {
             bot,
@@ -228,6 +229,17 @@ pub fn close_all() {
     reading::forget();
     warm::forget();
     ROOMS.close_all();
+}
+
+/// Drops the bot's unconfirmed sends as its conversation gains them.
+fn prune_confirmed(bot: Uuid, chat: Signal<Chat>) {
+    effect(move || {
+        chat.with(|c| {
+            if let Some(conversation) = c.conversation() {
+                untracked(|| sends::prune(bot, conversation));
+            }
+        });
+    });
 }
 
 /// Looks up the bot's sends whose outcome is unknown each time the live

@@ -487,7 +487,10 @@ fn handle(server: &Rc<Server>, event: LiveEvent) {
         return;
     }
     match event {
-        LiveEvent::Connected => live_state().set(LiveState::Live),
+        LiveEvent::Connected => {
+            live_state().set(LiveState::Live);
+            crate::room::resolve_sends();
+        }
         LiveEvent::Disconnected(reason) => {
             live_state().set(LiveState::Offline(redact_keys(reason)));
         }

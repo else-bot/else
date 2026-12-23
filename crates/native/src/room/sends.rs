@@ -8,12 +8,13 @@
 //!
 //! They are kept per server and bot outside the chat, so a send survives
 //! its chat closing and a switch of servers, which cuts its request off:
-//! it is looked up when its chat opens again. Removing the server from the
+//! it is looked up when that server is live again. Removing the server from the
 //! device forgets them.
 
 use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
+use else_client::model::Conversation;
 use else_wire::conversation::Sent;
 use nsh_core::prelude::*;
 use uuid::Uuid;
@@ -347,6 +348,36 @@ fn accept(place: &Place, request: Uuid, sent: Sent) {
             o.take(place, request, |_| true);
         });
     });
+}
+
+/// Drops `bot`'s messages its conversation holds already, as when the live
+/// update brought one whose answer was lost: they are confirmed.
+pub(super) fn prune(bot: Uuid, conversation: &Conversation) {
+    let Ok(place) = Place::here(bot) else { return };
+    let held = |unsent: &Unsent| conversation.has_request(unsent.request_id);
+    if outbox().with_untracked(|o| o.of(&place).iter().any(held)) {
+        session::try_update(outbox(), |o| {
+            if let Some(list) = o.0.get_mut(&place) {
+                list.retain(|unsent| !held(unsent));
+            }
+        });
+    }
+}
+
+/// [`resolve`]s every bot of the server in use, as when its live
+/// connection is back: a message of a bot whose chat is closed settles too.
+pub(crate) fn resolve_all() {
+    let Ok(server) = session::current() else {
+        return;
+    };
+    let origin = server.profile.origin.as_str();
+    let bots: Vec<Uuid> = outbox().with_untracked(|o| {
+        o.0.keys()
+            .filter(|place| place.origin == origin)
+            .map(|place| place.bot)
+            .collect()
+    });
+    bots.into_iter().for_each(resolve);
 }
 
 /// Looks up each of `bot`'s messages whose outcome is unknown, as after a
