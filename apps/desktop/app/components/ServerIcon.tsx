@@ -37,7 +37,7 @@ export function ServerIcon(props: { face: IconFace; size: number }) {
           case "picture":
             return (
               <Image
-                src={`file://${face().picture ?? ""}`}
+                src={picturePath(face().picture ?? "")}
                 class="size-full"
                 style={{ objectFit: "cover", borderRadius: radius() }}
               />
@@ -78,4 +78,9 @@ function Grid(props: { cells: boolean[]; color: string; inset: number }) {
       ))}
     </View>
   );
+}
+
+/** A saved picture's file, or a picked one's `data:` URI as it is. */
+function picturePath(picture: string): string {
+  return picture.startsWith("data:") ? picture : `file://${picture}`;
 }

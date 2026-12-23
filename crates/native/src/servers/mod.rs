@@ -1419,6 +1419,41 @@ impl Servers {
         Ok(())
     }
 
+    /// How `choice` would look for saved server `id`, for the icon
+    /// editor's preview; `picture`, a picked picture not saved yet (a
+    /// 128-pixel square PNG), shows instead.
+    pub fn preview(
+        id: String,
+        choice: IconChoice,
+        picture: Option<Vec<u8>>,
+    ) -> Result<IconFace, String> {
+        use base64::Engine as _;
+        let id = parse_id(&id, "server")?;
+        if let Some(png) = picture {
+            return Ok(IconFace {
+                kind: "picture".into(),
+                picture: Some(format!(
+                    "data:image/png;base64,{}",
+                    base64::engine::general_purpose::STANDARD.encode(png)
+                )),
+                ..IconFace::default()
+            });
+        }
+        let saved = registry()
+            .with_untracked(|r| r.0.find(id).cloned())
+            .ok_or("This saved server no longer exists.")?;
+        let current = icon_cache().with_untracked(|c| c.icons.get(id).clone());
+        let icon = choice.icon(&current)?;
+        let device = is_device(
+            saved.profile.origin.display(),
+            this_computer().get_untracked().0.as_deref(),
+        );
+        let path = store()
+            .map(|s| s.server_picture_path(id))
+            .unwrap_or_default();
+        Ok(IconFace::of(Face::of(&icon, &saved.name, device, path)))
+    }
+
     /// Gives a saved server a picture: a 128-pixel square PNG.
     pub fn set_picture(id: String, png: Vec<u8>, _cx: &mut ModuleCx) -> Result<(), String> {
         let id = parse_id(&id, "server")?;

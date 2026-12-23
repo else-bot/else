@@ -7,19 +7,22 @@ use std::io::Cursor;
 /// The side of a stored picture.
 const SIDE: u32 = 128;
 /// The largest image file accepted before scaling it down.
-const MAX_SOURCE_BYTES: u64 = 32 * 1024 * 1024;
+pub const MAX_SOURCE_BYTES: u64 = 32 * 1024 * 1024;
+
+/// Why a larger file is refused.
+pub const TOO_LARGE: &str = "Choose an image smaller than 32 MB.";
 
 /// The picture made from an image file's bytes.
 pub fn square(bytes: &[u8]) -> Result<Vec<u8>, String> {
     if bytes.len() as u64 > MAX_SOURCE_BYTES {
-        return Err("This image is too large. Pick one under 32 MB.".into());
+        return Err(TOO_LARGE.into());
     }
     from_bytes(bytes)
 }
 
 fn from_bytes(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let decoded = image::load_from_memory(bytes)
-        .map_err(|err| format!("This file is not an image this app can read: {err}"))?
+        .map_err(|err| format!("This file is not an image the app can read. {err}"))?
         .resize_to_fill(SIDE, SIDE, image::imageops::FilterType::Lanczos3);
     let mut png = Cursor::new(Vec::new());
     image::DynamicImage::ImageRgba8(decoded.into_rgba8())
@@ -42,6 +45,10 @@ mod tests {
         let decoded = image::load_from_memory(&png).unwrap();
         assert_eq!((decoded.width(), decoded.height()), (128, 128));
         assert_eq!(decoded.color(), image::ColorType::Rgba8);
-        assert!(from_bytes(b"not an image").is_err());
+        let refused = from_bytes(b"not an image").unwrap_err();
+        assert!(
+            refused.starts_with("This file is not an image the app can read. "),
+            "{refused}"
+        );
     }
 }

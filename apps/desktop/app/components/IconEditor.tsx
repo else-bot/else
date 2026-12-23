@@ -4,7 +4,7 @@
 // offered colours. The server keeps the choice for every desktop.
 import { computed, Picker, signal, Text, View } from "nsh";
 import { Button as BaseButton } from "nsh/base";
-import { type IconChoice, type ServerEntry, Servers } from "else-native";
+import { type IconChoice, type IconFace, type ServerEntry, Servers } from "else-native";
 import { Desktop } from "else-native-desktop";
 import { servers } from "../servers";
 import { Button } from "../ui/Button";
@@ -21,16 +21,29 @@ const KINDS: { kind: string; label: string }[] = [
   { kind: "picture", label: "Picture" },
 ];
 
+const GENERATED: IconChoice = { kind: "default", style: null, letters: null, hue: null, emoji: null };
+
 export function IconEditor(props: { server: string; onClose: () => void }) {
   const entry = computed<ServerEntry | undefined>(() => servers().find((s) => s.id === props.server));
-  const start = entry()?.choice ?? { kind: "default", style: null, letters: null, hue: null, emoji: null };
+  const start = entry()?.choice ?? GENERATED;
   const choice = signal<IconChoice>({ ...start });
+  // A picture picked and not saved yet: it previews, and Save keeps it.
+  const picture = signal<Uint8Array | null>(null);
   const problem = signal<string | null>(null);
   // A save on its way: a second press must not send another.
   const saving = signal(false);
   const hues = Servers.hues();
   const swatches: Record<number, string> = Object.fromEntries(hues.map((hue) => [hue, Servers.swatch(hue)]));
   const emoji = Servers.emoji();
+  // What Save would show, drawn by Rust from the choice.
+  const preview = computed<IconFace | null>(() => {
+    const png = choice().kind === "picture" ? picture() : null;
+    try {
+      return Servers.preview(props.server, choice(), png);
+    } catch {
+      return entry()?.icon ?? null;
+    }
+  });
 
   const change = (patch: Partial<IconChoice>) => {
     problem.set(null);
@@ -41,7 +54,9 @@ export function IconEditor(props: { server: string; onClose: () => void }) {
     if (saving()) return;
     saving.set(true);
     try {
-      await Servers.setIcon(props.server, choice());
+      const png = choice().kind === "picture" ? picture() : null;
+      if (png) await Servers.setPicture(props.server, png);
+      else await Servers.setIcon(props.server, choice());
       props.onClose();
     } catch (error) {
       problem.set(error instanceof Error ? error.message : String(error));
@@ -53,15 +68,20 @@ export function IconEditor(props: { server: string; onClose: () => void }) {
   async function pickPicture() {
     const [picked] = await Picker.pickFiles({
       filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg", "gif", "webp"] }],
-      maxSize: 32 * 1024 * 1024,
+      maxSize: Desktop.pictureLimit(),
     });
-    if (!picked?.file) return;
+    if (!picked) return;
+    if (picked.status === "tooLarge" || !picked.file) {
+      problem.set(Desktop.pictureTooLarge());
+      return;
+    }
     try {
       const png = await Desktop.squarePicture(new Uint8Array(await picked.file.arrayBuffer()));
-      await Servers.setPicture(props.server, png);
-      props.onClose();
+      picture.set(png);
+      problem.set(null);
+      choice.set({ ...choice(), kind: "picture" });
     } catch (error) {
-      alertProblem("Couldn't use this picture")(error);
+      problem.set(error instanceof Error ? error.message : String(error));
     }
   }
 
@@ -75,13 +95,24 @@ export function IconEditor(props: { server: string; onClose: () => void }) {
       testID="icon-editor"
       footer={
         <>
+          <Button
+            label="Use generated icon"
+            icon="undo"
+            variant="ghost"
+            onPress={() => {
+              picture.set(null);
+              problem.set(null);
+              choice.set({ ...GENERATED });
+            }}
+          />
+          <View class="flex-1" />
           <Button label="Cancel" variant="ghost" onPress={props.onClose} />
           <Button label="Save" variant="primary" disabled={saving()} onPress={save} testID="icon-save" />
         </>
       }
     >
       <View class="flex-row items-center gap-4">
-        <If when={entry()}>{(e) => <ServerIcon face={e().icon} size={56} />}</If>
+        <If when={preview()}>{(face) => <ServerIcon face={face()} size={56} />}</If>
         <View class="flex-1 flex-row flex-wrap gap-1">
           {KINDS.map((item) => (
             <BaseButton
@@ -97,6 +128,9 @@ export function IconEditor(props: { server: string; onClose: () => void }) {
           ))}
         </View>
       </View>
+      <If when={choice().kind === "picture"}>
+        <Text class="text-xs text-muted-foreground">PNG, JPEG, GIF or WebP. Cropped to a square.</Text>
+      </If>
       <If when={choice().kind === "letters"}>
         <View class="gap-3">
           <View class="flex-row gap-1">

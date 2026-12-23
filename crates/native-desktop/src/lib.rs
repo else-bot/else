@@ -63,6 +63,17 @@ impl Desktop {
             .map_err(|err| err.to_string())?
     }
 
+    /// The largest image file a server icon's picture is made from, in
+    /// bytes; a picker reads no larger one.
+    pub fn picture_limit() -> f64 {
+        picture::MAX_SOURCE_BYTES as f64
+    }
+
+    /// Why a larger image file is refused.
+    pub fn picture_too_large() -> String {
+        picture::TOO_LARGE.to_owned()
+    }
+
     /// On Linux, draws the app in Omarchy's live palette while Omarchy is
     /// installed, and in the UI and monospaced fonts the GPUI app prefers
     /// when they are installed. Elsewhere it does nothing.
