@@ -740,6 +740,24 @@ pub struct ServerEntry {
     pub last_seen: Option<String>,
 }
 
+/// Why a saved server's address or key may not change from `saved` to
+/// `next`: drafts on it would be left on the old one. A new name alone is
+/// fine.
+fn move_refusal(saved: &Saved, next: &Saved, unsent: bool) -> Option<&'static str> {
+    (unsent && saved != next).then_some(
+        "This server has unsent drafts or pending messages. Finish them before changing its address or owner token. You can still rename it.",
+    )
+}
+
+/// Why a saved server may not be removed: drafts on a server not in use,
+/// which nothing would show again. The server in use may go; its drafts
+/// are on screen and the confirmation names what goes with it.
+fn removal_refusal(active: bool, unsent: bool) -> Option<&'static str> {
+    (unsent && !active).then_some(
+        "This server has unsent drafts or pending messages. Open it and finish them before removing the connection.",
+    )
+}
+
 /// `at` in local time, as a server row says when it was last seen.
 fn seen_words(at: chrono::DateTime<chrono::Utc>) -> String {
     at.with_timezone(&chrono::Local)
@@ -1214,12 +1232,15 @@ impl Servers {
 
     /// Changes a saved server's name, address or owner key, checking the
     /// address and key against the server first. An empty key keeps the
-    /// saved one. The server in use reconnects with them.
+    /// saved one. The server in use reconnects with them. `unsent` says
+    /// the owner has drafts on it, which a new address or key would
+    /// strand: then only its name may change.
     pub async fn edit(
         id: String,
         name: String,
         address: String,
         key: String,
+        unsent: bool,
     ) -> Result<(), String> {
         let id = parse_id(&id, "server")?;
         let saved = registry()
@@ -1227,6 +1248,13 @@ impl Servers {
             .ok_or("This saved server no longer exists.")?;
         let key = kept_key(&key, &saved.profile);
         let checked = session::check_server(&address, &key).await?;
+        let next = Saved {
+            origin: checked.origin.clone(),
+            token: checked.token.clone(),
+        };
+        if let Some(why) = move_refusal(&saved.profile, &next, unsent) {
+            return Err(why.into());
+        }
         let was_active = active_id() == Some(id);
         commit(|r| {
             r.upsert(
@@ -1267,13 +1295,19 @@ impl Servers {
     }
 
     /// Removes a saved server, its downloaded files, its icon and its key.
-    /// Removing the server in use opens the next one, if any.
-    pub fn remove(id: String, _cx: &mut ModuleCx) -> Result<(), String> {
+    /// Removing the server in use opens the next one, if any. `unsent`
+    /// says the owner has drafts on it: another server's are refused, as
+    /// nothing would show them again.
+    pub fn remove(id: String, unsent: bool, _cx: &mut ModuleCx) -> Result<(), String> {
         let id = parse_id(&id, "server")?;
         let saved = registry()
             .with_untracked(|r| r.0.find(id).cloned())
             .ok_or("This saved server no longer exists.")?;
-        if active_id() == Some(id) {
+        let active = active_id() == Some(id);
+        if let Some(why) = removal_refusal(active, unsent) {
+            return Err(why.into());
+        }
+        if active {
             session::disconnect();
             crate::tsx::reset_list_view();
         } else {
@@ -1610,6 +1644,32 @@ mod tests {
         assert_eq!(
             kept_key(&format!(" {} ", "B".repeat(43)), &studio),
             "B".repeat(43)
+        );
+    }
+
+    #[test]
+    fn unsent_drafts_keep_a_servers_address_and_key_and_another_server_saved() {
+        let studio = saved("https://studio.example", 'A');
+        let moved = saved("https://lab.example", 'A');
+        let rekeyed = saved("https://studio.example", 'B');
+        // Without drafts anything may change.
+        assert_eq!(move_refusal(&studio, &moved, false), None);
+        // With them a rename (the same address and key) still saves; a new
+        // address or key is refused.
+        assert_eq!(move_refusal(&studio, &studio.clone(), true), None);
+        let refused = Some(
+            "This server has unsent drafts or pending messages. Finish them before changing its address or owner token. You can still rename it.",
+        );
+        assert_eq!(move_refusal(&studio, &moved, true), refused);
+        assert_eq!(move_refusal(&studio, &rekeyed, true), refused);
+        // Removing: the server in use may go; another with drafts may not.
+        assert_eq!(removal_refusal(true, true), None);
+        assert_eq!(removal_refusal(false, false), None);
+        assert_eq!(
+            removal_refusal(false, true),
+            Some(
+                "This server has unsent drafts or pending messages. Open it and finish them before removing the connection."
+            )
         );
     }
 

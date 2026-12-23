@@ -20,3 +20,12 @@ export function keptDraft(bot: string): Signal<string> {
   }
   return draft;
 }
+
+/** Whether the owner typed something not yet sent to a bot of the server
+ * at `origin`: its address, key or connection may not go without it. */
+export function hasDrafts(origin: string): boolean {
+  for (const [key, draft] of drafts) {
+    if (key.startsWith(`${origin} `) && untracked(draft).trim() !== "") return true;
+  }
+  return false;
+}

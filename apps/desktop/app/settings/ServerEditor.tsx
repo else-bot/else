@@ -6,6 +6,7 @@
 import { cleanup, computed, effect, type JSX, signal, Text, View } from "nsh";
 import { Servers } from "else-native";
 import { message } from "else-native/scope";
+import { hasDrafts } from "../drafts";
 import { launch, localCard, startLocal } from "../local";
 import { servers } from "../servers";
 import { Button } from "../ui/Button";
@@ -43,7 +44,7 @@ function serverForm(server: string | null, done: () => void) {
     const [n, a, k] = [name(), address(), key()];
     step.set({ kind: "checking" });
     try {
-      if (server) await Servers.edit(server, n, a, k);
+      if (server) await Servers.edit(server, n, a, k, entry ? hasDrafts(entry.origin) : false);
       else await Servers.add(a, k, n);
       if (!open) return;
       step.set({ kind: "editing" });

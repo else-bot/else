@@ -6,6 +6,7 @@ import { type Accessor, signal, untracked } from "nsh";
 import { type ServerEntry, Servers, type SwitcherView } from "else-native";
 import { type ServerRow, type ServerUpdate, Updates } from "else-native-desktop";
 import { bots, link } from "else-native/session";
+import { hasDrafts } from "./drafts";
 import { closeSettings, openSettings, settingsOpen } from "./settings/sheet";
 import { select } from "./store";
 import { alertProblem, confirm } from "./ui/Dialog";
@@ -112,8 +113,14 @@ export function toggleSwitcher() {
   else Servers.openSwitcher();
 }
 
-/** Removes a saved server after the platform's confirmation. */
+/** Removes a saved server after the platform's confirmation. Another
+ * server holding drafts is refused first, with why. */
 export async function removeServer(entry: ServerEntry) {
+  if (!entry.active && hasDrafts(entry.origin)) {
+    // Rust says why; nothing is asked or removed.
+    await Servers.remove(entry.id, true).catch(alertProblem("Couldn't remove the server"));
+    return;
+  }
   const go = await confirm(
     `Remove ${entry.name}?`,
     entry.active
@@ -122,7 +129,7 @@ export async function removeServer(entry: ServerEntry) {
     "Remove",
   );
   if (!go) return;
-  await Servers.remove(entry.id).catch(alertProblem("Couldn't remove the server"));
+  await Servers.remove(entry.id, hasDrafts(entry.origin)).catch(alertProblem("Couldn't remove the server"));
 }
 
 /** Moves a saved server one place up (−1) or down (1). */
