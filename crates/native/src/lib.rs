@@ -12,6 +12,7 @@ mod computer;
 mod conversation;
 mod files;
 mod forms;
+mod host_disk;
 mod ids;
 mod layout;
 mod links;
@@ -50,6 +51,7 @@ fn native(registry: &mut nsh_core::prelude::Registry) {
         .module::<screens::bot_model::BotModel>()
         .module::<screens::welcome::WelcomeStep>()
         .module::<pause::ServerPauses>()
+        .module::<host_disk::ServerDisks>()
         .module::<links::Links>()
         .module::<pages::Pages>()
         .module::<chat_files::ChatFiles>()

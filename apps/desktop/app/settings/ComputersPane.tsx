@@ -13,6 +13,7 @@ const EMPTY: ComputersState = {
   view: "loading",
   error: null,
   summary: "",
+  serverDisk: null,
   queue: null,
   action: null,
   actionKind: "",
@@ -66,13 +67,17 @@ export function ComputersPane(props: { onClose?: () => void }) {
             return (
               <View class="gap-3">
                 <Text class="text-xs text-muted-foreground">{state().summary}</Text>
+                <If when={state().serverDisk}>{(disk) => <Notice text={disk().text} tone={disk().tone} />}</If>
                 <If when={state().queue}>
                   {(line) => (
                     <View class="flex-row items-start gap-2 rounded-(--radius) bg-secondary p-2.5">
-                      <View class="animate-spin">
-                        <Icon name="loader-circle" tone="primary" size="xs" />
+                      {/* As tall as the line beside it, so the spinner centers on the first one. */}
+                      <View class="h-[18px] justify-center">
+                        <View class="animate-spin">
+                          <Icon name="loader-circle" tone="primary" size="xs" />
+                        </View>
                       </View>
-                      <Text class="flex-1 text-xs text-muted-foreground">{line()}</Text>
+                      <Text class="flex-1 text-xs leading-[18px] text-muted-foreground">{line()}</Text>
                     </View>
                   )}
                 </If>

@@ -7,7 +7,9 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use else_client::request::Request;
-use else_wire::computers::{Computer, ComputerUpgrade, Computers, DesiredState, RuntimeState};
+use else_wire::computers::{
+    Computer, ComputerUpgrade, Computers, DesiredState, HostDiskState, RuntimeState,
+};
 use nsh_core::prelude::*;
 use uuid::Uuid;
 
@@ -119,7 +121,7 @@ pub fn summary(report: &Computers) -> String {
     let disk: u64 = report
         .computers
         .iter()
-        .filter_map(|c| c.disk_used_bytes)
+        .filter_map(|c| c.disk_host_bytes.or(c.disk_used_bytes))
         .sum();
     let mut text = format!(
         "{count} {} · {running} running · {outdated} outdated · {} GB disk",
@@ -129,7 +131,68 @@ pub fn summary(report: &Computers) -> String {
     if let Some(rollback) = report.rollback_bytes.filter(|bytes| *bytes > 0) {
         text.push_str(&format!(", plus {} GB kept for rollback", gb(rollback)));
     }
+    if let Some(host) = &report.host_disk {
+        text.push_str(&format!(" · {} GB free on the server", gb(host.free_bytes)));
+    }
     text
+}
+
+/// The host space a computer's disk holds beyond its files, once that is a
+/// GB or more: the blocks its deleted files left behind.
+fn host_line(computer: &Computer) -> Option<String> {
+    let used = computer.disk_used_bytes?;
+    let host = computer.disk_host_bytes?;
+    (host.saturating_sub(used) >= 1 << 30).then(|| {
+        format!(
+            "Holds {} GB on the host for {} GB of files.",
+            gb(host),
+            gb(used)
+        )
+    })
+}
+
+/// The warning while the server's disk nears or passes its reserve, and
+/// the stronger tone once it passed it.
+fn server_line(report: &Computers, name: impl Fn(Uuid) -> String) -> Option<Notice> {
+    let host = report.host_disk.as_ref()?;
+    let room = format!(
+        "{} GB free of {} GB, and {}% ({} GB) is kept in reserve",
+        gb(host.free_bytes),
+        gb(host.total_bytes),
+        host.reserve_percent,
+        gb(host.reserve_bytes)
+    );
+    let (mut text, tone) = match host.state {
+        HostDiskState::Low => (
+            format!(
+                "The server's disk is getting full: {room}. Bots were asked to clean their \
+                 computers."
+            ),
+            "warning",
+        ),
+        HostDiskState::Full => (
+            format!(
+                "The server's disk is almost full: {room}. New computers, upgrades and \
+                 background work wait until there is room. Free space on the server, or ask a \
+                 bot to delete files on its computer: the server gets that space back once the \
+                 computer stops."
+            ),
+            "danger",
+        ),
+        HostDiskState::Ok | HostDiskState::Unknown => return None,
+    };
+    let largest: Vec<String> = host
+        .largest
+        .iter()
+        .map(|used| format!("{} {} GB", name(used.bot_id), gb(used.bytes)))
+        .collect();
+    if !largest.is_empty() {
+        text.push_str(&format!(" Largest: {}.", largest.join(", ")));
+    }
+    Some(Notice {
+        text,
+        tone: tone.into(),
+    })
 }
 
 pub fn queue_line(report: &Computers, name: impl Fn(Uuid) -> String) -> Option<String> {
@@ -312,6 +375,8 @@ pub struct ComputersState {
     /// Why the last read failed.
     pub error: Option<String>,
     pub summary: String,
+    /// The server's disk nears or passed its reserve.
+    pub server_disk: Option<Notice>,
     pub queue: Option<String>,
     /// Upgrade all (`Upgrade all (2)`) or `Cancel remaining`, with what it
     /// does (`"upgradeAll"`, `"cancel"`).
@@ -408,6 +473,23 @@ fn card(
         text,
         tone: tone.into(),
     };
+    if let Some((used, size)) = computer
+        .disk_used_bytes
+        .zip(computer.disk_size_bytes)
+        .filter(|(used, size)| used > size)
+    {
+        notices.push(notice(
+            format!(
+                "{name}'s computer uses {} GB, over the usual {} GB. Nothing is blocked.",
+                gb(used),
+                gb(size)
+            ),
+            "warning",
+        ));
+    }
+    if let Some(line) = host_line(computer) {
+        notices.push(notice(line, "muted"));
+    }
     match &computer.upgrade {
         Some(ComputerUpgrade::Failed { error }) => notices.push(notice(
             format!("Upgrade failed: {error} The bot stayed on its previous computer."),
@@ -512,6 +594,7 @@ pub fn state(
         view: "ready".into(),
         error,
         summary: summary(report),
+        server_disk: server_line(report, |id| name_of(bots, id)),
         queue: queue_line(report, |id| name_of(bots, id)),
         action: Some(if queued {
             "Cancel remaining".into()
@@ -627,6 +710,7 @@ mod tests {
         Computers {
             latest_image: Some("else-guest:4".into()),
             rollback_bytes: Some(19650000000),
+            host_disk: None,
             computers: vec![
                 computer(1, json!({"state":"running"})),
                 computer(2, json!({"state":"queued","position":2})),
@@ -671,6 +755,57 @@ mod tests {
         report.computers[1].upgrade = None;
         report.computers[2].upgrade = None;
         assert!(queue_line(&report, |_| "Bot".into()).is_none());
+    }
+
+    #[test]
+    fn a_disk_holding_a_gb_more_than_its_files_shows_both() {
+        let mut computer = computer(1, json!(null));
+        assert_eq!(host_line(&computer), None, "an older server");
+        computer.disk_host_bytes = Some(13314398208 + (1 << 30) - 1);
+        assert_eq!(host_line(&computer), None);
+        computer.disk_host_bytes = Some(40 << 30);
+        assert_eq!(
+            host_line(&computer).as_deref(),
+            Some("Holds 40 GB on the host for 12.4 GB of files.")
+        );
+    }
+
+    #[test]
+    fn the_server_disk_warns_near_its_reserve() {
+        let mut report = report();
+        let names = |id: Uuid| ["Ledger", "Scout", "Ada", "Mira"][id.as_u128() as usize - 1].into();
+        let used = |id, bytes| else_wire::computers::HostDiskUse {
+            bot_id: Uuid::from_u128(id),
+            bytes,
+        };
+        let host = |state| else_wire::computers::HostDisk {
+            state,
+            free_bytes: 30 << 30,
+            total_bytes: 400 << 30,
+            reserve_bytes: 40 << 30,
+            reserve_percent: 10,
+            largest: vec![used(3, 20 << 30), used(1, 13314398208)],
+        };
+        report.host_disk = Some(host(HostDiskState::Ok));
+        assert_eq!(server_line(&report, names), None);
+        assert!(summary(&report).ends_with(" · 30 GB free on the server"));
+        report.host_disk = Some(host(HostDiskState::Full));
+        assert_eq!(
+            server_line(&report, names).unwrap(),
+            Notice {
+                text: "The server's disk is almost full: 30 GB free of 400 GB, and 10% (40 GB) is kept \
+                 in reserve. New computers, upgrades and background work wait until there is \
+                 room. Free space on the server, or ask a bot to delete files on its computer: the \
+                 server gets that space back once the computer stops. Largest: Ada 20 GB, Ledger \
+                 12.4 GB."
+                    .into(),
+                tone: "danger".into(),
+            }
+        );
+        report.host_disk = Some(host(HostDiskState::Low));
+        assert_eq!(server_line(&report, names).unwrap().tone, "warning");
+        report.host_disk = None;
+        assert_eq!(server_line(&report, names), None);
     }
 
     #[test]
@@ -738,6 +873,7 @@ mod tests {
         let empty = state_of(Loaded::Ready(Availability::Available(Computers {
             latest_image: None,
             rollback_bytes: None,
+            host_disk: None,
             computers: vec![],
         })));
         assert_eq!(empty.view, "empty");

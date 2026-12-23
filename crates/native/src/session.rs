@@ -161,6 +161,7 @@ fn use_server(profile: Profile, client: Arc<Client>) {
         bots().set(Bots::default());
         live_state().set(LiveState::Connecting);
         crate::pause::pause().set(crate::pause::Pause::Hidden);
+        crate::host_disk::server_disk().set(Default::default());
         link().set(Link::Connected(server));
     });
 }
@@ -205,6 +206,7 @@ fn clear() {
         bots().set(Bots::default());
         live_state().set(LiveState::Connecting);
         crate::pause::pause().set(crate::pause::Pause::Hidden);
+        crate::host_disk::server_disk().set(Default::default());
         link().set(Link::None);
     });
 }
@@ -465,8 +467,9 @@ fn handle(server: &Rc<Server>, event: LiveEvent) {
         LiveEvent::Unauthorized => live_state().set(LiveState::Unauthorized),
         LiveEvent::Bots(list) => bots().set(Bots::of(list)),
         LiveEvent::ServerPause(pause) => crate::pause::reported(pause.as_ref()),
-        // Neither app shows the server's disk yet.
-        LiveEvent::ServerDisk(_) => {}
+        LiveEvent::ServerDisk(disk) => {
+            crate::host_disk::server_disk().set(crate::host_disk::ServerDisk(disk));
+        }
         LiveEvent::Bot { bot, message } => {
             let Some(chat) = server.chat(bot) else {
                 return;

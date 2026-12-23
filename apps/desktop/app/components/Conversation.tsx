@@ -12,6 +12,7 @@ import { controlling } from "../computer";
 import { Composer } from "./Composer";
 import { HandoffBar } from "./HandoffBar";
 import { FindBar } from "./FindBar";
+import { DiskLine } from "./DiskLine";
 import { PauseStrip } from "./PauseStrip";
 import { Line } from "./Lines";
 import { flash, revealRequest } from "./reveal";
@@ -119,6 +120,7 @@ export function Conversation(props: { bot: string }) {
         )}
       </If>
       <PauseStrip />
+      <DiskLine />
       <WaitsTray bot={props.bot} name={name()} />
       <HandoffBar bot={props.bot} name={name()} />
       <Composer bot={props.bot} state={chat()} />
