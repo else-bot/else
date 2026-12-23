@@ -166,6 +166,7 @@ function Transcript(props: {
 }) {
   let list: ListRef | undefined;
   let frame: ViewRef | undefined;
+  let texts: ViewRef | undefined;
   // A selection inside one message offers Cite once the drag ends, as in
   // the GPUI app; Cite (or Primary+Shift+C) opens the comment editor below
   // it, and Save cites the passage in the next message.
@@ -192,8 +193,9 @@ function Transcript(props: {
   const saveCite = (comment: string) => {
     const selection = citing();
     citing.set(null);
-    // As the editor closes, not once Rust answered: on Linux a focus asked
-    // for after the overlay went does not take.
+    // The passage shows as cited now: the selection goes, or the transcript
+    // takes the focus back with it on Linux.
+    texts?.clearSelection();
     focusComposer();
     if (!selection) return;
     Chats.cite(props.bot, selection.item, selection.text, comment).catch(alertProblem("Couldn't cite this passage"));
@@ -231,7 +233,14 @@ function Transcript(props: {
       }}
       class="flex-1"
     >
-      <View selectable onSelectionChange={select} class="flex-1">
+      <View
+        ref={(view: ViewRef) => {
+          texts = view;
+        }}
+        selectable
+        onSelectionChange={select}
+        class="flex-1"
+      >
         <If when={!controlling()}>
           <PassageKeys onCite={cite} />
         </If>
