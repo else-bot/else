@@ -206,6 +206,7 @@ pub fn disconnect() -> String {
 pub(crate) fn forget_server(origin: &str) -> Result<Option<Profile>, String> {
     // The files first: once the server is forgotten nothing would find them.
     let _ = std::fs::remove_dir_all(files_dir(origin));
+    crate::room::forget_sends(origin);
     Profile::forget(origin)
 }
 

@@ -763,7 +763,9 @@ mod tests {
     }
 
     fn deliveries() -> Vec<Delivery> {
-        sends::outbox().with_untracked(|o| o.of(BOT).iter().map(|u| u.delivery().clone()).collect())
+        let place = sends::Place::here(BOT).unwrap();
+        sends::outbox()
+            .with_untracked(|o| o.of(&place).iter().map(|u| u.delivery().clone()).collect())
     }
 
     fn quote() -> Quote {
@@ -820,13 +822,35 @@ mod tests {
     }
 
     #[test]
+    fn a_switch_of_servers_keeps_a_message_on_its_way_as_unknown() {
+        testing::run(async {
+            let mut server = looked_up_server();
+            let room = open(&server);
+            let origin = session::current().unwrap().profile.origin.clone();
+            room.post("Hello".into()).unwrap();
+            let (_, _reply) = server.next().await;
+            session::end_server();
+            assert!(matches!(
+                deliveries().as_slice(),
+                [Delivery::Unknown { .. }]
+            ));
+            assert!(sends::any_at(origin.as_str()));
+            sends::forget("https://other.example");
+            assert!(sends::any_at(origin.as_str()));
+            sends::forget(origin.as_str());
+            assert!(!sends::any_at(origin.as_str()));
+        });
+    }
+
+    #[test]
     fn a_refused_message_goes_back_to_the_composer_and_one_on_its_way_stays() {
         testing::run(async {
             let mut server = looked_up_server();
             let room = open(&server);
             room.quote.set(Some(quote()));
             room.post("Hello".into()).unwrap();
-            let request = sends::outbox().with_untracked(|o| o.of(BOT)[0].request_id);
+            let place = sends::Place::here(BOT).unwrap();
+            let request = sends::outbox().with_untracked(|o| o.of(&place)[0].request_id);
             // On its way: no Dismiss, no Edit, no second request.
             sends::dismiss(BOT, request);
             assert_eq!(room.edit_unsent(request), None);

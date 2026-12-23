@@ -1016,9 +1016,11 @@ impl Room {
                         times.resize(lines.len(), Timed::default());
                         // The owner's messages not confirmed yet, newest last;
                         // one the chat holds already is confirmed.
+                        let place = super::sends::Place::here(room.bot).ok();
                         super::sends::outbox().with(|o| {
-                            for unsent in o
-                                .of(room.bot)
+                            for unsent in place
+                                .as_ref()
+                                .map_or(&[][..], |place| o.of(place))
                                 .iter()
                                 .filter(|u| !conversation.has_request(u.request_id))
                             {

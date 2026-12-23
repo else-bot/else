@@ -97,6 +97,12 @@ impl Chats {
         room(parse_id(&bot, "bot")?)?.post(text)
     }
 
+    /// Whether the saved server at `origin` has a message sent from here
+    /// that it has not confirmed.
+    pub fn has_unsent(origin: String) -> bool {
+        super::sends::any_at(&origin)
+    }
+
     /// Sends the unconfirmed message `request` again under its request ID
     /// (its line's `unsent.retry`); nothing while it is on its way.
     pub fn retry_unsent(bot: String, request: String, _cx: &mut ModuleCx) -> Result<(), String> {

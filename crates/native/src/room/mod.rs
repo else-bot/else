@@ -27,6 +27,7 @@ mod paste;
 mod quoted;
 mod reading;
 mod sends;
+pub(crate) use sends::forget as forget_sends;
 mod tsx;
 mod turns;
 mod view;
@@ -221,7 +222,6 @@ pub fn close(lease: Lease) {
 pub fn close_all() {
     turns::forget_reactions();
     reading::forget();
-    sends::forget();
     warm::forget();
     ROOMS.close_all();
 }

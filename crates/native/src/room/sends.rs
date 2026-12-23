@@ -6,8 +6,10 @@
 //! reconnect, and resent under it only when the server has no record of
 //! it, so a message is never lost nor posted twice.
 //!
-//! They are kept per bot outside the chat, so a send survives its chat
-//! closing; a switch of servers forgets them.
+//! They are kept per server and bot outside the chat, so a send survives
+//! its chat closing and a switch of servers, which cuts its request off:
+//! it is looked up when its chat opens again. Removing the server from the
+//! device forgets them.
 
 use std::collections::HashMap;
 
@@ -202,26 +204,47 @@ impl Unsent {
     }
 }
 
-/// Every bot's unconfirmed messages, oldest first.
+/// The conversation a message goes to: a bot of one saved server, since
+/// two servers may hold the same bot (a restored backup).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Place {
+    origin: String,
+    bot: Uuid,
+}
+
+impl Place {
+    /// `bot`'s conversation on the server in use.
+    pub(crate) fn here(bot: Uuid) -> Result<Self, String> {
+        let origin = session::current()?.profile.origin.as_str().to_owned();
+        Ok(Self { origin, bot })
+    }
+}
+
+/// Every conversation's unconfirmed messages, oldest first.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub(crate) struct Outbox(HashMap<Uuid, Vec<Unsent>>);
+pub(crate) struct Outbox(HashMap<Place, Vec<Unsent>>);
 
 impl Outbox {
-    /// `bot`'s unconfirmed messages, oldest first.
-    pub(crate) fn of(&self, bot: Uuid) -> &[Unsent] {
-        self.0.get(&bot).map_or(&[], Vec::as_slice)
+    /// `place`'s unconfirmed messages, oldest first.
+    pub(crate) fn of(&self, place: &Place) -> &[Unsent] {
+        self.0.get(place).map_or(&[], Vec::as_slice)
     }
 
-    fn find(&mut self, bot: Uuid, request: Uuid) -> Option<&mut Unsent> {
+    fn find(&mut self, place: &Place, request: Uuid) -> Option<&mut Unsent> {
         self.0
-            .get_mut(&bot)?
+            .get_mut(place)?
             .iter_mut()
             .find(|unsent| unsent.request_id == request)
     }
 
-    /// Takes out `bot`'s message `request` when `pick` takes it.
-    fn take(&mut self, bot: Uuid, request: Uuid, pick: impl Fn(&Unsent) -> bool) -> Option<Unsent> {
-        let list = self.0.get_mut(&bot)?;
+    /// Takes out `place`'s message `request` when `pick` takes it.
+    fn take(
+        &mut self,
+        place: &Place,
+        request: Uuid,
+        pick: impl Fn(&Unsent) -> bool,
+    ) -> Option<Unsent> {
+        let list = self.0.get_mut(place)?;
         let at = list
             .iter()
             .position(|unsent| unsent.request_id == request && pick(unsent))?;
@@ -235,25 +258,37 @@ pub(crate) fn outbox() -> Signal<Outbox> {
 
 /// Changes `bot`'s message `request` with `change`; what it returned, none
 /// when the message is gone.
-fn change<T>(bot: Uuid, request: Uuid, change: impl FnOnce(&mut Unsent) -> T) -> Option<T> {
+fn change<T>(place: &Place, request: Uuid, change: impl FnOnce(&mut Unsent) -> T) -> Option<T> {
     let mut out = None;
     session::try_update(outbox(), |o| {
-        out = o.find(bot, request).map(change);
+        out = o.find(place, request).map(change);
     });
     out
 }
 
-/// Forgets every unconfirmed message, as a switch of servers does.
-pub(super) fn forget() {
-    outbox().try_set(Outbox::default());
+/// Forgets the unconfirmed messages of the server at `origin`, as its
+/// removal from the device does.
+pub(crate) fn forget(origin: &str) {
+    session::try_update(outbox(), |o| {
+        o.0.retain(|place, _| place.origin != origin);
+    });
+}
+
+/// Whether the server at `origin` has a message it has not confirmed.
+pub(crate) fn any_at(origin: &str) -> bool {
+    outbox().with_untracked(|o| {
+        o.0.iter()
+            .any(|(place, unsent)| place.origin == origin && !unsent.is_empty())
+    })
 }
 
 /// Adds `unsent` to `bot`'s messages and sends it.
 pub(super) fn post(bot: Uuid, unsent: Unsent) -> Result<(), String> {
+    let place = Place::here(bot)?;
     let client = session::current()?.client.clone();
     let (request_id, request) = (unsent.request_id, unsent.request());
-    outbox().update(|o| o.0.entry(bot).or_default().push(unsent));
-    submit(client, bot, request_id, request);
+    outbox().update(|o| o.0.entry(place.clone()).or_default().push(unsent));
+    submit(client, place, request_id, request);
     Ok(())
 }
 
@@ -261,7 +296,7 @@ pub(super) fn post(bot: Uuid, unsent: Unsent) -> Result<(), String> {
 /// answered: dropped so (the connection went, and the held task with it),
 /// its outcome is unknown.
 struct Unanswered {
-    bot: Uuid,
+    place: Place,
     request: Uuid,
     armed: bool,
 }
@@ -269,7 +304,7 @@ struct Unanswered {
 impl Drop for Unanswered {
     fn drop(&mut self) {
         if self.armed {
-            change(self.bot, self.request, Unsent::interrupted);
+            change(&self.place, self.request, Unsent::interrupted);
         }
     }
 }
@@ -278,22 +313,24 @@ impl Drop for Unanswered {
 /// rather than the chat, and records how it went.
 fn submit(
     client: std::sync::Arc<crate::api::Client>,
-    bot: Uuid,
+    place: Place,
     request_id: Uuid,
     request: SendRequest,
 ) {
     session::spawn_held(async move {
         let mut unanswered = Unanswered {
-            bot,
+            place: place.clone(),
             request: request_id,
             armed: true,
         };
-        let result = client.send(bot, request).await;
+        let result = client.send(place.bot, request).await;
         unanswered.armed = false;
         match result {
-            Ok(sent) => accept(bot, sent),
+            Ok(sent) => accept(&place, request_id, sent),
             Err(error) => {
-                change(bot, request_id, |unsent| unsent.failed(Failure::of(&error)));
+                change(&place, request_id, |unsent| {
+                    unsent.failed(Failure::of(&error))
+                });
             }
         }
     });
@@ -301,16 +338,13 @@ fn submit(
 
 /// The server has `bot`'s message: it joins the chat, when open, and
 /// leaves the outbox.
-fn accept(bot: Uuid, sent: Sent) {
-    let Some(request) = sent.item.request_id else {
-        return;
-    };
+fn accept(place: &Place, request: Uuid, sent: Sent) {
     batch(|| {
-        if let Ok(room) = super::room(bot) {
+        if let Ok(room) = super::room(place.bot) {
             room.insert_sent(sent);
         }
         session::try_update(outbox(), |o| {
-            o.take(bot, request, |_| true);
+            o.take(place, request, |_| true);
         });
     });
 }
@@ -319,10 +353,14 @@ fn accept(bot: Uuid, sent: Sent) {
 /// reconnect: one the server has joins the chat, one it has not is sent
 /// again under its ID.
 pub(super) fn resolve(bot: Uuid) {
+    // Its chat closes with the server's link, which may already be gone.
+    let (Ok(place), Ok(server)) = (Place::here(bot), session::current()) else {
+        return;
+    };
     let checking: Vec<Uuid> = {
         let mut started = Vec::new();
         session::try_update(outbox(), |o| {
-            for unsent in o.0.get_mut(&bot).into_iter().flatten() {
+            for unsent in o.0.get_mut(&place).into_iter().flatten() {
                 if unsent.begin_check() {
                     started.push(unsent.request_id);
                 }
@@ -330,29 +368,23 @@ pub(super) fn resolve(bot: Uuid) {
         });
         started
     };
-    let Ok(server) = session::current() else {
-        for request in checking {
-            change(bot, request, Unsent::interrupted);
-        }
-        return;
-    };
     for request_id in checking {
-        let client = server.client.clone();
+        let (client, place) = (server.client.clone(), place.clone());
         session::spawn_held(async move {
             let mut unanswered = Unanswered {
-                bot,
+                place: place.clone(),
                 request: request_id,
                 armed: true,
             };
-            let found = client.clone().by_request(bot, request_id).await;
+            let found = client.clone().by_request(place.bot, request_id).await;
             unanswered.armed = false;
             let lookup = match found {
-                Ok(Some(sent)) => return accept(bot, sent),
+                Ok(Some(sent)) => return accept(&place, request_id, sent),
                 Ok(None) => Lookup::Missing,
                 Err(_) => Lookup::Failed,
             };
-            if let Some(request) = change(bot, request_id, |u| u.checked(lookup)).flatten() {
-                submit(client, bot, request_id, request);
+            if let Some(request) = change(&place, request_id, |u| u.checked(lookup)).flatten() {
+                submit(client, place, request_id, request);
             }
         });
     }
@@ -361,9 +393,10 @@ pub(super) fn resolve(bot: Uuid) {
 /// Sends `bot`'s message `request_id` again under its ID, when that can
 /// settle it; a repeat while it is on its way sends nothing.
 pub(super) fn retry(bot: Uuid, request_id: Uuid) -> Result<(), String> {
+    let place = Place::here(bot)?;
     let client = session::current()?.client.clone();
-    if let Some(request) = change(bot, request_id, Unsent::retry).flatten() {
-        submit(client, bot, request_id, request);
+    if let Some(request) = change(&place, request_id, Unsent::retry).flatten() {
+        submit(client, place, request_id, request);
     }
     Ok(())
 }
@@ -371,16 +404,18 @@ pub(super) fn retry(bot: Uuid, request_id: Uuid) -> Result<(), String> {
 /// Drops `bot`'s message `request_id`, unless it is on its way or being
 /// looked up.
 pub(super) fn dismiss(bot: Uuid, request_id: Uuid) {
+    let Ok(place) = Place::here(bot) else { return };
     session::try_update(outbox(), |o| {
-        o.take(bot, request_id, Unsent::is_dismissible);
+        o.take(&place, request_id, Unsent::is_dismissible);
     });
 }
 
 /// Takes back `bot`'s refused message `request_id`, for the composer.
 pub(super) fn take_rejected(bot: Uuid, request_id: Uuid) -> Option<Unsent> {
+    let place = Place::here(bot).ok()?;
     let mut taken = None;
     session::try_update(outbox(), |o| {
-        taken = o.take(bot, request_id, Unsent::is_rejected);
+        taken = o.take(&place, request_id, Unsent::is_rejected);
     });
     taken
 }
