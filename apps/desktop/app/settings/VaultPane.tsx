@@ -12,6 +12,7 @@ import { Field } from "../ui/Field";
 import { Note, Problem } from "../ui/Text";
 import { Outcome, PageHeading, SearchField } from "./Kit";
 import type { PaneProps } from "./sections";
+import { type VaultField, VaultFields } from "./VaultFields";
 
 const LOADING: VaultState = {
   loaded: false,
@@ -204,8 +205,6 @@ function VaultLine(props: {
   );
 }
 
-type Row = { key: number; name: string; value: string; stored: boolean };
-
 /** The entry editor. Its values stay in this view and go when it closes. */
 function Editor(props: { pane: Pane; editor: VaultEditor; problem?: string | null; onDirty: (dirty: boolean) => void }) {
   const first = props.editor;
@@ -213,7 +212,7 @@ function Editor(props: { pane: Pane; editor: VaultEditor; problem?: string | nul
   const name = signal(first.name);
   const description = signal(first.description);
   const website = signal(first.website);
-  const rows = signal<Row[]>(first.fields.map((f) => ({ key: next++, name: f.name, value: "", stored: f.stored })));
+  const rows = signal<VaultField[]>(first.fields.map((f) => ({ key: next++, name: f.name, value: "", stored: f.stored })));
   effect(() =>
     props.onDirty(
       rows().some((r) => r.value.length > 0) ||
@@ -223,8 +222,6 @@ function Editor(props: { pane: Pane; editor: VaultEditor; problem?: string | nul
     ),
   );
   cleanup(() => props.onDirty(false));
-  const edit = (key: number, change: Partial<Row>) =>
-    rows.update((now) => now.map((r) => (r.key === key ? { ...r, ...change } : r)));
   const save = () =>
     props.pane.act((lease) =>
       SettingsVault.save(
@@ -261,44 +258,10 @@ function Editor(props: { pane: Pane; editor: VaultEditor; problem?: string | nul
       <Field label="Description" value={description()} onChange={description.set} placeholder="Description, such as X, @username" />
       <Field label="Website host" value={website()} onChange={website.set} placeholder="Website host, such as x.com" />
       <View class="gap-2">
-        {rows().map((row) => (
-          <View class="flex-row items-end gap-2">
-            <View class="w-[180px]">
-              <Field
-                label="Field name"
-                value={row.name}
-                onChange={(value) => edit(row.key, { name: value })}
-                placeholder="FIELD_NAME"
-                mono
-              />
-            </View>
-            <View class="flex-1">
-              <Field
-                label={`${row.name || "Field"} value`}
-                value={row.value}
-                onChange={(value) => edit(row.key, { value })}
-                placeholder={row.stored ? "Leave blank to keep saved value" : "Paste or type the value"}
-                masked
-              />
-            </View>
-            <Button
-              label="Remove field"
-              size="sm"
-              variant="ghost"
-              disabled={rows().length <= 1}
-              onPress={() => rows.update((now) => now.filter((r) => r.key !== row.key))}
-            />
-          </View>
-        ))}
-        <View class="flex-row">
-          <Button
-            label="Add field"
-            icon="plus"
-            size="sm"
-            variant="ghost"
-            onPress={() => rows.update((now) => [...now, { key: next++, name: "", value: "", stored: false }])}
-          />
-        </View>
+        <VaultFields
+          rows={rows}
+          onAdd={() => rows.update((now) => [...now, { key: next++, name: "", value: "", stored: false }])}
+        />
         <If when={short()}>
           <Note text="Values shorter than 4 bytes cannot be redacted from command or job output." />
         </If>
