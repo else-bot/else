@@ -588,6 +588,12 @@ impl Cards {
         room(parse_id(&bot, "bot")?)?.connection_press(card_key(&key)?, password)
     }
 
+    /// Opens a connection card's sign-in page again while it waits on it.
+    pub async fn reopen_sign_in(bot: String, key: String) -> Result<(), String> {
+        let key = card_key(&key)?;
+        room(parse_id(&bot, "bot")?)?.reopen_sign_in(key).await
+    }
+
     /// Declines a connection card.
     pub fn decline_connection(bot: String, key: String, _cx: &mut ModuleCx) -> Result<(), String> {
         room(parse_id(&bot, "bot")?)?.decline_connection(card_key(&key)?)

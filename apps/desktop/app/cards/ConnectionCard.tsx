@@ -1,10 +1,13 @@
 // A bot asking to connect an account, as the GPUI card draws it: an MCP
 // server's sign-in or an inbox, with where it points and who asked, a status
-// pill, the sign-in's steps, what connecting gives, and the main button. The
+// pill, the sign-in's steps, what connecting gives, Reopen browser while it
+// signs in, and the main button. The
 // sign-in runs in Rust (`Cards`); the card follows where it is.
 import { signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import { type AskItem, Cards, type ConnectionCard as Connection } from "else-native";
+import { Button } from "../ui/Button";
+import { alertProblem } from "../ui/Dialog";
 import { Icon, type IconName } from "../ui/Icon";
 import { CardButton, Frame, Note } from "./CardParts";
 
@@ -115,6 +118,19 @@ export function ConnectionCard(props: { bot: string; ask: AskItem }) {
         </View>
         <If when={card().canDecline}>
           <CardButton label="Cancel" fill="plain" onPress={() => Cards.declineConnection(props.bot, ask().key)} />
+        </If>
+        {/* While signing in: open the provider's page again, as the GPUI
+            card offers once it has opened. */}
+        <If when={card().reopen != null}>
+          <Button
+            label="Reopen browser"
+            icon="external-link"
+            variant="ghost"
+            disabled={!card().reopen}
+            onPress={() =>
+              Cards.reopenSignIn(props.bot, ask().key).catch(alertProblem("Couldn't open the sign-in page"))
+            }
+          />
         </If>
         <If when={card().action}>{(label) => <CardButton label={label()} fill="prominent" onPress={press} />}</If>
       </View>

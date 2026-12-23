@@ -82,6 +82,9 @@ pub struct ConnectionCard {
     pub facts: Vec<Fact>,
     /// The scopes it asks for, shown as code.
     pub scopes: Vec<String>,
+    /// "Reopen browser" shows (the desktop's, while signing in), and can
+    /// open the sign-in page again once it opened.
+    pub reopen: Option<bool>,
 }
 
 /// A connection card's status: what it says and its color, `"danger"`,
@@ -118,6 +121,10 @@ fn desktop(
     takes_password: bool,
     bot: &str,
 ) {
+    card.reopen = match phase {
+        Phase::SigningIn(url) => Some(url.is_some()),
+        _ => None,
+    };
     let (icon, source, address, scopes) = match consent {
         Consent::Email(email) => (
             "mail",
@@ -153,7 +160,7 @@ fn desktop(
     let (label, tone, working) = match phase {
         _ if error.is_some() => ("Needs attention", "danger", false),
         Phase::Ready(_) => ("Waiting for you", "warning", false),
-        Phase::SigningIn => ("Signing in", "info", true),
+        Phase::SigningIn(_) => ("Signing in", "info", true),
         Phase::Exchanging | Phase::Confirming => ("Connecting", "info", true),
         Phase::Done => ("Connected", "success", false),
         Phase::Cancelling => ("Cancelling", "muted", true),
@@ -162,7 +169,7 @@ fn desktop(
     let now = match phase {
         _ if error.is_some() || takes_password => None,
         Phase::Ready(_) => Some(0),
-        Phase::SigningIn => Some(1),
+        Phase::SigningIn(_) => Some(1),
         Phase::Exchanging | Phase::Confirming | Phase::Done => Some(2),
         _ => None,
     };
@@ -281,15 +288,20 @@ impl Room {
                 });
             }
             Action::SignIn => {
-                phase.set(Phase::SigningIn);
+                phase.set(Phase::SigningIn(None));
                 session::spawn_held(async move {
+                    let opened = move |url: &str| {
+                        if phase.try_get() == Some(Phase::SigningIn(None)) {
+                            phase.try_set(Phase::SigningIn(Some(url.to_owned())));
+                        }
+                    };
                     let exchanging = move || {
                         phase.try_set(Phase::Exchanging);
                     };
                     let confirming = move || {
                         phase.try_set(Phase::Confirming);
                     };
-                    phase.try_set(connection::sign_in(&flow, exchanging, confirming).await);
+                    phase.try_set(connection::sign_in(&flow, opened, exchanging, confirming).await);
                 });
             }
             Action::SavePassword => {
@@ -310,6 +322,20 @@ impl Room {
             }
         }
         Ok(())
+    }
+
+    /// Opens the provider's sign-in page again, while the sign-in waits on
+    /// it.
+    pub async fn reopen_sign_in(&self, key: AskKey) -> Result<(), String> {
+        let state = self.connection(key)?;
+        let Phase::SigningIn(Some(url)) = state.phase.get_untracked() else {
+            return Ok(());
+        };
+        if open_url(&url).await {
+            Ok(())
+        } else {
+            Err("The sign-in page could not open.".into())
+        }
     }
 
     /// Declines the connection.
@@ -371,7 +397,16 @@ mod tests {
         );
         assert_eq!(ready.scopes, ["read"]);
         assert_eq!(ready.facts[0].label, "Used by");
-        let signing = shown(Phase::SigningIn, &mcp, false);
+        assert_eq!(ready.reopen, None);
+        let signing = shown(Phase::SigningIn(None), &mcp, false);
+        // Reopen browser shows, and works once the page has opened.
+        assert_eq!(signing.reopen, Some(false));
+        let opened = shown(
+            Phase::SigningIn(Some("https://x.example".into())),
+            &mcp,
+            false,
+        );
+        assert_eq!(opened.reopen, Some(true));
         assert_eq!(signing.steps[0].label, "Browser opened");
         assert_eq!(signing.steps[0].state, "done");
         assert_eq!(signing.steps[1].state, "now");
