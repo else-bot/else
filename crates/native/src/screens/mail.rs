@@ -176,9 +176,14 @@ pub async fn open_attachment(
     let dir = session::files_dir(server.profile.origin.as_str())
         .join("mail")
         .join(Uuid::new_v4().to_string());
-    std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
     let path = dir.join(name);
-    std::fs::write(&path, &bytes).map_err(|err| err.to_string())?;
+    let path = blocking(move || {
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(&path, &bytes).map(|()| path)
+    })
+    .await
+    .map_err(|err| err.to_string())?
+    .map_err(|err| err.to_string())?;
     // A switch of servers during the download shows nothing over the next.
     if session::is_current(&server) {
         let _ = nsh_extra::share::show(nsh_extra::share::ShareRequest::new().file(path)).await;

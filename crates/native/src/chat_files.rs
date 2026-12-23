@@ -80,7 +80,9 @@ impl ChatFiles {
         let Some(target) = file_dialog().file_name(name).save_file().await? else {
             return Ok(false);
         };
-        std::fs::copy(&path, &target)
+        blocking(move || std::fs::copy(&path, &target))
+            .await
+            .map_err(|err| err.to_string())?
             .map(|_| true)
             .map_err(|err| session::redact_keys(err.to_string()))
     }
@@ -89,7 +91,10 @@ impl ChatFiles {
     pub async fn copy_image(bot: String, file: String, media_type: String) -> Result<(), String> {
         let (bot, file) = ids(&bot, &file)?;
         let path = local(bot, file).await?;
-        let bytes = std::fs::read(&path).map_err(|err| session::redact_keys(err.to_string()))?;
+        let bytes = blocking(move || std::fs::read(&path))
+            .await
+            .map_err(|err| err.to_string())?
+            .map_err(|err| session::redact_keys(err.to_string()))?;
         set_clipboard_image(data_url(&media_type, &bytes));
         Ok(())
     }

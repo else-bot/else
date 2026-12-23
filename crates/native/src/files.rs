@@ -5,6 +5,7 @@
 use std::path::PathBuf;
 
 use else_wire::items::Attachment;
+use nsh_core::prelude::blocking;
 use uuid::Uuid;
 
 use crate::room::FileItem;
@@ -48,11 +49,16 @@ pub fn cached(origin: &str, bot: Uuid, file: &Attachment) -> PathBuf {
         .join(name)
 }
 
-/// The file's local path, fetching it first when it is not kept yet.
+/// The file's local path, fetching it first when it is not kept yet. The
+/// disk is read and written off the engine thread (`blocking`).
 pub async fn fetch(bot: Uuid, file: &Attachment) -> Result<PathBuf, String> {
     let server = session::current()?;
     let path = cached(server.profile.origin.as_str(), bot, file);
-    if path.exists() {
+    let kept = {
+        let path = path.clone();
+        blocking(move || path.exists()).await.unwrap_or(false)
+    };
+    if kept {
         return Ok(path);
     }
     let client = server.client.clone();
@@ -60,11 +66,17 @@ pub async fn fetch(bot: Uuid, file: &Attachment) -> Result<PathBuf, String> {
         .attachment_bytes(bot, file.id)
         .await
         .map_err(|err| session::redact_keys(err.to_string()))?;
+    blocking(move || keep(&path, &bytes).map(|()| path))
+        .await
+        .map_err(|err| err.to_string())?
+}
+
+/// Writes `bytes` to `path`, beside it first, so a file cut short is never
+/// taken as kept.
+fn keep(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
     let dir = path.parent().expect("a cached file has a folder");
     std::fs::create_dir_all(dir).map_err(|err| err.to_string())?;
-    // Written beside it first, so a file cut short is never taken as kept.
     let partial = dir.join(".partial");
-    std::fs::write(&partial, &bytes).map_err(|err| err.to_string())?;
-    std::fs::rename(&partial, &path).map_err(|err| err.to_string())?;
-    Ok(path)
+    std::fs::write(&partial, bytes).map_err(|err| err.to_string())?;
+    std::fs::rename(&partial, path).map_err(|err| err.to_string())
 }

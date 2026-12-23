@@ -201,8 +201,8 @@ impl Chats {
     }
 
     /// Adds the local files of `uris` (`file:` URLs) to the next message.
-    pub fn attach_paths(bot: String, uris: Vec<String>, _cx: &mut ModuleCx) -> Result<(), String> {
-        room(parse_id(&bot, "bot")?)?.attach_paths(uris)
+    pub async fn attach_paths(bot: String, uris: Vec<String>) -> Result<(), String> {
+        room(parse_id(&bot, "bot")?)?.attach_paths(uris).await
     }
 
     /// Takes a picked file out of the next message; `undoRemove` puts it

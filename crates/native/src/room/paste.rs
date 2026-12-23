@@ -4,6 +4,7 @@
 //! picked file does, with its upload, its retry and its Remove.
 
 use else_wire::items::MAX_FILE_BYTES;
+use nsh_core::prelude::blocking;
 use std::path::PathBuf;
 
 use super::Room;
@@ -63,8 +64,8 @@ impl Room {
     }
 
     /// Adds the local files `uris` names; a folder or a file that cannot be
-    /// read says so.
-    pub fn attach_paths(&self, uris: Vec<String>) -> Result<(), String> {
+    /// read says so. The disk is read off the engine thread.
+    pub async fn attach_paths(&self, uris: Vec<String>) -> Result<(), String> {
         for uri in uris {
             let path = local_path(&uri).ok_or("Only local files can be pasted.")?;
             let name = path
@@ -72,20 +73,33 @@ impl Room {
                 .and_then(|name| name.to_str())
                 .unwrap_or("file")
                 .to_owned();
-            let meta =
-                std::fs::metadata(&path).map_err(|err| format!("Cannot read {name}: {err}"))?;
-            if !meta.is_file() {
-                return Err(format!("{name} is a folder; attach the files in it."));
+            let read = {
+                let name = name.clone();
+                blocking(move || read_local(&path, &name))
+                    .await
+                    .map_err(|err| err.to_string())??
+            };
+            match read {
+                Some(data) => self.add_file(name.clone(), media_type(&name).to_owned(), data),
+                None => self.too_large(&name),
             }
-            if meta.len() > MAX_FILE_BYTES as u64 {
-                self.too_large(&name);
-                continue;
-            }
-            let data = std::fs::read(&path).map_err(|err| format!("Cannot read {name}: {err}"))?;
-            self.add_file(name.clone(), media_type(&name).to_owned(), data);
         }
         Ok(())
     }
+}
+
+/// The bytes of the local file at `path`, none when it is too large to send.
+fn read_local(path: &std::path::Path, name: &str) -> Result<Option<Vec<u8>>, String> {
+    let meta = std::fs::metadata(path).map_err(|err| format!("Cannot read {name}: {err}"))?;
+    if !meta.is_file() {
+        return Err(format!("{name} is a folder; attach the files in it."));
+    }
+    if meta.len() > MAX_FILE_BYTES as u64 {
+        return Ok(None);
+    }
+    std::fs::read(path)
+        .map(Some)
+        .map_err(|err| format!("Cannot read {name}: {err}"))
 }
 
 /// A local file's media type by its extension, as the server stores it.
