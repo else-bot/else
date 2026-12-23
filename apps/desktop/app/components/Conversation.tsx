@@ -1,17 +1,31 @@
 // The selected bot's conversation: its header (Find, the details toggle),
 // the transcript at reading width, streaming in, the waits tray and the
 // composer. The chat's state is Rust's (`Chats`); this pane shows it.
-import { type Accessor, cleanup, computed, effect, keymap, List, type ListRef, Text, untracked, View } from "nsh";
-import { BotAvatar, type ChatLine, type ChatState, Chats, Session } from "else-native";
+import {
+  type Accessor,
+  cleanup,
+  computed,
+  effect,
+  keymap,
+  List,
+  type ListRef,
+  Overlay,
+  signal,
+  Text,
+  untracked,
+  View,
+  type ViewRef,
+} from "nsh";
+import { BotAvatar, type ChatLine, type ChatState, Chats, type PausedItem, Session } from "else-native";
 import { bots } from "else-native/session";
 import { useScope } from "else-native/scope";
 import { details, finding, focusComposer, loadOlder, newBot, toggleDetails, toggleFind } from "../store";
 import { alertProblem } from "../ui/Dialog";
 import { Button as BaseButton } from "nsh/base";
-import { Button, IconButton } from "../ui/Button";
+import { Button, IconButton, Shortcut } from "../ui/Button";
 import { Icon } from "../ui/Icon";
 import { controlling } from "../computer";
-import { Composer } from "./Composer";
+import { type Bounds, Composer, QuoteEditor } from "./Composer";
 import { HandoffBar } from "./HandoffBar";
 import { FindBar } from "./FindBar";
 import { DiskLine } from "./DiskLine";
@@ -42,7 +56,11 @@ const EMPTY: ChatState = {
     removed: null,
     quoteTitle: null,
     quotePreview: null,
+    quotes: [],
+    quotesLabel: null,
+    commented: false,
   },
+  paused: null,
 };
 
 /** Opens `bot`'s chat while the calling component lives; its state, live.
@@ -109,7 +127,12 @@ export function Conversation(props: { bot: string }) {
             </View>
           }
         >
-          <Transcript bot={props.bot} lines={chat().lines} unseenBelow={chat().unseenBelow} />
+          <Transcript
+            bot={props.bot}
+            lines={chat().lines}
+            unseenBelow={chat().unseenBelow}
+            paused={chat().paused}
+          />
         </If>
         {/* Floats over the transcript's top right, as in the GPUI app. */}
         <If when={finding()}>
@@ -132,15 +155,57 @@ export function Conversation(props: { bot: string }) {
   );
 }
 
-function Transcript(props: { bot: string; lines: ChatLine[]; unseenBelow: boolean }) {
+/** A selection inside one message, which Cite quotes. */
+type Selection = { text: string; item: string; bounds: Bounds | null };
+
+function Transcript(props: {
+  bot: string;
+  lines: ChatLine[];
+  unseenBelow: boolean;
+  paused?: PausedItem | null;
+}) {
   let list: ListRef | undefined;
-  // What is selected in the transcript and the message it starts in:
-  // Primary+Shift+C replies to that passage, as in the GPUI app.
-  let selected: { text: string; key: string | number | undefined } = { text: "", key: undefined };
-  const replyToSelection = () => {
-    const line = props.lines.find((l) => l.key === selected.key);
-    if (!line || selected.text.trim() === "" || (line.kind !== "bot" && line.kind !== "owner")) return;
-    Chats.replyToPassage(props.bot, line.id, selected.text).then(focusComposer, alertProblem("Couldn't reply to this passage"));
+  let frame: ViewRef | undefined;
+  // A selection inside one message offers Cite once the drag ends, as in
+  // the GPUI app; Cite (or Primary+Shift+C) opens the comment editor below
+  // it, and Save cites the passage in the next message.
+  const offered = signal<Selection | null>(null);
+  const citing = signal<Selection | null>(null);
+  const select = (e: {
+    text: string;
+    pageBounds?: Bounds;
+    anchor?: { key: string | number };
+    focus?: { key: string | number };
+    dragging: boolean;
+  }) => {
+    const key = e.anchor?.key;
+    const line = key !== undefined && e.focus?.key === key ? props.lines.find((l) => l.key === key) : undefined;
+    const quotable = line && !line.unsent && (line.kind === "bot" || line.kind === "owner") && e.text.trim() !== "";
+    offered.set(quotable && !e.dragging ? { text: e.text, item: line.id, bounds: e.pageBounds ?? null } : null);
+  };
+  const cite = () => {
+    const selection = offered();
+    if (!selection) return;
+    offered.set(null);
+    citing.set(selection);
+  };
+  const saveCite = (comment: string) => {
+    const selection = citing();
+    citing.set(null);
+    if (!selection) return;
+    Chats.cite(props.bot, selection.item, selection.text, comment).then(
+      focusComposer,
+      alertProblem("Couldn't cite this passage"),
+    );
+  };
+  // The lines in view, so the paused strip steps aside while a card it
+  // waits on shows.
+  const shown = signal<ReadonlySet<string | number>>(new Set());
+  const waitingShows = computed(() => props.paused?.keys.some((key) => shown().has(key)) ?? false);
+  const jump = () => {
+    const key = props.paused?.keys[0];
+    const index = props.lines.findIndex((line) => line.key === key);
+    if (index >= 0) list?.scrollToIndex({ index, viewPosition: 0, animated: true });
   };
   // Find asked for a message Rust has made part of the transcript: bring it
   // near the middle and flash it.
@@ -154,61 +219,132 @@ function Transcript(props: { bot: string; lines: ChatLine[]; unseenBelow: boolea
   });
   return (
     <View
-      selectable
-      onSelectionChange={({ text, anchor }) => {
-        selected = { text, key: anchor?.key };
+      ref={(view: ViewRef) => {
+        frame = view;
       }}
       class="flex-1"
     >
-      <If when={!controlling()}>
-        <PassageKeys onReply={replyToSelection} />
-      </If>
-      <List
-        ref={(node: ListRef) => {
-          list = node;
-        }}
-        each={props.lines}
-        keyExtractor={(line) => line.key}
-        estimatedItemSize={80}
-        initialScrollAtEnd
-        alignment="bottom"
-        maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 80 }}
-        onLoadMoreAtStart={() => loadOlder(props.bot)}
-        onViewableItemsChange={({ changed }) => {
-          // The hairline after the latest reply: its reply's end is in view.
-          const end = changed.find((token) => token.key === "end");
-          if (end) Chats.seeing(props.bot, end.isViewable).catch(() => {});
-        }}
-        class="flex-1"
-        contentClass="py-4"
-        empty={
-          <View class="items-center py-16">
-            <Text class="text-[13px] text-muted-foreground">No messages yet. Say hello.</Text>
-          </View>
-        }
-      >
-        {(line) => (
-          <View class="w-full items-center px-6">
-            <View class="w-full max-w-[760px]">
-              <Line bot={props.bot} line={line()} />
+      <View selectable onSelectionChange={select} class="flex-1">
+        <If when={!controlling()}>
+          <PassageKeys onCite={cite} />
+        </If>
+        <List
+          ref={(node: ListRef) => {
+            list = node;
+          }}
+          each={props.lines}
+          keyExtractor={(line) => line.key}
+          estimatedItemSize={80}
+          initialScrollAtEnd
+          alignment="bottom"
+          maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 80 }}
+          onLoadMoreAtStart={() => loadOlder(props.bot)}
+          onViewableItemsChange={({ changed }) => {
+            // The hairline after the latest reply: its reply's end is in view.
+            const end = changed.find((token) => token.key === "end");
+            if (end) Chats.seeing(props.bot, end.isViewable).catch(() => {});
+            shown.update((now) => {
+              const next = new Set(now);
+              for (const token of changed) {
+                if (token.isViewable) next.add(token.key);
+                else next.delete(token.key);
+              }
+              return next;
+            });
+          }}
+          class="flex-1"
+          contentClass="py-4"
+          empty={
+            <View class="items-center py-16">
+              <Text class="text-[13px] text-muted-foreground">No messages yet. Say hello.</Text>
             </View>
+          }
+        >
+          {(line) => (
+            <View class="w-full items-center px-6">
+              <View class="w-full max-w-[760px]">
+                <Line bot={props.bot} line={line()} />
+              </View>
+            </View>
+          )}
+        </List>
+        {/* An unread reply ends below the view: go down to it, as the GPUI
+            app offers. */}
+        <If when={props.unseenBelow}>
+          <View class="absolute right-0 bottom-3 left-0 items-center">
+            <BaseButton
+              onPress={() => list?.scrollToEnd({ animated: true })}
+              accessibilityLabel="New messages"
+              class="h-7 cursor-pointer flex-row items-center gap-1.5 rounded-full bg-primary px-3 shadow-md hover:bg-primary-hover"
+            >
+              <Icon name="chevron-down" tone="on-primary" size="xs" />
+              <Text class="text-xs font-medium text-primary-foreground">New messages</Text>
+            </BaseButton>
           </View>
-        )}
-      </List>
-      {/* An unread reply ends below the view: go down to it, as the GPUI
-          app offers. */}
-      <If when={props.unseenBelow}>
-        <View class="absolute right-0 bottom-3 left-0 items-center">
-          <BaseButton
-            onPress={() => list?.scrollToEnd({ animated: true })}
-            accessibilityLabel="New messages"
-            class="h-7 cursor-pointer flex-row items-center gap-1.5 rounded-full bg-primary px-3 shadow-md hover:bg-primary-hover"
+        </If>
+      </View>
+      <If when={offered()?.bounds}>
+        {(bounds) => (
+          <Overlay
+            anchor={bounds()}
+            placement="top"
+            align="start"
+            offset={8}
+            margin={8}
+            onPressOutside={() => offered.set(null)}
+            class="flex-row rounded-(--radius-lg) border border-border bg-popover p-0.5 shadow-lg"
           >
-            <Icon name="chevron-down" tone="on-primary" size="xs" />
-            <Text class="text-xs font-medium text-primary-foreground">New messages</Text>
-          </BaseButton>
-        </View>
+            <BaseButton
+              onPress={cite}
+              accessibilityLabel="Cite"
+              class="h-7 cursor-pointer flex-row items-center gap-1.5 rounded-(--radius) px-2.5 hover:bg-hover"
+            >
+              <Icon name="pencil" tone="muted" size="xs" />
+              <Text class="text-[13px] font-medium text-foreground">Cite</Text>
+              <Shortcut keys="mod+shift+c" />
+            </BaseButton>
+          </Overlay>
+        )}
       </If>
+      <If when={citing()}>
+        {(selection) => (
+          <QuoteEditor
+            anchor={selection().bounds ?? frame!}
+            placement="bottom"
+            text={selection().text.trim()}
+            excerpt={selection().text.trim().split(/\s+/).join(" ")}
+            comment=""
+            onSave={saveCite}
+            onCancel={() => {
+              citing.set(null);
+              focusComposer();
+            }}
+          />
+        )}
+      </If>
+      <If when={props.paused && !waitingShows() ? props.paused : null}>
+        {(paused) => <PausedBar paused={paused()} onJump={jump} />}
+      </If>
+    </View>
+  );
+}
+
+/** While the bot waits on the owner and no card it waits on shows: "Ada is
+ * paused · waiting on your answer", and Jump to the card. */
+function PausedBar(props: { paused: PausedItem; onJump: () => void }) {
+  return (
+    <View class="w-full items-center px-6 pb-1">
+      <View
+        accessibilityLiveRegion="polite"
+        class="w-full max-w-[760px] flex-row items-center gap-3 rounded-(--radius) bg-warning/12 px-3 py-1.5"
+      >
+        <Icon name="circle-question-mark" tone="warning" size="xs" />
+        <View class="flex-1 flex-row items-center gap-1.5">
+          <Text class="text-sm font-semibold text-foreground">{props.paused.title}</Text>
+          <Text class="line-clamp-1 flex-1 text-sm text-muted-foreground">{props.paused.detail}</Text>
+        </View>
+        <Button label={props.paused.jump} icon="chevron-down" size="sm" variant="ghost" onPress={props.onJump} />
+      </View>
     </View>
   );
 }
@@ -226,8 +362,8 @@ export function NoConversation() {
   );
 }
 
-/** Primary+Shift+C, while the keys are the app's. */
-function PassageKeys(props: { onReply: () => void }) {
-  keymap.bind("mod+shift+c", () => props.onReply(), { when: "always" });
+/** Primary+Shift+C cites the selection, while the keys are the app's. */
+function PassageKeys(props: { onCite: () => void }) {
+  keymap.bind("mod+shift+c", () => props.onCite(), { when: "always" });
   return null;
 }

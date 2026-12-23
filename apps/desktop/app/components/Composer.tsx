@@ -1,16 +1,29 @@
 // The composer: Enter sends, Shift+Enter starts a new line, Escape goes
 // back to the sidebar. The files picked, pasted (a screenshot, files copied
 // in the file manager) or dropped on it for the next message upload at
-// once; a reply shows what it quotes; typing @ offers bots to mention; Stop
+// once; the quotes stack above the field (the reply, the cited passages
+// and what the owner says of each); typing @ offers bots to mention; Stop
 // shows while the bot works and nothing is typed. The message being sent,
 // its files and the quote are Rust's (`Chats`); the text is the field's.
-import { cleanup, computed, type InputRef, keymap, platform, signal, Text, View } from "nsh";
+import {
+  cleanup,
+  computed,
+  type InputRef,
+  keymap,
+  Overlay,
+  platform,
+  Scroll,
+  signal,
+  Text,
+  View,
+  type ViewRef,
+} from "nsh";
 import { Desktop } from "else-native-desktop";
 import { Button as BaseButton, Input } from "nsh/base";
-import { BotAvatar, type ChatState, Chats, type MentionOffer } from "else-native";
+import { BotAvatar, type ChatState, Chats, type MentionOffer, type QuoteItem } from "else-native";
 import { bots } from "else-native/session";
 import { keptDraft } from "../drafts";
-import { focusSidebar, registerComposer } from "../store";
+import { focusComposer, focusSidebar, registerComposer } from "../store";
 import { Button, IconButton } from "../ui/Button";
 import { alertProblem } from "../ui/Dialog";
 import { Icon } from "../ui/Icon";
@@ -26,7 +39,10 @@ export function Composer(props: { bot: string; state: ChatState }) {
   const focused = signal(false);
   let field: InputRef | undefined;
   const height = signal(20);
-  const empty = computed(() => draft().trim() === "" && composer().files.length === 0);
+  // A quote's comment can go without words of the composer's own.
+  const empty = computed(
+    () => draft().trim() === "" && composer().files.length === 0 && !composer().commented,
+  );
   const canSend = computed(() => !empty() && composer().uploaded && !composer().sending);
   // Stop shows while a turn is at work, beside Send once there is
   // something to send (as the GPUI app has them); a turn that waits is
@@ -151,16 +167,8 @@ export function Composer(props: { bot: string; state: ChatState }) {
           // on the page, in dark a hairline.
           class="gap-2 rounded-(--radius-lg) border border-border bg-popover px-3 py-2.5 shadow-sm dark:border-foreground/8 dark:bg-background"
         >
-          <If when={composer().quoteTitle}>
-            {(title) => (
-              <View class="flex-row items-center gap-2 border-l-2 border-primary pl-2">
-                <View class="flex-1 gap-0.5">
-                  <Text class="text-xs font-semibold text-primary">{title()}</Text>
-                  <Text class="line-clamp-2 text-xs text-muted-foreground">{composer().quotePreview ?? ""}</Text>
-                </View>
-                <IconButton icon="x" size="sm" label="Cancel reply" onPress={() => Chats.replyTo(props.bot, null)} />
-              </View>
-            )}
+          <If when={composer().quotes.length > 0}>
+            <QuoteStack bot={props.bot} quotes={composer().quotes} label={composer().quotesLabel} />
           </If>
           <If when={composer().files.length > 0}>
             <View class="flex-row flex-wrap gap-2">
@@ -240,6 +248,7 @@ export function Composer(props: { bot: string; state: ChatState }) {
                 if (bot) pick(bot.id);
               }}
               dismiss={() => offers.set([])}
+              newline={() => field?.insertText("\n")}
             />
           </If>
           <If when={focused() && offers().length === 0}>
@@ -292,8 +301,15 @@ export function Composer(props: { bot: string; state: ChatState }) {
 }
 
 /** The open mention offers' keys, before the field's: the arrows move
- * through them, Enter and Tab pick one, Escape closes them. */
-function MentionKeys(props: { move: (by: number) => void; pick: () => void; dismiss: () => void }) {
+ * through them, Enter and Tab pick one, Escape closes them, and
+ * Shift+Enter still starts a new line. */
+function MentionKeys(props: {
+  move: (by: number) => void;
+  pick: () => void;
+  dismiss: () => void;
+  newline: () => void;
+}) {
+  keymap.bind("shift+enter", () => props.newline(), { when: "always", overFocused: true });
   keymap.bind("down", () => props.move(1), { when: "always", overFocused: true });
   keymap.bind("up", () => props.move(-1), { when: "always", overFocused: true });
   keymap.bind("enter", () => props.pick(), { when: "always", overFocused: true });
@@ -307,5 +323,218 @@ function MentionKeys(props: { move: (by: number) => void; pick: () => void; dism
 function ComposerKeys(props: { newline: () => void }) {
   keymap.bind("shift+enter", () => props.newline(), { when: "always", overFocused: true });
   keymap.bind("escape", focusSidebar, { when: "always" });
+  return null;
+}
+
+/** The quotes of the next message, stacked above the field as the GPUI
+ * app has them: numbered over several, under "N quoted passages" and
+ * Clear all; each folds to one line until "Show more", and a cited
+ * passage's comment can be edited. */
+function QuoteStack(props: { bot: string; quotes: QuoteItem[]; label?: string | null }) {
+  const failed = alertProblem("Couldn't change the quote");
+  return (
+    <View class="gap-1">
+      <If when={props.label}>
+        {(label) => (
+          <View class="flex-row items-center">
+            <Text class="flex-1 text-xs text-muted-foreground">{label()}</Text>
+            <Button
+              label="Clear all"
+              size="sm"
+              variant="ghost"
+              onPress={() => {
+                Chats.clearQuotes(props.bot).catch(failed);
+                focusComposer();
+              }}
+            />
+          </View>
+        )}
+      </If>
+      <Scroll class="max-h-[300px]" contentClass="gap-1">
+        <Each of={props.quotes} key={(quote) => quote.id}>
+          {(quote) => <QuoteCard bot={props.bot} quote={quote()} onFailed={failed} />}
+        </Each>
+      </Scroll>
+    </View>
+  );
+}
+
+function QuoteCard(props: { bot: string; quote: QuoteItem; onFailed: (error: unknown) => void }) {
+  const quote = () => props.quote;
+  const expanded = signal(false);
+  const editing = signal(false);
+  let card: ViewRef | undefined;
+  return (
+    <View
+      ref={(view: ViewRef) => {
+        card = view;
+      }}
+      class="flex-row items-start gap-2 rounded-(--radius) border-l-2 border-primary bg-muted py-1.5 pr-1 pl-2"
+    >
+      <If when={quote().number}>
+        {(number) => (
+          <View class="size-5 items-center justify-center rounded-full bg-primary/18">
+            <Text class="text-xs font-semibold text-primary">{number()}</Text>
+          </View>
+        )}
+      </If>
+      <View class="flex-1 gap-0.5">
+        <If
+          when={expanded()}
+          else={
+            <View class="flex-row items-center gap-1.5">
+              <Icon name="reply" tone="muted" size="xs" />
+              <Text class="line-clamp-1 max-w-[40%] shrink-0 text-sm text-foreground">{quote().author}</Text>
+              <Text class="text-sm text-muted-foreground">·</Text>
+              <Text class="line-clamp-1 flex-1 text-sm text-muted-foreground">{quote().excerpt}</Text>
+            </View>
+          }
+        >
+          <Scroll class="max-h-[144px]">
+            <Text class="select-text text-sm text-muted-foreground">{quote().text}</Text>
+          </Scroll>
+        </If>
+        <If when={quote().comment !== ""}>
+          <Text class={`text-sm text-foreground ${expanded() ? "" : "line-clamp-3"}`}>
+            {expanded() ? quote().comment : quote().commentLine}
+          </Text>
+        </If>
+        <If when={quote().long}>
+          <View class="items-start">
+            <Button
+              label={expanded() ? "Show less" : "Show more"}
+              size="sm"
+              variant="ghost"
+              onPress={() => expanded.update((now) => !now)}
+            />
+          </View>
+        </If>
+      </View>
+      <View class="flex-row gap-0.5">
+        <If when={quote().passage}>
+          <IconButton icon="pencil" size="sm" label={quote().editLabel} onPress={() => editing.set(true)} />
+        </If>
+        <IconButton
+          icon="x"
+          size="sm"
+          label="Remove quote"
+          onPress={() => {
+            Chats.removeQuote(props.bot, quote().id).catch(props.onFailed);
+            focusComposer();
+          }}
+        />
+      </View>
+      <If when={editing() ? card : undefined}>
+        {(anchor) => (
+          <QuoteEditor
+            anchor={anchor()}
+            placement="top"
+            text={quote().text}
+            excerpt={quote().excerpt}
+            comment={quote().comment}
+            onSave={(comment) => {
+              editing.set(false);
+              Chats.commentQuote(props.bot, quote().id, comment).catch(props.onFailed);
+              focusComposer();
+            }}
+            onCancel={() => {
+              editing.set(false);
+              focusComposer();
+            }}
+          />
+        )}
+      </If>
+    </View>
+  );
+}
+
+/** A box in the window: a selection's `pageBounds`. */
+export type Bounds = { origin: { x: number; y: number }; size: { width: number; height: number } };
+
+/** Past these, the editor's quote folds to three lines with "Show full quote". */
+const LONG_QUOTE = 150;
+const LONG_QUOTE_LINES = 3;
+
+/** The comment being written for a quote, new (below the selection) or
+ * already in the next message (above its card): Enter saves, Shift+Enter
+ * starts a new line, Escape cancels. */
+export function QuoteEditor(props: {
+  anchor: ViewRef | Bounds;
+  placement: "top" | "bottom";
+  text: string;
+  excerpt: string;
+  comment: string;
+  onSave: (comment: string) => void;
+  onCancel: () => void;
+}) {
+  const comment = signal(props.comment);
+  const full = signal(false);
+  const focused = signal(false);
+  let field: InputRef | undefined;
+  const long = () => props.text.length > LONG_QUOTE || props.text.split("\n").length > LONG_QUOTE_LINES;
+  const save = () => props.onSave(comment().trim());
+  return (
+    <Overlay
+      anchor={props.anchor}
+      placement={props.placement}
+      align="start"
+      offset={10}
+      margin={8}
+      onCancel={props.onCancel}
+      class="w-[380px] gap-2 rounded-(--radius-lg) border border-border bg-popover p-2.5 shadow-lg"
+    >
+      <View class="border-l-2 border-primary/60 pl-2">
+        <If
+          when={full()}
+          else={<Text class="line-clamp-3 text-sm text-muted-foreground">{props.excerpt}</Text>}
+        >
+          <Scroll class="max-h-[144px]">
+            <Text class="select-text text-sm text-muted-foreground">{props.text}</Text>
+          </Scroll>
+        </If>
+      </View>
+      <If when={long()}>
+        <View class="items-start">
+          <Button
+            label={full() ? "Collapse quote" : "Show full quote"}
+            size="sm"
+            variant="ghost"
+            onPress={() => full.update((now) => !now)}
+          />
+        </View>
+      </If>
+      <View class="rounded-(--radius) border border-input bg-background px-2 py-1">
+        <Input
+          ref={(input: InputRef) => {
+            field = input;
+          }}
+          autoFocus
+          multiline
+          submitBehavior="submit"
+          value={comment()}
+          onChange={({ value }) => comment.set(value)}
+          onSubmit={save}
+          onFocus={() => focused.set(true)}
+          onBlur={() => focused.set(false)}
+          placeholder="What should change here?"
+          accessibilityLabel="Comment on the quote"
+          class="min-h-[60px] text-sm leading-5 text-foreground"
+        />
+      </View>
+      <If when={focused()}>
+        <EditorKeys newline={() => field?.insertText("\n")} cancel={props.onCancel} />
+      </If>
+      <View class="flex-row justify-end gap-2">
+        <Button label="Cancel" shortcut="escape" size="sm" variant="ghost" onPress={props.onCancel} />
+        <Button label="Save" shortcut="enter" size="sm" variant="primary" onPress={save} />
+      </View>
+    </Overlay>
+  );
+}
+
+/** The quote editor's keys while its field has the focus. */
+function EditorKeys(props: { newline: () => void; cancel: () => void }) {
+  keymap.bind("shift+enter", () => props.newline(), { when: "always", overFocused: true });
+  keymap.bind("escape", () => props.cancel(), { when: "always", overFocused: true });
   return null;
 }

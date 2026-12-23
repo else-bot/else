@@ -10,56 +10,9 @@ use nsh_core::prelude::*;
 use uuid::Uuid;
 
 use super::Room;
+use super::quotes::{self, Quote};
 use crate::api::{ClientError, Message};
-use crate::conversation::Row;
 use crate::session;
-
-/// Who wrote a quoted message.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) enum Author {
-    Owner,
-    Bot,
-}
-
-impl Author {
-    /// How a reply names the message, as the desktop does.
-    fn subject(self) -> &'static str {
-        match self {
-            Self::Owner => "my earlier message",
-            Self::Bot => "your earlier message",
-        }
-    }
-
-    /// What the composer says above the quote.
-    pub(super) fn replying(self) -> &'static str {
-        match self {
-            Self::Owner => "Replying to yourself",
-            Self::Bot => "Replying to the bot",
-        }
-    }
-}
-
-/// The message the next one replies to: who wrote it and its text.
-#[derive(Debug, Clone, PartialEq)]
-pub(super) struct Quote {
-    pub(super) author: Author,
-    pub(super) text: String,
-}
-
-/// The quote of message `item` when `row` is it: all of its text, or the
-/// `passage` of it the owner selected (none selected quotes it all).
-fn quote_of(row: Row, item: Uuid, passage: Option<&str>) -> Option<Quote> {
-    let (author, text) = match row {
-        Row::Owner { id, text, .. } if id == item => (Author::Owner, text),
-        Row::Bot { id, text, .. } if id == item => (Author::Bot, text),
-        _ => return None,
-    };
-    let text = match passage.map(str::trim) {
-        Some(passage) if !passage.is_empty() => passage.to_owned(),
-        _ => text,
-    };
-    Some(Quote { author, text })
-}
 
 /// The composer's message and the request ID it is sent under. A send
 /// whose outcome is unknown keeps both: sending the same text and files
@@ -181,7 +134,7 @@ impl Room {
     /// The message the composer (or a card, with its words alone) sends
     /// for `typed`, and the quote it answers; refused while there is
     /// nothing to send or a file still uploads.
-    fn compose(&self, typed: &str, from: SentFrom) -> Result<(Message, Option<Quote>), String> {
+    fn compose(&self, typed: &str, from: SentFrom) -> Result<(Message, Vec<Quote>), String> {
         let composer = from == SentFrom::Composer;
         let files: Vec<Attachment> = if composer {
             self.pending
@@ -193,19 +146,20 @@ impl Room {
             || self
                 .pending
                 .with_untracked(|p| p.iter().all(|item| item.upload == Upload::Done));
-        if (typed.is_empty() && files.is_empty()) || !uploaded {
+        let quoted = if composer {
+            self.quotes.get_untracked()
+        } else {
+            Vec::new()
+        };
+        // Quotes go as the desktop writes them; files alone leave the
+        // quotes for the next message.
+        let (text, quoted) = match quotes::written(&quoted, typed) {
+            Some(text) => (text, quoted),
+            None => (String::new(), Vec::new()),
+        };
+        if (text.is_empty() && files.is_empty()) || !uploaded {
             return Err("Nothing to send yet.".into());
         }
-        let quoted = if composer {
-            self.quote.get_untracked()
-        } else {
-            None
-        };
-        // A reply quotes the message it answers, as the desktop writes it.
-        let text = match &quoted {
-            Some(q) => else_client::reply::replying_to(q.author.subject(), &q.text, typed),
-            None => typed.to_owned(),
-        };
         let message = Message {
             text,
             files,
@@ -219,10 +173,10 @@ impl Room {
 
     /// The composer's message has left it: its files and the quote it
     /// answers go with its words.
-    fn sent_off(&self, message: &Message, quoted: &Option<Quote>) {
-        if self.quote.try_get().is_some_and(|now| now == *quoted) {
-            self.quote.try_set(None);
-        }
+    fn sent_off(&self, message: &Message, quoted: &[Quote]) {
+        session::try_update(self.quotes, |q| {
+            q.retain(|quote| !quoted.iter().any(|sent| sent.id == quote.id))
+        });
         session::try_update(self.pending, |p| {
             p.retain(|item| !message.files.contains(&item.file))
         });
@@ -268,9 +222,13 @@ impl Room {
     pub fn edit_unsent(&self, request: Uuid) -> Option<String> {
         let unsent = super::sends::take_rejected(self.bot, request)?;
         batch(|| {
-            if let Some(quote) = unsent.quote.clone() {
-                self.quote.set(Some(quote));
-            }
+            self.quotes.update(|q| {
+                for quote in &unsent.quotes {
+                    if !q.iter().any(|now| now.id == quote.id) {
+                        q.push(quote.clone());
+                    }
+                }
+            });
             self.pending.update(|p| {
                 for file in &unsent.message.files {
                     if !p.iter().any(|item| item.file.id == file.id) {
@@ -330,20 +288,6 @@ impl Room {
     pub fn edited(&self) {
         if matches!(self.outbox.get_untracked(), Request::Failed(_)) {
             self.outbox.set(Request::Idle);
-        }
-    }
-
-    /// Sets the message the next one replies to: message `item` of the chat.
-    pub fn reply_to(&self, item: Option<Uuid>) {
-        let quote = item.and_then(|item| self.find_row(|row| quote_of(row, item, None)));
-        self.quote.set(quote);
-    }
-
-    /// Sets the next message to reply to `passage`, the part of message
-    /// `item` the owner selected (Primary+Shift+C).
-    pub fn reply_to_passage(&self, item: Uuid, passage: &str) {
-        if let Some(quote) = self.find_row(|row| quote_of(row, item, Some(passage))) {
-            self.quote.set(Some(quote));
         }
     }
 
@@ -506,6 +450,7 @@ impl Room {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::room::quotes::{Author, QuoteKind};
 
     fn picked(n: u128, name: &str) -> Pending {
         Pending {
@@ -544,38 +489,6 @@ mod tests {
         take(&mut pending, Uuid::from_u128(1));
         put_back(&mut pending, removed);
         assert_eq!(names(&pending), ["b.txt"]);
-    }
-
-    #[test]
-    fn a_reply_quotes_the_selected_passage_or_the_whole_message() {
-        let id = Uuid::from_u128(4);
-        let bot = || Row::Bot {
-            id,
-            text: "First line.\nSecond line.".into(),
-            files: vec![],
-            streaming: false,
-            reaction: None,
-        };
-        assert_eq!(
-            quote_of(bot(), id, Some("  Second line. ")),
-            Some(Quote {
-                author: Author::Bot,
-                text: "Second line.".into()
-            })
-        );
-        assert_eq!(
-            quote_of(bot(), id, Some(" ")),
-            Some(Quote {
-                author: Author::Bot,
-                text: "First line.\nSecond line.".into()
-            })
-        );
-        assert_eq!(quote_of(bot(), Uuid::from_u128(5), Some("First")), None);
-        let note = Row::Note {
-            id,
-            text: "Stopped".into(),
-        };
-        assert_eq!(quote_of(note, id, None), None);
     }
 
     use std::rc::Rc;
@@ -663,10 +576,7 @@ mod tests {
             let mut server = server();
             let room = open(&server);
             room.pending.set(vec![picked(1, "a.txt")]);
-            room.quote.set(Some(Quote {
-                author: Author::Bot,
-                text: "Earlier".into(),
-            }));
+            room.quotes.set(vec![quote()]);
             let (result, first) = sent(&mut server, room.send(" Hello ".into()), |_| lost()).await;
             assert_eq!(result, Ok(false));
             let id: Uuid = serde_json::from_value(first.body["request_id"].clone()).unwrap();
@@ -684,10 +594,7 @@ mod tests {
             // The composer's message stays as it was.
             assert_eq!(outbox_id(&room), Some(id));
             assert_eq!(room.pending.with_untracked(|p| names(p).join(",")), "a.txt");
-            assert_eq!(
-                room.quote.get_untracked().map(|q| q.text),
-                Some("Earlier".to_owned())
-            );
+            assert_eq!(room.quotes.get_untracked(), [quote()]);
 
             let (result, again) = sent(&mut server, room.send("Hello".into()), took).await;
             assert_eq!(result, Ok(true));
@@ -770,8 +677,12 @@ mod tests {
 
     fn quote() -> Quote {
         Quote {
+            id: Uuid::from_u128(77),
+            kind: QuoteKind::Reply,
+            item: Uuid::from_u128(78),
             author: Author::Bot,
             text: "Earlier".into(),
+            comment: String::new(),
         }
     }
 
@@ -782,11 +693,11 @@ mod tests {
             let mut server = looked_up_server();
             let room = open(&server);
             room.pending.set(vec![picked(1, "a.txt")]);
-            room.quote.set(Some(quote()));
+            room.quotes.set(vec![quote()]);
             room.post(" Hello ".into()).unwrap();
             // Its files and quote leave with it, before the server answers.
             assert!(room.pending.with_untracked(Vec::is_empty));
-            assert_eq!(room.quote.get_untracked(), None);
+            assert_eq!(room.quotes.get_untracked(), []);
             assert_eq!(deliveries(), [Delivery::Sending]);
 
             let (first, reply) = server.next().await;
@@ -847,7 +758,7 @@ mod tests {
         testing::run(async {
             let mut server = looked_up_server();
             let room = open(&server);
-            room.quote.set(Some(quote()));
+            room.quotes.set(vec![quote()]);
             room.post("Hello".into()).unwrap();
             let place = sends::Place::here(BOT).unwrap();
             let request = sends::outbox().with_untracked(|o| o.of(&place)[0].request_id);
@@ -874,7 +785,7 @@ mod tests {
             ));
 
             assert_eq!(room.edit_unsent(request), Some("Hello".to_owned()));
-            assert_eq!(room.quote.get_untracked(), Some(quote()));
+            assert_eq!(room.quotes.get_untracked(), [quote()]);
             assert!(deliveries().is_empty());
             timer(std::time::Duration::from_millis(200)).await;
             assert!(!server.waiting());

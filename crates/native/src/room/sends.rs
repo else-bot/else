@@ -18,7 +18,7 @@ use else_wire::conversation::Sent;
 use nsh_core::prelude::*;
 use uuid::Uuid;
 
-use super::composer::Quote;
+use super::quotes::Quote;
 use crate::api::{ClientError, Message, SendRequest};
 use crate::session;
 
@@ -89,19 +89,19 @@ pub(crate) struct Unsent {
     pub(crate) message: Message,
     /// The owner's own words, which Edit puts back in the composer.
     pub(crate) typed: String,
-    /// The message it replies to, which Edit puts back too.
-    pub(super) quote: Option<Quote>,
+    /// What it quotes, which Edit puts back too.
+    pub(super) quotes: Vec<Quote>,
     pub(crate) sent_at: DateTime<Utc>,
     delivery: Delivery,
 }
 
 impl Unsent {
-    pub(super) fn new(message: Message, typed: String, quote: Option<Quote>) -> Self {
+    pub(super) fn new(message: Message, typed: String, quotes: Vec<Quote>) -> Self {
         Self {
             request_id: Uuid::new_v4(),
             message,
             typed,
-            quote,
+            quotes,
             sent_at: Utc::now(),
             delivery: Delivery::Sending,
         }
@@ -435,7 +435,7 @@ mod tests {
     }
 
     fn unsent() -> Unsent {
-        Unsent::new(message("hello"), "hello".into(), None)
+        Unsent::new(message("hello"), "hello".into(), Vec::new())
     }
 
     fn uncertain() -> Unsent {

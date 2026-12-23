@@ -8,6 +8,7 @@ use else_wire::items::ReactionKind;
 use nsh_core::prelude::*;
 
 use super::composer::Upload;
+use super::quotes::{Author, Quote, QuoteKind};
 use super::reading::Reading;
 use super::sends::{Delivery, PROVIDER_UNAVAILABLE, Unsent};
 use super::window::GapLoad;
@@ -189,6 +190,17 @@ pub struct MailItem {
     pub gone: bool,
 }
 
+/// A passage a sent message cites.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct SentPassageItem {
+    /// Its number, from 1: what `Chats.findQuoted` takes.
+    pub number: f64,
+    /// The quoted text on one line, cut at 110 characters.
+    pub excerpt: String,
+    /// What the owner said of it.
+    pub comment: String,
+}
+
 /// One line of the transcript.
 #[derive(Debug, Clone, Default, PartialEq, JsObject)]
 pub struct ChatLine {
@@ -211,6 +223,12 @@ pub struct ChatLine {
     pub pieces: Vec<TextPiece>,
     /// The message an owner's reply quotes.
     pub quoted: Option<String>,
+    /// The passages an owner's "Replying to N passages:" message cites,
+    /// each with what the owner said of it; `pieces` are its closing words.
+    pub passages: Vec<SentPassageItem>,
+    /// Passages of it the next message cites: the transcript marks them
+    /// (`Chats.citedRanges`).
+    pub cited: Vec<String>,
     /// The reply is still streaming in.
     pub streaming: bool,
     /// The owner's reaction to a bot's message ("👍").
@@ -282,6 +300,83 @@ pub struct ComposerItem {
     pub quote_title: Option<String>,
     /// The quoted message on one line.
     pub quote_preview: Option<String>,
+    /// Everything the next message quotes: the reply, then the cited
+    /// passages, in order.
+    pub quotes: Vec<QuoteItem>,
+    /// Over several quotes: "2 quoted passages", beside Clear all.
+    pub quotes_label: Option<String>,
+    /// A quote carries a comment, so the message can go without words.
+    pub commented: bool,
+}
+
+/// A quote of the next message, as the composer stacks it.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct QuoteItem {
+    /// What `Chats.removeQuote` and `Chats.commentQuote` take.
+    pub id: String,
+    /// A cited passage, whose comment can be edited; else the reply.
+    pub passage: bool,
+    /// Its number in the stack, over several quotes.
+    pub number: Option<String>,
+    /// Who wrote it: "You" or the bot's name.
+    pub author: String,
+    /// The quoted text on one line.
+    pub excerpt: String,
+    /// The quoted text as written, shown by "Show more".
+    pub text: String,
+    /// What the owner says of it.
+    pub comment: String,
+    /// The comment on one line.
+    pub comment_line: String,
+    /// Too long for its folded card: "Show more" shows it all.
+    pub long: bool,
+    /// The edit button's label: "Add a comment" or "Edit comment".
+    pub edit_label: String,
+}
+
+/// The strip above the composer while the bot waits on the owner's answer
+/// and none of the cards it waits on shows.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct PausedItem {
+    /// "Ada is paused".
+    pub title: String,
+    /// "· waiting on your answer" or "· waiting on 2 answers".
+    pub detail: String,
+    /// "Jump to question", or "Jump to request" for a secret.
+    pub jump: String,
+    /// The keys of the lines it waits on, first the one Jump goes to: the
+    /// strip hides while one of them is in view.
+    pub keys: Vec<String>,
+}
+
+/// What the paused strip says while the cards of `lines` wait on the
+/// owner: questions, approvals, connections and secret requests not on
+/// their way.
+fn paused(lines: &[ChatLine], bot_name: &str) -> Option<PausedItem> {
+    let waiting: Vec<&AskItem> = lines
+        .iter()
+        .filter_map(|line| line.ask.as_ref())
+        .filter(|ask| {
+            matches!(ask.kind.as_str(), "question" | "connection" | "secret")
+                && !ask.busy
+                && !ask.accepted
+        })
+        .collect();
+    let first = waiting.first()?;
+    Some(PausedItem {
+        title: format!("{bot_name} is paused"),
+        detail: match waiting.len() {
+            1 => "· waiting on your answer".to_owned(),
+            n => format!("· waiting on {n} answers"),
+        },
+        jump: if first.kind == "secret" {
+            "Jump to request"
+        } else {
+            "Jump to question"
+        }
+        .to_owned(),
+        keys: waiting.iter().map(|ask| ask.key.clone()).collect(),
+    })
 }
 
 /// An open chat, as its page shows it.
@@ -293,6 +388,8 @@ pub struct ChatState {
     pub problem: Option<String>,
     /// The transcript, oldest first, then the asks and the typing line.
     pub lines: Vec<ChatLine>,
+    /// The paused strip, while the bot waits on the owner's answer.
+    pub paused: Option<PausedItem>,
     /// A turn is at work or waits: Stop Work stops it.
     pub busy: bool,
     /// The composer's Stop button: `"hidden"`, `"ready"` or `"stopping"`
@@ -801,13 +898,14 @@ fn line(
             out.kind = "owner".into();
             out.id = id.to_string();
             out.text = text.clone();
-            let parsed = else_client::reply::Replying::parse(text);
-            out.quoted = parsed.as_ref().map(|r| r.original());
-            let body = parsed.map_or_else(|| text.clone(), |r| r.body.to_owned());
+            let (quoted, passages, body) = owner_body(text);
+            out.quoted = quoted;
+            out.passages = passages;
             out.pieces = crate::mentions::plain(&body, registry)
                 .into_iter()
                 .map(|(text, mention)| TextPiece { text, mention })
                 .collect();
+            out.cited = cited(room, *id);
             out.files = files.iter().map(files::item).collect();
             out.outcome = outcome.as_ref().map(|outcome| outcome_item(outcome, room));
         }
@@ -823,6 +921,7 @@ fn line(
             out.text = text.clone();
             out.files = files.iter().map(files::item).collect();
             out.markdown = unavailable_images(&crate::mentions::markdown(text, registry));
+            out.cited = cited(room, *id);
             out.streaming = *streaming;
             out.reaction = reaction.map(|kind| else_client::reply::mark(kind).to_owned());
             out.reaction_label = reaction.map(|kind| {
@@ -901,19 +1000,59 @@ fn line(
     out
 }
 
+/// Past this, a sent passage's excerpt is cut, as the GPUI app cuts it.
+const PASSAGE_EXCERPT: usize = 110;
+
+/// An owner message read for its line: the message a reply quotes, the
+/// passages a multi-passage reply cites, and the owner's own words.
+fn owner_body(text: &str) -> (Option<String>, Vec<SentPassageItem>, String) {
+    if let Some((passages, note)) = super::quotes::sent_passages(text) {
+        let items = passages
+            .into_iter()
+            .enumerate()
+            .map(|(ix, passage)| {
+                let flat = super::quotes::flatten(&passage.original);
+                let mut excerpt: String = flat.chars().take(PASSAGE_EXCERPT).collect();
+                if excerpt.len() < flat.len() {
+                    excerpt.push('…');
+                }
+                SentPassageItem {
+                    number: (ix + 1) as f64,
+                    excerpt,
+                    comment: passage.comment,
+                }
+            })
+            .collect();
+        return (None, items, note);
+    }
+    let parsed = else_client::reply::Replying::parse(text);
+    let quoted = parsed.as_ref().map(|r| r.original());
+    let body = parsed.map_or_else(|| text.to_owned(), |r| r.body.to_owned());
+    (quoted, Vec::new(), body)
+}
+
+/// The passages of message `item` the next message cites.
+fn cited(room: &Room, item: uuid::Uuid) -> Vec<String> {
+    room.quotes.with(|quotes| {
+        quotes
+            .iter()
+            .filter(|q| q.kind == QuoteKind::Passage && q.item == item)
+            .map(|q| q.text.clone())
+            .collect()
+    })
+}
+
 /// The line of the owner's message `unsent`, which the server has not
 /// confirmed.
 fn unsent_line(unsent: &Unsent, registry: &else_client::mention::Registry) -> ChatLine {
     let text = unsent.message.text.clone();
-    let parsed = else_client::reply::Replying::parse(&text);
-    let body = parsed
-        .as_ref()
-        .map_or_else(|| text.clone(), |r| r.body.to_owned());
+    let (quoted, passages, body) = owner_body(&text);
     ChatLine {
         key: format!("unsent-{}", unsent.request_id),
         kind: "owner".into(),
         id: unsent.request_id.to_string(),
-        quoted: parsed.as_ref().map(|r| r.original()),
+        quoted,
+        passages,
         pieces: crate::mentions::plain(&body, registry)
             .into_iter()
             .map(|(text, mention)| TextPiece { text, mention })
@@ -1065,6 +1204,7 @@ impl Room {
                     ) && lines.iter().any(|line| line.kind == "end")
                         && unseen(room.bot);
                     ChatState {
+                        paused: paused(&lines, &me_name),
                         unseen_below,
                         status: status.to_owned(),
                         problem,
@@ -1072,7 +1212,7 @@ impl Room {
                         busy,
                         stop: stop.as_str().to_owned(),
                         notice,
-                        composer: composer_item(&room),
+                        composer: composer_item(&room, &me_name),
                     }
                 })
             })
@@ -1141,14 +1281,57 @@ fn mark_reading(
     }
 }
 
-fn composer_item(room: &Room) -> ComposerItem {
+// Past these, a stacked quote's one-line excerpt or three-line comment may
+// be cut off.
+const LONG_EXCERPT: usize = 40;
+const LONG_COMMENT: usize = 150;
+
+/// The composer's stack of quotes, with "N quoted passages" over several.
+fn quote_items(quotes: &[Quote], bot_name: &str) -> (Vec<QuoteItem>, Option<String>) {
+    let numbered = quotes.len() > 1;
+    let items = quotes
+        .iter()
+        .enumerate()
+        .map(|(ix, quote)| {
+            let excerpt = super::quotes::flatten(&quote.text);
+            QuoteItem {
+                id: quote.id.to_string(),
+                passage: quote.kind == QuoteKind::Passage,
+                number: numbered.then(|| (ix + 1).to_string()),
+                author: match quote.author {
+                    Author::Owner => "You".to_owned(),
+                    Author::Bot => bot_name.to_owned(),
+                },
+                long: excerpt.chars().count() > LONG_EXCERPT
+                    || quote.comment.chars().count() > LONG_COMMENT
+                    || quote.comment.lines().count() > 1,
+                excerpt,
+                text: quote.text.clone(),
+                comment_line: super::quotes::flatten(&quote.comment),
+                comment: quote.comment.clone(),
+                edit_label: if quote.comment.is_empty() {
+                    "Add a comment"
+                } else {
+                    "Edit comment"
+                }
+                .to_owned(),
+            }
+        })
+        .collect();
+    let label = numbered.then(|| format!("{} quoted passages", quotes.len()));
+    (items, label)
+}
+
+fn composer_item(room: &Room, bot_name: &str) -> ComposerItem {
     let problem = room.outbox.with(|o| {
         session::problem(
             o,
             "It may have been sent. Sending it again unchanged cannot post it twice.",
         )
     });
-    let quote = room.quote.get();
+    let quotes = room.quotes.get();
+    let reply = quotes.iter().find(|q| q.kind == QuoteKind::Reply);
+    let (quote_list, quotes_label) = quote_items(&quotes, bot_name);
     room.pending.with(|pending| ComposerItem {
         sending: room.outbox.with(Request::busy),
         problem,
@@ -1169,8 +1352,11 @@ fn composer_item(room: &Room) -> ComposerItem {
         removed: room
             .removed
             .with(|removed| removed.as_ref().map(|r| r.name().to_owned())),
-        quote_title: quote.as_ref().map(|q| q.author.replying().to_owned()),
-        quote_preview: quote.map(|q| q.text.split_whitespace().collect::<Vec<_>>().join(" ")),
+        quote_title: reply.map(|q| q.author.replying().to_owned()),
+        quote_preview: reply.map(|q| super::quotes::flatten(&q.text)),
+        commented: quotes.iter().any(|q| !q.comment.trim().is_empty()),
+        quotes: quote_list,
+        quotes_label,
     })
 }
 
@@ -1182,6 +1368,41 @@ mod tests {
     use serde_json::json;
 
     const TURN: &str = "00000000-0000-0000-0000-000000000001";
+
+    #[test]
+    fn the_paused_strip_counts_the_unanswered_cards_and_jumps_to_the_first() {
+        let ask = |kind: &str, key: &str, busy: bool| ChatLine {
+            kind: "ask".into(),
+            ask: Some(AskItem {
+                kind: kind.into(),
+                key: key.into(),
+                busy,
+                ..AskItem::default()
+            }),
+            ..ChatLine::default()
+        };
+        assert_eq!(paused(&[ask("draft", "d1", false)], "Ada"), None);
+        assert_eq!(paused(&[ask("question", "q1", true)], "Ada"), None);
+        let one = paused(&[ask("secret", "s1", false)], "Ada").unwrap();
+        assert_eq!(
+            (one.title.as_str(), one.detail.as_str(), one.jump.as_str()),
+            (
+                "Ada is paused",
+                "· waiting on your answer",
+                "Jump to request"
+            )
+        );
+        let two = paused(
+            &[ask("question", "q1", false), ask("connection", "q2", false)],
+            "Ada",
+        )
+        .unwrap();
+        assert_eq!(
+            (two.detail.as_str(), two.jump.as_str()),
+            ("· waiting on 2 answers", "Jump to question")
+        );
+        assert_eq!(two.keys, ["q1", "q2"]);
+    }
 
     #[test]
     fn an_undone_rule_change_says_when() {

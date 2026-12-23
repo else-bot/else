@@ -29,7 +29,11 @@ const EMPTY: ChatState = {
     removed: null,
     quoteTitle: null,
     quotePreview: null,
+    quotes: [],
+    quotesLabel: null,
+    commented: false,
   },
+  paused: null,
 };
 
 /** Opens `bot`'s chat while the calling component lives; its state, live. */

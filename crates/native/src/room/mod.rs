@@ -25,6 +25,7 @@ mod cards;
 mod composer;
 mod paste;
 mod quoted;
+mod quotes;
 mod reading;
 mod sends;
 pub(crate) use sends::forget as forget_sends;
@@ -40,7 +41,8 @@ pub(crate) use view::FileItem;
 use cards::AskItem;
 use view::ChatState;
 
-use composer::{Outgoing, Pending, Quote};
+use composer::{Outgoing, Pending};
+use quotes::Quote;
 use reading::{Policy, Reading};
 use turns::RetryRequest;
 
@@ -80,7 +82,9 @@ pub(crate) struct Room {
     /// The file the owner last took out of the next message, for Undo.
     removed: Signal<Option<composer::Removed>>,
     attach_notice: Signal<Option<String>>,
-    quote: Signal<Option<Quote>>,
+    /// What the next message quotes: one reply at most, then the cited
+    /// passages, in order.
+    quotes: Signal<Vec<Quote>>,
     /// Retries of failed turns, by turn and the attempt that failed.
     retries: Keyed<(Uuid, i64), RetryRequest>,
     /// Each card's state, by the card's key.
@@ -200,7 +204,7 @@ fn open_with(bot: Uuid, policy: Policy) -> Result<Lease, String> {
             pending: signal(Vec::new()),
             removed: signal(None),
             attach_notice: signal(None),
-            quote: signal(None),
+            quotes: signal(Vec::new()),
             retries: Keyed::default(),
             cards: Keyed::default(),
             reading,

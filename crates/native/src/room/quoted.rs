@@ -89,23 +89,37 @@ fn wanted(original: &str) -> Option<String> {
 }
 
 impl Room {
-    /// The message the owner's reply `reply` quotes.
-    pub(crate) async fn find_quoted(&self, reply: Uuid) -> Result<Spot, String> {
+    /// The message the owner's reply `reply` quotes: its passage numbered
+    /// `passage` (from 1) when it cites several.
+    pub(crate) async fn find_quoted(
+        &self,
+        reply: Uuid,
+        passage: Option<usize>,
+    ) -> Result<Spot, String> {
         let gone = || "The original message is no longer in this conversation.".to_owned();
         let (before, owner, original, found) = self
             .chat
             .with_untracked(|c| {
                 let conversation = c.conversation()?;
                 let item = conversation.item(reply)?;
-                let replying = Replying::parse(&item.text)?;
-                let original = replying.original();
+                let (owner, original) = match passage {
+                    Some(number) => {
+                        let (passages, _) = super::quotes::sent_passages(&item.text)?;
+                        let cited = passages.into_iter().nth(number.checked_sub(1)?)?;
+                        (cited.author == super::quotes::Author::Owner, cited.original)
+                    }
+                    None => {
+                        let replying = Replying::parse(&item.text)?;
+                        (replying.owner, replying.original())
+                    }
+                };
                 let found = pick(
                     &conversation.items().collect::<Vec<_>>(),
                     item.seq,
-                    replying.owner,
+                    owner,
                     &original,
                 );
-                Some((item.seq, replying.owner, original, found))
+                Some((item.seq, owner, original, found))
             })
             .ok_or("This message quotes no other.")?;
         if let Some(found) = found {

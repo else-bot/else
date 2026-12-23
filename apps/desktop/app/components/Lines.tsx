@@ -4,7 +4,13 @@
 // bot waits on. Hovering a message shows its actions (react, reply, copy);
 // the secondary button outside its text opens the same as a menu.
 import { cleanup, Clipboard, computed, effect, type JSX, signal, Text, untracked, View } from "nsh";
-import { Button as BaseButton, TextView, type TextViewCodeBlock, type TextViewRef } from "nsh/base";
+import {
+  Button as BaseButton,
+  TextView,
+  type TextViewCodeBlock,
+  type TextViewRange,
+  type TextViewRef,
+} from "nsh/base";
 import { isAvailable, type MenuItem } from "nsh/desktop";
 import { showMenu } from "../ui/ContextMenu";
 import {
@@ -147,8 +153,8 @@ export function Line(props: { bot: string; line: ChatLine }) {
 
 /** Goes to the message the reply `item` quotes and flashes it, loading
  * the messages around it first when they are not loaded. */
-function goToQuoted(bot: string, item: string) {
-  Chats.findQuoted(bot, item)
+function goToQuoted(bot: string, item: string, passage: number | null = null) {
+  Chats.findQuoted(bot, item, passage)
     .then((spot) => Chats.reveal(bot, spot.item, spot.seq).then(() => revealMessage(bot, spot.item)))
     .catch(alertProblem("Couldn't go to the original message"));
 }
@@ -180,11 +186,12 @@ function openMessageMenu(bot: string, line: ChatLine, at?: { x: number; y: numbe
 
 function OwnerMessage(props: { bot: string; line: ChatLine }) {
   const line = () => props.line;
-  const marks = marksIn(
-    props.bot,
-    () => line().id,
-    () => line().pieces.map((piece) => piece.text).join(""),
-  );
+  const words = () => line().pieces.map((piece) => piece.text).join("");
+  const found = marksIn(props.bot, () => line().id, words);
+  // Find's matches, else the passages the next message cites.
+  const cited = citedIn(() => line().cited, words);
+  const marks = computed(() => (found().ranges.length > 0 ? found() : { ranges: cited(), current: null }));
+  const markClass = () => (found().ranges.length > 0 ? MARK_CLASS : CITED_MARK_CLASS);
   return (
     <View class="items-end gap-1 py-1.5">
       <If when={line().files.length > 0}>
@@ -206,13 +213,32 @@ function OwnerMessage(props: { bot: string; line: ChatLine }) {
               </BaseButton>
             )}
           </If>
+          {/* A reply to several passages: each numbered, a press goes to
+              where it was cited from, then what the owner said of it. */}
+          {line().passages.map((passage) => (
+            <View class="gap-1">
+              <BaseButton
+                onPress={() => goToQuoted(props.bot, line().id, passage.number)}
+                accessibilityLabel={`Go to passage ${passage.number}: ${passage.excerpt}`}
+                class="cursor-pointer flex-row gap-1.5 border-l-2 border-border pl-2 hover:opacity-80"
+              >
+                <Text class="text-[13px] leading-[18px] font-semibold text-muted-foreground">{`${passage.number} ·`}</Text>
+                <Text class="flex-1 text-[13px] leading-[18px] text-muted-foreground">{passage.excerpt}</Text>
+              </BaseButton>
+              <If when={passage.comment !== ""}>
+                <Text class="select-text text-sm leading-[22px] text-foreground">{passage.comment}</Text>
+              </If>
+            </View>
+          ))}
           {/* Mentions of bots show in bold, the rest exactly as typed; Find
               marks its matches. */}
-          <Text class="select-text text-sm leading-[22px] text-foreground">
-            {cutAtMarks(line().pieces, marks()).map((piece) => (
-              <Text class={`${piece.mention ? "font-semibold" : ""} ${MARK_CLASS[piece.mark]}`}>{piece.text}</Text>
-            ))}
-          </Text>
+          <If when={line().pieces.length > 0}>
+            <Text class="select-text text-sm leading-[22px] text-foreground">
+              {cutAtMarks(line().pieces, marks()).map((piece) => (
+                <Text class={`${piece.mention ? "font-semibold" : ""} ${markClass()[piece.mark]}`}>{piece.text}</Text>
+              ))}
+            </Text>
+          </If>
         </View>
       </If>
       <If when={line().time}>{(time) => <Text class="text-xs text-faint-foreground">{time()}</Text>}</If>
@@ -342,6 +368,23 @@ const REVEAL_AFTER_MS = 400;
 /** An owner message's text: plain, a match, the current match. */
 const MARK_CLASS = ["", replyClasses.searchMatch, replyClasses.currentSearchMatch] as const;
 
+/** A passage the next message cites, as the GPUI app tints it. */
+const CITED = "bg-primary/22";
+const CITED_MARK_CLASS = ["", CITED, CITED] as const;
+const citedClasses = { ...replyClasses, searchMatch: CITED, currentSearchMatch: CITED };
+
+const NO_CITED: TextViewRange[] = [];
+
+/** Where the passages `cited` from a message show in `text`, its plain
+ * text (read only while something of it is cited). */
+function citedIn(cited: () => string[], text: () => string): () => TextViewRange[] {
+  const ranges = computed(() => {
+    const passages = cited();
+    return passages.length === 0 ? NO_CITED : Chats.citedRanges(text(), passages);
+  });
+  return ranges;
+}
+
 /** What every reply's Markdown does: its code blocks carry Copy, and a
  * link opens where it goes (a web page in the browser, a local file in
  * its default app). */
@@ -360,17 +403,20 @@ export function ReplyText(props: {
   class: string;
   /** Find's matches in it. */
   marks?: Marks;
+  /** The passages of it the next message cites, marked while Find marks none. */
+  cited?: TextViewRange[];
   ref?: (view: TextViewRef) => void;
 }) {
+  const citing = () => (props.marks?.ranges.length ?? 0) === 0 && (props.cited?.length ?? 0) > 0;
   return (
     <TextView
       ref={props.ref}
       markdown={props.markdown}
-      searchMatches={props.marks?.ranges ?? []}
-      currentSearchMatch={props.marks?.current ?? null}
+      searchMatches={citing() ? props.cited : (props.marks?.ranges ?? [])}
+      currentSearchMatch={citing() ? null : (props.marks?.current ?? null)}
       options={{ streaming: props.streaming ?? false }}
       selectable
-      classes={replyClasses}
+      classes={citing() ? citedClasses : replyClasses}
       codeBlockActions={copyCode}
       renderCodeBlock={props.streaming ? undefined : (block) => <CodeBlock block={block} />}
       onLinkPress={openLink}
@@ -424,6 +470,10 @@ function BotMessage(props: { bot: string; line: ChatLine }) {
     () => line().id,
     () => plainText(line().markdown),
   );
+  const cited = citedIn(
+    () => line().cited,
+    () => plainText(line().markdown),
+  );
   // Each time Find brings the message in (it flashes), a long one then
   // scrolls on to the paragraph holding the current match, once the
   // transcript's own scroll to it has run.
@@ -457,6 +507,7 @@ function BotMessage(props: { bot: string; line: ChatLine }) {
         markdown={line().markdown}
         streaming={line().streaming}
         marks={marks()}
+        cited={cited()}
         ref={(ref) => (view = ref)}
         class="w-full text-sm leading-[22px] text-foreground"
       />

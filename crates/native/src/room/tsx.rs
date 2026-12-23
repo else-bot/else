@@ -10,6 +10,7 @@ use super::{ChatState, SkillFiles, leased, room};
 use crate::ids::{card_key, parse_id};
 use crate::mentions::{MentionOffer, Picked};
 use crate::scopes::Lease;
+use crate::screens::search::TextRange;
 use crate::session;
 
 /// One value of a secret: its variable and what the owner typed.
@@ -146,25 +147,59 @@ impl Chats {
         room(parse_id(&bot, "bot")?)?.stop().await
     }
 
-    /// Replies to message `item` with the next message; none drops the
-    /// reply.
+    /// Replies to message `item` with the next message, in place of the
+    /// earlier reply; none drops the reply. Cited passages stay.
     pub fn reply_to(bot: String, item: Option<String>, _cx: &mut ModuleCx) -> Result<(), String> {
         let item = item.map(|id| parse_id(&id, "message")).transpose()?;
         room(parse_id(&bot, "bot")?)?.reply_to(item);
         Ok(())
     }
 
-    /// Replies to `passage`, the part of message `item` the owner selected,
-    /// with the next message.
-    pub fn reply_to_passage(
+    /// Cites `passage`, the part of message `item` the owner selected, in
+    /// the next message, with `comment`, what they say of it.
+    pub fn cite(
         bot: String,
         item: String,
         passage: String,
+        comment: String,
         _cx: &mut ModuleCx,
     ) -> Result<(), String> {
         let item = parse_id(&item, "message")?;
-        room(parse_id(&bot, "bot")?)?.reply_to_passage(item, &passage);
+        room(parse_id(&bot, "bot")?)?.cite(item, &passage, &comment)
+    }
+
+    /// Changes what the owner says of the cited passage `quote`.
+    pub fn comment_quote(
+        bot: String,
+        quote: String,
+        comment: String,
+        _cx: &mut ModuleCx,
+    ) -> Result<(), String> {
+        let quote = parse_id(&quote, "quote")?;
+        room(parse_id(&bot, "bot")?)?.comment_quote(quote, &comment);
         Ok(())
+    }
+
+    /// Takes quote `quote` out of the next message.
+    pub fn remove_quote(bot: String, quote: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        let quote = parse_id(&quote, "quote")?;
+        room(parse_id(&bot, "bot")?)?.remove_quote(quote);
+        Ok(())
+    }
+
+    /// Takes every quote out of the next message.
+    pub fn clear_quotes(bot: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        room(parse_id(&bot, "bot")?)?.clear_quotes();
+        Ok(())
+    }
+
+    /// Where the passages `cited` from a message show in its plain text
+    /// (`TextView.plainText`, or an owner message's words), to mark them.
+    pub fn cited_ranges(text: String, cited: Vec<String>) -> Vec<TextRange> {
+        cited
+            .iter()
+            .filter_map(|passage| super::quotes::passage_range(&text, passage))
+            .collect()
     }
 
     /// Reacts to the bot's message `item`: thumbs up, or down.
@@ -265,12 +300,20 @@ impl Chats {
         Ok(())
     }
 
-    /// The message the owner's reply `item` quotes, found among the loaded
-    /// messages or by the server's search; rejects when it is gone. Reveal
-    /// it with `reveal`.
-    pub async fn find_quoted(bot: String, item: String) -> Result<QuotedSpot, String> {
+    /// The message the owner's reply `item` quotes (its passage numbered
+    /// `passage` when it cites several), found among the loaded messages or
+    /// by the server's search; rejects when it is gone. Reveal it with
+    /// `reveal`.
+    pub async fn find_quoted(
+        bot: String,
+        item: String,
+        passage: Option<f64>,
+    ) -> Result<QuotedSpot, String> {
         let item = parse_id(&item, "message")?;
-        let (id, seq) = room(parse_id(&bot, "bot")?)?.find_quoted(item).await?;
+        let passage = passage.map(|n| n as usize);
+        let (id, seq) = room(parse_id(&bot, "bot")?)?
+            .find_quoted(item, passage)
+            .await?;
         Ok(QuotedSpot {
             item: id.to_string(),
             seq: seq as f64,
