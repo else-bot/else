@@ -49,6 +49,8 @@ export function Composer(props: { bot: string; state: ChatState }) {
   };
 
   const offers = signal<MentionOffer[]>([]);
+  // The offer Enter or Tab picks; the arrows move it, as in the GPUI app.
+  const active = signal(0);
   const offer = () => {
     const { start, end } = selection();
     if (composing()) return offers.set([]);
@@ -56,7 +58,10 @@ export function Composer(props: { bot: string; state: ChatState }) {
     Chats.mentionOffers(text, start, end).then(
       (offered) => {
         const now = selection();
-        if (!composing() && draft() === text && now.start === start && now.end === end) offers.set(offered);
+        if (!composing() && draft() === text && now.start === start && now.end === end) {
+          offers.set(offered);
+          active.set(0);
+        }
       },
       () => offers.set([]),
     );
@@ -113,11 +118,13 @@ export function Composer(props: { bot: string; state: ChatState }) {
         <If when={notice()}>{(text) => <Text class="text-xs leading-4 text-destructive">{text()}</Text>}</If>
         <If when={offers().length > 0}>
           <View class="overflow-hidden rounded-(--radius-lg) border border-border bg-popover py-1 shadow-md">
-            {offers().map((bot) => (
+            {offers().map((bot, index) => (
               <BaseButton
                 onPress={() => pick(bot.id)}
                 accessibilityLabel={`Mention ${bot.name}`}
-                class="cursor-pointer flex-row items-center gap-2 px-3 py-1.5 hover:bg-hover"
+                class={`cursor-pointer flex-row items-center gap-2 px-3 py-1.5 hover:bg-hover ${
+                  index === active() ? "bg-selected" : ""
+                }`}
               >
                 <BotAvatar shape={bot.avatarShape} color={bot.avatarColor} size={20} />
                 <Text class="text-[13px] text-popover-foreground">{bot.name}</Text>
@@ -225,7 +232,17 @@ export function Composer(props: { bot: string; state: ChatState }) {
             class="text-sm leading-5 text-foreground"
             style={{ height: height() }}
           />
-          <If when={focused()}>
+          <If when={focused() && offers().length > 0}>
+            <MentionKeys
+              move={(by) => active.update((now) => (now + by + offers().length) % offers().length)}
+              pick={() => {
+                const bot = offers()[active()];
+                if (bot) pick(bot.id);
+              }}
+              dismiss={() => offers.set([])}
+            />
+          </If>
+          <If when={focused() && offers().length === 0}>
             <ComposerKeys newline={() => field?.insertText("\n")} />
           </If>
           <View class="flex-row items-center gap-1">
@@ -272,6 +289,17 @@ export function Composer(props: { bot: string; state: ChatState }) {
       </View>
     </View>
   );
+}
+
+/** The open mention offers' keys, before the field's: the arrows move
+ * through them, Enter and Tab pick one, Escape closes them. */
+function MentionKeys(props: { move: (by: number) => void; pick: () => void; dismiss: () => void }) {
+  keymap.bind("down", () => props.move(1), { when: "always", overFocused: true });
+  keymap.bind("up", () => props.move(-1), { when: "always", overFocused: true });
+  keymap.bind("enter", () => props.pick(), { when: "always", overFocused: true });
+  keymap.bind("tab", () => props.pick(), { when: "always", overFocused: true });
+  keymap.bind("escape", () => props.dismiss(), { when: "always", overFocused: true });
+  return null;
 }
 
 /** The composer's own keys while it has the focus: Shift+Enter starts a new

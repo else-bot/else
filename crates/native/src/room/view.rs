@@ -302,6 +302,9 @@ pub struct ChatState {
     pub notice: Option<String>,
     /// The composer.
     pub composer: ComposerItem,
+    /// An unread reply ends out of view: "New messages" offers to go
+    /// down to it.
+    pub unseen_below: bool,
 }
 
 /// Characters of an exchange's answer shown before it folds.
@@ -1051,7 +1054,16 @@ impl Room {
                         GapLoad::Failed(why) => Some(why.clone()),
                         GapLoad::Idle | GapLoad::Loading(_) => None,
                     });
+                    let unseen_below = matches!(
+                        room.reading.get(),
+                        Reading::WhenSeen {
+                            end_shown: false,
+                            ..
+                        }
+                    ) && lines.iter().any(|line| line.kind == "end")
+                        && unseen(room.bot);
                     ChatState {
+                        unseen_below,
                         status: status.to_owned(),
                         problem,
                         lines,
@@ -1064,6 +1076,19 @@ impl Room {
             })
         })
     }
+}
+
+/// Whether `bot` has replies the owner has not read, and is not muted.
+fn unseen(bot: uuid::Uuid) -> bool {
+    session::bots().with(|b| {
+        b.list.iter().find(|it| it.id == bot).is_some_and(|it| {
+            !it.silenced()
+                && it
+                    .read_state
+                    .as_ref()
+                    .is_some_and(|read| read.unread && !read.marked_unread)
+        })
+    })
 }
 
 /// Adds the "New messages" divider and the latest reply's end marker of a
@@ -1106,7 +1131,8 @@ fn mark_reading(
             ChatLine {
                 key: "divider".into(),
                 kind: "divider".into(),
-                text: "New messages".into(),
+                // As the GPUI app labels it.
+                text: "NEW".into(),
                 ..ChatLine::default()
             },
         );

@@ -7,7 +7,9 @@ import { bots } from "else-native/session";
 import { useScope } from "else-native/scope";
 import { details, finding, focusComposer, loadOlder, toggleDetails, toggleFind } from "../store";
 import { alertProblem } from "../ui/Dialog";
+import { Button as BaseButton } from "nsh/base";
 import { IconButton } from "../ui/Button";
+import { Icon } from "../ui/Icon";
 import { controlling } from "../computer";
 import { Composer } from "./Composer";
 import { HandoffBar } from "./HandoffBar";
@@ -26,6 +28,7 @@ const EMPTY: ChatState = {
   busy: false,
   stop: "hidden",
   notice: null,
+  unseenBelow: false,
   composer: {
     sending: false,
     problem: null,
@@ -105,7 +108,7 @@ export function Conversation(props: { bot: string }) {
             </View>
           }
         >
-          <Transcript bot={props.bot} lines={chat().lines} />
+          <Transcript bot={props.bot} lines={chat().lines} unseenBelow={chat().unseenBelow} />
         </If>
         {/* Floats over the transcript's top right, as in the GPUI app. */}
         <If when={finding()}>
@@ -128,7 +131,7 @@ export function Conversation(props: { bot: string }) {
   );
 }
 
-function Transcript(props: { bot: string; lines: ChatLine[] }) {
+function Transcript(props: { bot: string; lines: ChatLine[]; unseenBelow: boolean }) {
   let list: ListRef | undefined;
   // What is selected in the transcript and the message it starts in:
   // Primary+Shift+C replies to that passage, as in the GPUI app.
@@ -191,6 +194,20 @@ function Transcript(props: { bot: string; lines: ChatLine[] }) {
           </View>
         )}
       </List>
+      {/* An unread reply ends below the view: go down to it, as the GPUI
+          app offers. */}
+      <If when={props.unseenBelow}>
+        <View class="absolute right-0 bottom-3 left-0 items-center">
+          <BaseButton
+            onPress={() => list?.scrollToEnd({ animated: true })}
+            accessibilityLabel="New messages"
+            class="h-7 cursor-pointer flex-row items-center gap-1.5 rounded-full bg-primary px-3 shadow-md hover:bg-primary-hover"
+          >
+            <Icon name="chevron-down" tone="on-primary" size="xs" />
+            <Text class="text-xs font-medium text-primary-foreground">New messages</Text>
+          </BaseButton>
+        </View>
+      </If>
     </View>
   );
 }
