@@ -192,11 +192,11 @@ function Transcript(props: {
   const saveCite = (comment: string) => {
     const selection = citing();
     citing.set(null);
+    // As the editor closes, not once Rust answered: on Linux a focus asked
+    // for after the overlay went does not take.
+    focusComposer();
     if (!selection) return;
-    Chats.cite(props.bot, selection.item, selection.text, comment).then(
-      focusComposer,
-      alertProblem("Couldn't cite this passage"),
-    );
+    Chats.cite(props.bot, selection.item, selection.text, comment).catch(alertProblem("Couldn't cite this passage"));
   };
   // The lines in view, so the paused strip steps aside while a card it
   // waits on shows.
