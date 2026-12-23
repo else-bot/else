@@ -443,7 +443,38 @@ pub fn rows(conversation: &Conversation) -> Vec<Row> {
             });
         }
     }
+    // A routine's run that failed before writing anything shows how it
+    // ended, in its turn's place.
+    for turn in conversation.turns_in_order() {
+        let Some(note) = routine_failure(turn) else {
+            continue;
+        };
+        if !turn.mail.is_empty() || rows.iter().any(|row| row.key() == note.key()) {
+            continue;
+        }
+        // Before the first row of a later turn.
+        let at = rows.iter().position(|row| {
+            fold::turn_of(row, conversation)
+                .and_then(|t| conversation.turn(t))
+                .is_some_and(|t| t.turn_no > turn.turn_no)
+        });
+        rows.insert(at.unwrap_or(rows.len()), note);
+    }
     rows
+}
+
+/// How a routine's run that did not succeed ended, as a note keyed by its
+/// turn: no owner message carries it.
+fn routine_failure(turn: &Turn) -> Option<Row> {
+    if turn.routine.is_none() || !turn.status.is_unsuccessful() {
+        return None;
+    }
+    let (label, _) = else_client::turn_status::label(turn);
+    (!label.is_empty()).then(|| Row::Note {
+        id: turn.id,
+        // A failed turn's error may quote a request.
+        text: crate::session::redact_keys(label),
+    })
 }
 
 /// The settled asks of `turn`, after its messages.
@@ -451,6 +482,9 @@ fn receipts(conversation: &Conversation, turn: Option<Uuid>, rows: &mut Vec<Row>
     let Some(turn) = turn.and_then(|turn| conversation.turn(turn)) else {
         return;
     };
+    if let Some(note) = routine_failure(turn) {
+        rows.push(note);
+    }
     for question in &turn.questions {
         let text = match (&question.status, &question.answer) {
             (QuestionStatus::Answered, Some(answer)) => {

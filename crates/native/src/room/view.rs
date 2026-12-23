@@ -109,6 +109,22 @@ pub struct EventItem {
     pub purpose: Option<String>,
 }
 
+/// The banner over a routine run's lines: "Scheduled routine · Inbox
+/// check · 1 Dec, 09:00", which opens the routines in bot details.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct RoutineItem {
+    /// "Scheduled routine" or "Reminder".
+    pub label: String,
+    /// The routine's name.
+    pub name: String,
+    /// When the run was due.
+    pub meta: String,
+    /// The latest run failed and may run again: the routine Retry runs now.
+    pub retry: Option<String>,
+    /// What screen readers say of Retry: "Retry Inbox check now".
+    pub retry_label: String,
+}
+
 /// Work handed between bots.
 #[derive(Debug, Clone, Default, PartialEq, JsObject)]
 pub struct ExchangeItem {
@@ -236,6 +252,14 @@ pub struct ChatLine {
     /// The time under a message ("09:05"): the last of messages less
     /// than five minutes apart carries it.
     pub time: Option<String>,
+    /// On the first line of a routine run: its banner.
+    pub routine: Option<RoutineItem>,
+    /// A bot's reply that starts a run of its turn's replies: the bot's
+    /// face and name lead it.
+    pub speaks: bool,
+    /// An ask raised while the bot worked on another bot's task: "From
+    /// Ada's task".
+    pub from_task: Option<String>,
 }
 
 /// The composer's state.
@@ -623,6 +647,77 @@ fn mark_times<Tz: chrono::TimeZone>(
     }
 }
 
+/// The banner of `turn`'s routine run, unless it ran with no news (its own
+/// line names it).
+fn routine_item(turn: &else_wire::turns::Turn, conversation: &Conversation) -> Option<RoutineItem> {
+    let run = turn.routine.as_ref().filter(|run| !run.no_news)?;
+    let retry = conversation
+        .routines()
+        .iter()
+        .find(|routine| routine.id == run.routine_id)
+        .filter(|routine| {
+            turn.status.is_unsuccessful()
+                && routine
+                    .last_run
+                    .as_ref()
+                    .is_some_and(|last| last.due_at == run.due_at)
+                && crate::screens::routine::retryable(routine)
+        });
+    Some(RoutineItem {
+        label: run.label().to_owned(),
+        name: run.name.clone(),
+        meta: stamp(run.due_at),
+        retry: retry.map(|routine| routine.id.to_string()),
+        retry_label: format!("Retry {} now", run.name),
+    })
+}
+
+/// Marks the lines that open a routine run (its banner), a run of the
+/// bot's replies of one turn (its face and name) and the rows of one
+/// turn. `rows` are the lines' rows, one each.
+fn mark_runs(lines: &mut [ChatLine], rows: &[Row], conversation: &Conversation) {
+    let turns: Vec<Option<uuid::Uuid>> = rows
+        .iter()
+        .map(|row| conversation::fold::turn_of(row, conversation))
+        .collect();
+    for (ix, (line, row)) in lines.iter_mut().zip(rows).enumerate() {
+        let previous = ix.checked_sub(1).map(|ix| (&rows[ix], turns[ix]));
+        let turn = turns[ix].and_then(|turn| conversation.turn(turn));
+        let routine = turn.filter(|turn| turn.routine.is_some());
+        if let Some(turn) = routine
+            && !matches!(row, Row::Quiet { .. })
+            && previous.is_none_or(|(_, t)| t != Some(turn.id))
+        {
+            line.routine = routine_item(turn, conversation);
+        }
+        line.speaks = matches!(row, Row::Bot { .. })
+            && routine.is_none()
+            && !previous
+                .is_some_and(|(above, t)| matches!(above, Row::Bot { .. }) && t == turns[ix]);
+    }
+}
+
+/// "From Ada's task" over an ask the bot raised while it worked on a task
+/// from Ada. A skill, a connection or a notice is the bot's own.
+fn from_task(ask: &conversation::Ask, conversation: &Conversation) -> Option<String> {
+    use conversation::Ask;
+    let turn = conversation
+        .turns_in_order()
+        .into_iter()
+        .find(|turn| match ask {
+            Ask::Question(q) => turn.questions.iter().any(|x| x.id == q.id),
+            Ask::Draft(d) => turn.outgoing_drafts.iter().any(|x| x.id == d.id),
+            Ask::Secret(r) => turn.secret_requests.iter().any(|x| x.id == r.id),
+            Ask::Notice(_) | Ask::Skill(_) | Ask::Social(_) => false,
+        })?;
+    let sender = &conversation
+        .task_receipt(turn.id)?
+        .bot_task
+        .as_ref()?
+        .sender_name;
+    Some(format!("From {sender}'s task"))
+}
+
 /// The line of no-news routine `runs`, oldest first.
 fn quiet_line(out: &mut ChatLine, runs: &[uuid::Uuid], conversation: &Conversation) {
     let Some(run) = runs
@@ -860,6 +955,7 @@ impl Room {
                             rows.iter()
                                 .map(|row| line(row, me, &registry, &room, conversation)),
                         );
+                        mark_runs(&mut lines, &rows, conversation);
                         let mut times: Vec<Timed> =
                             rows.iter().map(|row| timed(row, conversation)).collect();
                         let asks = conversation::asks(conversation);
@@ -868,6 +964,7 @@ impl Room {
                             key: ask.key().to_string(),
                             kind: "ask".into(),
                             ask: Some(room.card_item(ask)),
+                            from_task: from_task(ask, conversation),
                             ..ChatLine::default()
                         }));
                         times.resize(lines.len(), Timed::default());
@@ -1232,5 +1329,100 @@ mod tests {
         assert_eq!(live.name, "Scout 2");
         assert_eq!(live.bot, Some(scout.to_string()));
         assert_eq!(live.creator.as_deref(), Some("Created by Ada L"));
+    }
+
+    /// The owner's "hi" and two replies of turn 1, then a routine run
+    /// (turn 2, due `due`) that failed with `status` before writing, and
+    /// the routine, whose last run was due `last`.
+    fn routine_chat(status: &str, last: &str) -> else_client::model::Conversation {
+        let routine = "00000000-0000-0000-0000-0000000000c1";
+        let item = |n: u8, kind: &str| {
+            json!({
+                "id": format!("00000000-0000-0000-0000-0000000000a{n}"), "seq": n,
+                "turn_id": TURN, "request_id": null, "kind": kind, "text": format!("m{n}"),
+                "provider_id": "codex",
+            })
+        };
+        let snapshot: Snapshot = serde_json::from_value(json!({
+            "selected_provider_id": null,
+            "event_cursor": "srv:bot:4",
+            "items": [item(1, "user"), item(2, "assistant"), item(3, "assistant")],
+            "turns": [{
+                "id": TURN, "request_id": "00000000-0000-0000-0000-000000000003",
+                "turn_no": 1, "provider_id": "codex", "status": "completed",
+                "error": null, "effect_uncertain": false,
+            }, {
+                "id": "00000000-0000-0000-0000-000000000002",
+                "request_id": "00000000-0000-0000-0000-000000000004",
+                "turn_no": 2, "provider_id": "codex", "status": status,
+                "error": { "code": "provider_failed", "message": "Out of credit." },
+                "effect_uncertain": false,
+                "routine": {
+                    "routine_id": routine, "name": "Inbox check",
+                    "due_at": "2026-12-01T09:00:00Z",
+                },
+            }],
+            "activity": { "phase": "idle", "active_turn_id": null, "queued_count": 0 },
+            "older_before_seq": null,
+            "routines": [{
+                "id": routine, "name": "Inbox check", "prompt": "Check.", "cron": "0 9 * * *",
+                "timezone": "UTC", "enabled": true, "next_run_at": null,
+                "updated_at": "2026-12-01T00:00:00Z", "failed_runs": 1,
+                "last_run": { "due_at": last, "status": "failed", "skip_reason": null,
+                    "turn_id": null, "error": null, "finished_at": null },
+            }],
+        }))
+        .unwrap();
+        else_client::model::Conversation::from_snapshot(snapshot).unwrap()
+    }
+
+    fn runs(conversation: &else_client::model::Conversation) -> Vec<ChatLine> {
+        let rows = conversation::rows(conversation);
+        let mut lines: Vec<ChatLine> = rows
+            .iter()
+            .map(|row| ChatLine {
+                key: row.key(),
+                ..ChatLine::default()
+            })
+            .collect();
+        mark_runs(&mut lines, &rows, conversation);
+        lines
+    }
+
+    #[test]
+    fn the_latest_failed_routine_run_shows_its_banner_with_retry_and_replies_lead_with_the_bot_once()
+     {
+        let lines = runs(&routine_chat("failed", "2026-12-01T09:00:00Z"));
+        let keys: Vec<_> = lines.iter().map(|l| l.key.as_str()).collect();
+        assert_eq!(
+            keys,
+            [
+                "00000000-0000-0000-0000-0000000000a1",
+                "00000000-0000-0000-0000-0000000000a2",
+                "00000000-0000-0000-0000-0000000000a3",
+                // The failed run's own line, keyed by its turn.
+                "00000000-0000-0000-0000-000000000002",
+            ]
+        );
+        let speaks: Vec<_> = lines.iter().map(|l| l.speaks).collect();
+        assert_eq!(speaks, [false, true, false, false]);
+        assert_eq!(
+            lines[3].routine,
+            Some(RoutineItem {
+                label: "Scheduled routine".into(),
+                name: "Inbox check".into(),
+                meta: stamp(utc("2026-12-01T09:00:00Z")),
+                retry: Some("00000000-0000-0000-0000-0000000000c1".into()),
+                retry_label: "Retry Inbox check now".into(),
+            })
+        );
+        assert!(lines[..3].iter().all(|l| l.routine.is_none()));
+    }
+
+    #[test]
+    fn an_older_failed_run_offers_no_retry() {
+        let lines = runs(&routine_chat("failed", "2026-12-02T09:00:00Z"));
+        let banner = lines[3].routine.as_ref().expect("the run's banner");
+        assert_eq!(banner.retry, None);
     }
 }

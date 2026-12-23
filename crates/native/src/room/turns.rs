@@ -142,6 +142,30 @@ impl Room {
         Ok(())
     }
 
+    /// Runs routine `routine` again now, from the banner of its latest
+    /// failed run: under the request ID the routine's own page retries it
+    /// with, until the server answered, so a repeat never queues a second
+    /// run. The bot's update brings the run.
+    pub async fn retry_routine(&self, routine: Uuid) -> Result<(), String> {
+        use crate::screens::routine;
+        let client = session::current()?.client.clone();
+        let request_id = routine::retry_id(routine);
+        match client.retry_routine(self.bot, routine, request_id).await {
+            Ok(_) => {
+                routine::retried(routine);
+                Ok(())
+            }
+            // Refused: the next press is a new request. Unknown: it repeats
+            // under this ID.
+            Err(error) => {
+                if !error.outcome_unknown() {
+                    routine::retried(routine);
+                }
+                Err(session::redact_keys(error.to_string()))
+            }
+        }
+    }
+
     /// Loads the page before the oldest loaded message.
     pub fn load_older(&self) {
         self.owner.run(|| session::load_older(self.bot, self.chat));

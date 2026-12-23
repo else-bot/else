@@ -178,6 +178,13 @@ impl Chats {
         room(parse_id(&bot, "bot")?)?.retry(turn, attempt as i64)
     }
 
+    /// Runs routine `routine` again now: "Retry" on the banner of its
+    /// latest failed run (`routine.retry`).
+    pub async fn retry_routine(bot: String, routine: String) -> Result<(), String> {
+        let routine = parse_id(&routine, "routine")?;
+        room(parse_id(&bot, "bot")?)?.retry_routine(routine).await
+    }
+
     /// Loads the page before the oldest loaded message.
     pub fn load_older(bot: String, _cx: &mut ModuleCx) -> Result<(), String> {
         room(parse_id(&bot, "bot")?)?.load_older();

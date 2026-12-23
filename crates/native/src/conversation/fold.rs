@@ -56,12 +56,16 @@ impl Unfolded {
     }
 }
 
-/// The turn a row belongs to.
-fn turn_of(row: &Row, conversation: &Conversation) -> Option<Uuid> {
+/// The turn a row belongs to. A note may be a turn's own status line,
+/// keyed by the turn.
+pub(crate) fn turn_of(row: &Row, conversation: &Conversation) -> Option<Uuid> {
     match row {
+        Row::Note { id, .. } => conversation
+            .item(*id)
+            .map(|item| item.turn_id)
+            .or_else(|| conversation.turn(*id).map(|turn| turn.id)),
         Row::Owner { id, .. }
         | Row::Bot { id, .. }
-        | Row::Note { id, .. }
         | Row::Rule { id, .. }
         | Row::Event(super::Event { id, .. }) => conversation.item(*id).map(|item| item.turn_id),
         Row::Exchange(exchange) => conversation.item(exchange.id).map(|item| item.turn_id),

@@ -15,6 +15,7 @@ import {
   Links,
   type MailItem,
   type OutcomeItem,
+  type RoutineItem,
   type UnsentItem,
 } from "else-native";
 import { AskCard } from "../cards/AskCard";
@@ -85,6 +86,10 @@ export function Line(props: { bot: string; line: ChatLine }) {
             </Text>
           </View>
         )}
+      </If>
+      <If when={props.line.routine}>{(run) => <RoutineBanner bot={props.bot} run={run()} />}</If>
+      <If when={props.line.fromTask}>
+        {(from) => <Text class="px-1 pt-1 text-xs text-muted-foreground">{from()}</Text>}
       </If>
       {() => {
         shape();
@@ -432,8 +437,19 @@ function BotMessage(props: { bot: string; line: ChatLine }) {
     }, REVEAL_AFTER_MS);
     return () => clearTimeout(timer);
   });
+  // The first of a run of its turn's replies reads under the bot's face
+  // and name, as in the GPUI app.
+  const speaker = () => (line().speaks ? bots().find((bot) => bot.id === props.bot) : undefined);
   return (
     <View class="w-full gap-1.5 py-2">
+      <If when={speaker()}>
+        {(bot) => (
+          <View class="flex-row items-center gap-1.5">
+            <BotAvatar shape={bot().avatarShape} color={bot().avatarColor} size={18} />
+            <Text class="text-[13px] font-semibold text-foreground">{bot().name}</Text>
+          </View>
+        )}
+      </If>
       <If when={line().files.length > 0}>
         <Files bot={props.bot} files={line().files} />
       </If>
@@ -466,6 +482,43 @@ function Gap(props: { bot: string; line: ChatLine }) {
         variant="ghost"
         onPress={() => Chats.loadGap(props.bot, props.line.id).catch(alertProblem("Couldn't load earlier messages"))}
       />
+    </View>
+  );
+}
+
+/** The line over a routine run's messages, as the GPUI app names the run:
+ * a press opens the routines in bot details; the latest failed run offers
+ * Retry, which runs the routine now and shows how it goes there. */
+function RoutineBanner(props: { bot: string; run: RoutineItem }) {
+  const run = () => props.run;
+  const retry = (routine: string) => {
+    setDetails(true);
+    Chats.retryRoutine(props.bot, routine).catch(alertProblem("Couldn't retry the routine"));
+  };
+  return (
+    <View class="flex-row items-center gap-1 pt-1">
+      <BaseButton
+        onPress={() => setDetails(true)}
+        accessibilityLabel={`${run().label} ${run().name}, ${run().meta}. View routines in bot details`}
+        class="flex-1 cursor-pointer flex-row items-center gap-2 rounded-(--radius) px-2 py-1.5 hover:bg-hover"
+      >
+        <Icon name="clock" tone="muted" size="xs" />
+        <Text class="text-xs text-muted-foreground">{run().label}</Text>
+        <Text class="line-clamp-1 shrink text-xs font-medium text-foreground">{run().name}</Text>
+        <View class="flex-1" />
+        <Text class="text-xs text-muted-foreground">{run().meta}</Text>
+      </BaseButton>
+      <If when={run().retry}>
+        {(routine) => (
+          <Button
+            label="Retry"
+            accessibilityLabel={run().retryLabel}
+            size="sm"
+            variant="ghost"
+            onPress={() => retry(routine())}
+          />
+        )}
+      </If>
     </View>
   );
 }
