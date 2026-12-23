@@ -2,13 +2,14 @@
 // left, the quick switcher and the server dialogs over it, and, while it
 // is mounted, the Dock badge and a notification per new reply on any
 // server. A notification's click opens its bot on its server.
-import { cleanup, effect, type JSX, untracked, View } from "nsh";
+import { cleanup, effect, type JSX, Text, untracked, View } from "nsh";
 import { Notifications } from "nsh";
 import { currentWindow, isAvailable } from "nsh/desktop";
 import { Servers } from "else-native";
 import { Desktop, Updates } from "else-native-desktop";
 import { follow } from "else-native/session";
-import { closeServerDialog, landPendingBot, openBot, serverDialog, servers } from "../servers";
+import { closeServerDialog, landPendingBot, openBot, openServer, serverDialog, servers } from "../servers";
+import { Button } from "../ui/Button";
 import { selected } from "../store";
 import { IconEditor } from "./IconEditor";
 import { QuickSwitcher } from "./QuickSwitcher";
@@ -36,10 +37,34 @@ export function ServerWindow(props: { children: JSX.Element }) {
   return (
     <View class="flex-1 flex-row" onKeyDown={onKeyDown} onKeyUp={onKeyUp}>
       <ServerRail />
-      <View class="flex-1">{props.children}</View>
+      <View class="flex-1">
+        <SwitchFailure />
+        <View class="flex-1">{props.children}</View>
+      </View>
       <QuickSwitcher />
       <ServerDialogs />
     </View>
+  );
+}
+
+/** Why the server a switch opened can't be reached, with Retry and the
+ * way back, as GPUI's strip over the shown server. */
+function SwitchFailure() {
+  const failure = follow(Servers.switchFailure(), null);
+  return (
+    <If when={failure()}>
+      {(now) => (
+        <View class="flex-row items-center gap-2 border-b border-border px-3 py-1.5" testID="switch-failure">
+          <Text class="min-w-0 flex-1 text-xs text-destructive">{now().message}</Text>
+          <Button label="Retry" size="sm" onPress={() => Servers.retrySwitch()} />
+          <If when={now().back}>
+            {(back) => (
+              <Button label={now().backLabel ?? "Switch back"} size="sm" variant="ghost" onPress={() => openServer(back())} />
+            )}
+          </If>
+        </View>
+      )}
+    </If>
   );
 }
 

@@ -120,6 +120,15 @@ pub fn switch(origin: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Ends the live connection's wait to reconnect: it tries again now.
+pub fn reconnect_now() {
+    if let Link::Connected(server) = link().get_untracked()
+        && let Some(live) = server.live.borrow().as_ref()
+    {
+        live.reconnect();
+    }
+}
+
 /// Opens the saved server at launch, without saving it again.
 pub fn resume(profile: Profile) -> Result<(), String> {
     let client = crate::api::connect(&profile)?;

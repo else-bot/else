@@ -41,6 +41,21 @@ use crate::session::{self, Link, LiveState};
 
 // ---- State on the engine thread ----
 
+/// The last switch of servers, until the server it opened goes live: a
+/// failure to reach it says so, with Retry and the way back.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Switched(Option<Switch>);
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Switch {
+    to: ServerId,
+    from: Option<ServerId>,
+}
+
+fn switched() -> Signal<Switched> {
+    global::<Switched>()
+}
+
 /// The registry as last read or written here.
 #[derive(Clone, Default, PartialEq)]
 struct Registry(ServerRegistry);
@@ -758,6 +773,42 @@ fn removal_refusal(active: bool, unsent: bool) -> Option<&'static str> {
     )
 }
 
+/// Why the server a switch opened can't be reached, with the way back.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct SwitchFailure {
+    /// "Can't reach Studio. Connection refused."
+    pub message: String,
+    /// The server switched from, to go back to.
+    pub back: Option<String>,
+    /// "Switch back to Home".
+    pub back_label: Option<String>,
+}
+
+/// The failure to show for `switch` while `active` is in use and its
+/// live connection is `live`; `name` names a saved server.
+fn switch_failure(
+    switch: Option<Switch>,
+    active: Option<ServerId>,
+    live: &LiveState,
+    name: impl Fn(ServerId) -> Option<String>,
+) -> Option<SwitchFailure> {
+    let switch = switch.filter(|switch| Some(switch.to) == active)?;
+    let error = match live {
+        LiveState::Offline(why) => why.clone(),
+        LiveState::Unauthorized => "The server rejected the saved owner token.".to_owned(),
+        LiveState::Connecting | LiveState::Live => return None,
+    };
+    let back = switch
+        .from
+        .filter(|from| *from != switch.to)
+        .and_then(|from| Some((from, name(from)?)));
+    Some(SwitchFailure {
+        message: format!("Can't reach {}. {error}", name(switch.to)?),
+        back: back.as_ref().map(|(id, _)| id.to_string()),
+        back_label: back.map(|(_, name)| format!("Switch back to {name}")),
+    })
+}
+
 /// `at` in local time, as a server row says when it was last seen.
 fn seen_words(at: chrono::DateTime<chrono::Utc>) -> String {
     at.with_timezone(&chrono::Local)
@@ -1097,6 +1148,12 @@ fn start() {
                 let _ = session::link().get();
                 untracked(reload);
             });
+            // A switch is done once its server goes live.
+            effect(|| {
+                if session::live_state().get() == LiveState::Live {
+                    untracked(|| switched().set(Switched(None)));
+                }
+            });
             // The server in use announces from its live list.
             effect(|| {
                 let bots = session::bots().get();
@@ -1165,6 +1222,34 @@ impl Servers {
         Ok(())
     }
 
+    /// Why the server a switch opened can't be reached, live; none once
+    /// it is live, or while it connects.
+    pub fn switch_failure(_cx: &mut ModuleCx) -> Memo<Option<SwitchFailure>> {
+        computed(|| {
+            let live = session::live_state().get();
+            let switch = switched().get().0;
+            let names = registry().with(|r| {
+                r.0.servers
+                    .iter()
+                    .map(|s| (s.id, s.name.clone()))
+                    .collect::<HashMap<_, _>>()
+            });
+            switch_failure(switch, active_id(), &live, |id| names.get(&id).cloned())
+        })
+    }
+
+    /// Tries the server a switch could not reach again now.
+    pub fn retry_switch(_cx: &mut ModuleCx) {
+        session::reconnect_now();
+        if let Some(id) = active_id() {
+            MONITORS.with(|m| {
+                if let Some(running) = m.borrow().get(&id) {
+                    running.handle.recheck();
+                }
+            });
+        }
+    }
+
     /// Switches to a saved server: it shows at once, with its last bot list
     /// while its own connection starts. The previous server's drafts stay
     /// in the app.
@@ -1176,7 +1261,9 @@ impl Servers {
         let saved = registry()
             .with_untracked(|r| r.0.find(id).cloned())
             .ok_or("This server is no longer saved here.")?;
+        let from = active_id();
         session::switch(saved.profile.origin.as_str())?;
+        switched().set(Switched(Some(Switch { to: id, from })));
         crate::tsx::reset_list_view();
         let seeded = observations().with_untracked(|o| o.0.get(&id).and_then(|e| e.list.clone()));
         if let Some(list) = seeded {
@@ -1671,6 +1758,48 @@ mod tests {
                 "This server has unsent drafts or pending messages. Open it and finish them before removing the connection."
             )
         );
+    }
+
+    #[test]
+    fn a_switch_that_cannot_reach_its_server_says_so_with_the_way_back() {
+        let (home, studio) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let name = |id: ServerId| Some(if id == home { "Home" } else { "Studio" }.to_owned());
+        let switch = Some(Switch {
+            to: studio,
+            from: Some(home),
+        });
+        let offline = LiveState::Offline("Connection refused.".into());
+        assert_eq!(
+            switch_failure(switch, Some(studio), &offline, name),
+            Some(SwitchFailure {
+                message: "Can't reach Studio. Connection refused.".into(),
+                back: Some(home.to_string()),
+                back_label: Some("Switch back to Home".into()),
+            })
+        );
+        // While it connects, once it is live, or once another server is
+        // in use, nothing shows.
+        assert_eq!(
+            switch_failure(switch, Some(studio), &LiveState::Connecting, name),
+            None
+        );
+        assert_eq!(
+            switch_failure(switch, Some(studio), &LiveState::Live, name),
+            None
+        );
+        assert_eq!(switch_failure(switch, Some(home), &offline, name), None);
+        assert_eq!(switch_failure(None, Some(studio), &offline, name), None);
+        // A first server has no way back.
+        let first = Some(Switch {
+            to: studio,
+            from: None,
+        });
+        let failure = switch_failure(first, Some(studio), &LiveState::Unauthorized, name).unwrap();
+        assert_eq!(
+            failure.message,
+            "Can't reach Studio. The server rejected the saved owner token."
+        );
+        assert_eq!((failure.back, failure.back_label), (None, None));
     }
 
     #[test]
