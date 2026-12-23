@@ -40,7 +40,9 @@ export function Select(props: {
           <Icon name="chevron-down" tone="muted" size="xs" />
         </View>
       }
-      popupClass={`max-h-72 min-w-[220px] rounded-(--radius) border border-border bg-popover p-1 ${popupShadow("shadow-lg")}`}
+      // NSH sizes the popup to its longest item; a cap keeps a long title
+      // from widening it across the window.
+      popupClass={`max-h-72 min-w-[220px] max-w-[360px] rounded-(--radius) border border-border bg-popover p-1 ${popupShadow("shadow-lg")}`}
       searchClass="mb-1 h-7 rounded-(--radius) border border-input bg-background px-2 text-[13px] text-foreground"
       itemClass="cursor-pointer rounded-[6px] px-2 py-1.5 text-[13px] text-popover-foreground hover:bg-hover selected:bg-selected"
     />
