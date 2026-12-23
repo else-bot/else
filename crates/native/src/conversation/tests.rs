@@ -632,3 +632,62 @@ fn a_stop_sent_here_says_stopping_while_its_turn_is_at_work() {
         StopButton::Ready
     );
 }
+
+#[test]
+fn a_renamed_routine_and_a_created_bot_are_event_lines_not_notes() {
+    let mut conversation = conversation();
+    let status = |n: u8, extra: serde_json::Value| {
+        let mut item = json!({
+            "id": format!("00000000-0000-0000-0000-0000000000e{n}"), "seq": 1 + i64::from(n),
+            "turn_id": TURN, "request_id": null, "kind": "status",
+            "text": "Plain words", "provider_id": null,
+        });
+        item.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        json!({ "event": "item.upsert", "data": { "item": item } })
+    };
+    let routine = "00000000-0000-0000-0000-0000000000f1";
+    let scout = "00000000-0000-0000-0000-0000000000f2";
+    apply(
+        &mut conversation,
+        5,
+        status(
+            1,
+            json!({ "routine_update": { "routine_id": routine, "name": "Inbox check" } }),
+        ),
+    );
+    apply(
+        &mut conversation,
+        6,
+        status(
+            2,
+            json!({ "bot_created": {
+                "bot_id": scout, "name": "Scout", "creator_bot_id": routine,
+                "creator_name": "Ada", "purpose": "Watches the inbox.",
+            }}),
+        ),
+    );
+    let rows = rows(&conversation);
+    assert_eq!(
+        rows[1..],
+        [
+            Row::Event(Event {
+                id: "00000000-0000-0000-0000-0000000000e1".parse().unwrap(),
+                change: Change::RoutineUpdated {
+                    name: "Inbox check".into()
+                },
+            }),
+            Row::Event(Event {
+                id: "00000000-0000-0000-0000-0000000000e2".parse().unwrap(),
+                change: Change::BotCreated(else_wire::items::BotCreated {
+                    bot_id: scout.parse().unwrap(),
+                    name: "Scout".into(),
+                    creator_bot_id: routine.parse().unwrap(),
+                    creator_name: "Ada".into(),
+                    purpose: "Watches the inbox.".into(),
+                }),
+            }),
+        ]
+    );
+}

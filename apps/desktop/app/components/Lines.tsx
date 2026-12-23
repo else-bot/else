@@ -21,7 +21,7 @@ import { AskCard } from "../cards/AskCard";
 import { DraftReceipt } from "../cards/DraftReceipt";
 import { Receipt } from "../cards/Receipt";
 import { keptDraft } from "../drafts";
-import { focusComposer, select } from "../store";
+import { focusComposer, select, setDetails } from "../store";
 import { bots } from "else-native/session";
 import { Button, IconButton } from "../ui/Button";
 import { alertProblem } from "../ui/Dialog";
@@ -76,6 +76,16 @@ export function Line(props: { bot: string; line: ChatLine }) {
   const shape = computed(() => `${kind()}:${props.line.key}`);
   return (
     <View>
+      {/* The first line of each day names it, as the GPUI app does. */}
+      <If when={props.line.day}>
+        {(day) => (
+          <View class="items-center pt-4 pb-2">
+            <Text role="header" class="text-xs text-faint-foreground">
+              {day()}
+            </Text>
+          </View>
+        )}
+      </If>
       {() => {
         shape();
         switch (kind()) {
@@ -107,6 +117,8 @@ export function Line(props: { bot: string; line: ChatLine }) {
             return <Exchange exchange={props.line.exchange!} />;
           case "rule":
             return <RuleChange bot={props.bot} line={props.line} />;
+          case "event":
+            return <EventLine line={props.line} />;
           case "mail":
             return <Mail mails={props.line.mails} />;
           case "ask":
@@ -198,6 +210,7 @@ function OwnerMessage(props: { bot: string; line: ChatLine }) {
           </Text>
         </View>
       </If>
+      <If when={line().time}>{(time) => <Text class="text-xs text-faint-foreground">{time()}</Text>}</If>
       <If when={line().outcome}>{(outcome) => <Outcome bot={props.bot} outcome={outcome()} />}</If>
       <If when={line().unsent}>{(unsent) => <Unsent bot={props.bot} unsent={unsent()} />}</If>
     </View>
@@ -438,6 +451,7 @@ function BotMessage(props: { bot: string; line: ChatLine }) {
           </Text>
         )}
       </If>
+      <If when={line().time}>{(time) => <Text class="text-xs text-faint-foreground">{time()}</Text>}</If>
     </View>
   );
 }
@@ -636,6 +650,67 @@ function RuleChange(props: { bot: string; line: ChatLine }) {
         variant="ghost"
         onPress={() => viewRuleChange(props.bot, line().version ?? 0)}
       />
+    </View>
+  );
+}
+
+/** A change the bot made, on one line: "Updated routine · Inbox check"
+ * with View (the routines in bot details), or "Created bot · Scout" with
+ * Details (who made it and why) and Open chat. */
+function EventLine(props: { line: ChatLine }) {
+  const event = () => props.line.event!;
+  const open = signal(false);
+  // The new bot's face while it exists, as the GPUI app leads the line.
+  const face = () => bots().find((bot) => bot.id === event().bot);
+  return (
+    <View class="gap-1">
+      <View class="min-h-7 flex-row items-center gap-2 px-1">
+        <If
+          when={face()}
+          else={<Icon name={event().action === "routines" ? "clock" : "users"} tone="faint" size="xs" />}
+        >
+          {(bot) => <BotAvatar shape={bot().avatarShape} color={bot().avatarColor} size={18} />}
+        </If>
+        <Text class="shrink-0 text-[13px] text-muted-foreground">{event().verb}</Text>
+        <Text class="line-clamp-1 flex-1 text-[13px] font-medium text-foreground">{event().name}</Text>
+        <If when={event().action === "routines"}>
+          <Button
+            label="View"
+            accessibilityLabel="View routines in bot details"
+            size="sm"
+            variant="ghost"
+            onPress={() => setDetails(true)}
+          />
+        </If>
+        <If when={event().action === "bot"}>
+          <Button
+            label="Details"
+            accessibilityLabel={open() ? "Hide created bot details" : "Show created bot details"}
+            size="sm"
+            variant="ghost"
+            onPress={() => open.update((now) => !now)}
+          />
+          <If when={event().bot}>
+            {(bot) => (
+              <Button
+                label="Open chat"
+                accessibilityLabel={`Open chat with ${event().name}`}
+                size="sm"
+                variant="ghost"
+                onPress={() => select(bot())}
+              />
+            )}
+          </If>
+        </If>
+      </View>
+      <If when={open()}>
+        <View class="gap-2 px-4 pb-2">
+          <If when={event().creator}>{(by) => <Text class="text-xs text-muted-foreground">{by()}</Text>}</If>
+          <If when={event().purpose}>
+            {(purpose) => <Text class="select-text text-sm text-foreground">{purpose()}</Text>}
+          </If>
+        </View>
+      </If>
     </View>
   );
 }

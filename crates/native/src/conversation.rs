@@ -60,6 +60,8 @@ pub enum Row {
     },
     /// A receipt or notice, centered and quiet.
     Note { id: Uuid, text: String },
+    /// The bot renamed a routine, or created a bot.
+    Event(Event),
     /// The bot changed one of its rules.
     Rule {
         id: Uuid,
@@ -81,6 +83,21 @@ pub enum Row {
         /// Their messages show below it.
         open: bool,
     },
+}
+
+/// A change the bot made, as one line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Event {
+    pub id: Uuid,
+    pub change: Change,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Change {
+    /// It renamed a routine (`routine_update`).
+    RoutineUpdated { name: String },
+    /// It created a bot (`bot_created`).
+    BotCreated(else_wire::items::BotCreated),
 }
 
 /// One side of a task between bots, as a card.
@@ -241,7 +258,8 @@ impl Row {
             Self::Owner { id, .. }
             | Self::Bot { id, .. }
             | Self::Note { id, .. }
-            | Self::Rule { id, .. } => id.to_string(),
+            | Self::Rule { id, .. }
+            | Self::Event(Event { id, .. }) => id.to_string(),
             Self::Exchange(exchange) => exchange.id.to_string(),
             Self::Mail { turn, .. } => format!("mail-{turn}"),
             Self::Gap { above, .. } => format!("gap-{above}"),
@@ -375,6 +393,18 @@ pub fn rows(conversation: &Conversation) -> Vec<Row> {
                         activity: exchange::activity(item, conversation),
                         owner_line: exchange::owner_line(item),
                     })));
+                } else if let Some(update) = &item.routine_update {
+                    rows.push(Row::Event(Event {
+                        id: item.id,
+                        change: Change::RoutineUpdated {
+                            name: update.name.clone(),
+                        },
+                    }));
+                } else if let Some(created) = &item.bot_created {
+                    rows.push(Row::Event(Event {
+                        id: item.id,
+                        change: Change::BotCreated(created.clone()),
+                    }));
                 } else if let Some(update) = &item.rules_update {
                     rows.push(Row::Rule {
                         id: item.id,

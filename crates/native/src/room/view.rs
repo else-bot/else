@@ -90,6 +90,25 @@ pub struct UnsentItem {
     pub switch_model: bool,
 }
 
+/// A change the bot made, as one line: "Updated routine · Inbox check ·
+/// View" or "Created bot · Scout · Details · Open chat".
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct EventItem {
+    /// "Updated routine" or "Created bot".
+    pub verb: String,
+    /// The routine's or the new bot's name.
+    pub name: String,
+    /// `"routines"`: View opens the routines in bot details; `"bot"`:
+    /// Details shows who made it and why.
+    pub action: String,
+    /// The bot created, while it exists: Open chat opens it.
+    pub bot: Option<String>,
+    /// "Created by Ada".
+    pub creator: Option<String>,
+    /// What the new bot is for.
+    pub purpose: Option<String>,
+}
+
 /// Work handed between bots.
 #[derive(Debug, Clone, Default, PartialEq, JsObject)]
 pub struct ExchangeItem {
@@ -190,6 +209,8 @@ pub struct ChatLine {
     pub unsent: Option<UnsentItem>,
     /// An exchange line's card.
     pub exchange: Option<ExchangeItem>,
+    /// An event line's change (`"event"`).
+    pub event: Option<EventItem>,
     /// A mail line's emails.
     pub mails: Vec<MailItem>,
     /// An ask line's card.
@@ -209,6 +230,12 @@ pub struct ChatLine {
     pub receipt: Option<super::cards::ReceiptItem>,
     /// A note line of a settled draft: the receipt the desktop folds it to.
     pub draft_receipt: Option<super::cards::DraftReceiptItem>,
+    /// The day it starts ("Today", "Yesterday", "Thursday, 29 October"),
+    /// on the first line of each day, which a separator above it names.
+    pub day: Option<String>,
+    /// The time under a message ("09:05"): the last of messages less
+    /// than five minutes apart carries it.
+    pub time: Option<String>,
 }
 
 /// The composer's state.
@@ -367,6 +394,36 @@ fn exchange_item(exchange: &conversation::Exchange, me: (&str, &str)) -> Exchang
     }
 }
 
+/// An event line's words and actions, with the bots' names as the list
+/// has them now.
+fn event_item(event: &conversation::Event, registry: &else_client::mention::Registry) -> EventItem {
+    use conversation::Change;
+    match &event.change {
+        Change::RoutineUpdated { name } => EventItem {
+            verb: "Updated routine".into(),
+            name: name.clone(),
+            action: "routines".into(),
+            ..EventItem::default()
+        },
+        Change::BotCreated(created) => {
+            let now = registry.name(created.bot_id);
+            EventItem {
+                verb: "Created bot".into(),
+                name: now.unwrap_or(&created.name).to_owned(),
+                action: "bot".into(),
+                bot: now.map(|_| created.bot_id.to_string()),
+                creator: Some(format!(
+                    "Created by {}",
+                    registry
+                        .name(created.creator_bot_id)
+                        .unwrap_or(&created.creator_name)
+                )),
+                purpose: Some(created.purpose.clone()).filter(|p| !p.trim().is_empty()),
+            }
+        }
+    }
+}
+
 /// What a rule line says the bot did.
 fn rule_change(change: else_wire::rules::RuleChange) -> &'static str {
     use else_wire::rules::RuleChange;
@@ -436,6 +493,133 @@ where
         at.format("%-d %b, %H:%M").to_string()
     } else {
         at.format("%-d %b %Y, %H:%M").to_string()
+    }
+}
+
+/// Messages less than this apart on one day share one time, the last's.
+const BURST_GAP: chrono::TimeDelta = chrono::TimeDelta::minutes(5);
+
+/// When a transcript line was written, and whether it is a message of the
+/// owner or the bot, which carries the time under it.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Timed {
+    message: bool,
+    at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// When `row` was written. A routine run's messages read under its line,
+/// which dates it, and carry no time of their own.
+fn timed(row: &Row, conversation: &Conversation) -> Timed {
+    let item_at = |id: &uuid::Uuid| conversation.item(*id).and_then(|item| item.created_at);
+    let routine = |id: &uuid::Uuid| {
+        conversation
+            .item(*id)
+            .and_then(|item| conversation.turn(item.turn_id))
+            .is_some_and(|turn| turn.routine.is_some())
+    };
+    match row {
+        Row::Owner { id, .. } | Row::Bot { id, .. } => Timed {
+            message: !routine(id),
+            at: item_at(id),
+        },
+        Row::Note { id, .. }
+        | Row::Rule { id, .. }
+        | Row::Event(conversation::Event { id, .. }) => Timed {
+            message: false,
+            at: item_at(id),
+        },
+        Row::Exchange(exchange) => Timed {
+            message: false,
+            at: item_at(&exchange.id),
+        },
+        Row::Quiet { runs, .. } => Timed {
+            message: false,
+            at: runs
+                .first()
+                .and_then(|turn| Some(conversation.turn(*turn)?.routine.as_ref()?.due_at)),
+        },
+        Row::Mail { .. } | Row::Gap { .. } => Timed::default(),
+    }
+}
+
+/// The time each message carries: messages from either side less than
+/// [`BURST_GAP`] apart on one local day share the last one's.
+fn burst_tails<Tz: chrono::TimeZone>(
+    lines: &[Timed],
+    zone: &Tz,
+) -> Vec<Option<chrono::DateTime<chrono::Utc>>> {
+    let joins = |a: Timed, b: Timed| match (a.at, b.at) {
+        (Some(at), Some(next)) if a.message && b.message => {
+            let gap = next - at;
+            gap >= chrono::TimeDelta::zero()
+                && gap < BURST_GAP
+                && at.with_timezone(zone).date_naive() == next.with_timezone(zone).date_naive()
+        }
+        _ => false,
+    };
+    lines
+        .iter()
+        .enumerate()
+        .map(|(ix, &line)| {
+            let joined = lines.get(ix + 1).is_some_and(|&next| joins(line, next));
+            line.at.filter(|_| line.message && !joined)
+        })
+        .collect()
+}
+
+/// The first dated line of each local day, which names the day.
+fn day_starts<Tz: chrono::TimeZone>(
+    lines: &[Timed],
+    zone: &Tz,
+) -> Vec<Option<chrono::DateTime<chrono::Utc>>> {
+    let mut last = None;
+    lines
+        .iter()
+        .map(|line| {
+            let at = line.at?;
+            let date = at.with_timezone(zone).date_naive();
+            (last != Some(date)).then(|| {
+                last = Some(date);
+                at
+            })
+        })
+        .collect()
+}
+
+/// A day separator's words: "Today", "Yesterday", "Thursday, 29 October",
+/// or "29 October 2025" in another year.
+fn day_label_in<Tz: chrono::TimeZone>(
+    at: chrono::DateTime<chrono::Utc>,
+    now: chrono::DateTime<Tz>,
+) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    use chrono::Datelike as _;
+    let at = at.with_timezone(&now.timezone());
+    match (now.date_naive() - at.date_naive()).num_days() {
+        0 => "Today".to_owned(),
+        1 => "Yesterday".to_owned(),
+        _ if at.year() == now.year() => at.format("%A, %-d %B").to_string(),
+        _ => at.format("%-d %B %Y").to_string(),
+    }
+}
+
+/// Puts each line's day separator and the time under it, for the lines
+/// `timed` dates, as seen at `now`.
+fn mark_times<Tz: chrono::TimeZone>(
+    lines: &mut [ChatLine],
+    timed: &[Timed],
+    now: chrono::DateTime<Tz>,
+) where
+    Tz::Offset: std::fmt::Display,
+{
+    let zone = now.timezone();
+    let tails = burst_tails(timed, &zone);
+    let days = day_starts(timed, &zone);
+    for ((line, tail), day) in lines.iter_mut().zip(tails).zip(days) {
+        line.time = tail.map(|at| at.with_timezone(&zone).format("%H:%M").to_string());
+        line.day = day.map(|at| day_label_in(at, now.clone()));
     }
 }
 
@@ -520,6 +704,13 @@ fn line(
                 .undone_at
                 .map(|at| format!("Undone · {}", rule_when(at, chrono::Local::now())))
                 .unwrap_or_default();
+        }
+        Row::Event(event) => {
+            out.kind = "event".into();
+            out.id = event.id.to_string();
+            let item = event_item(event, registry);
+            out.text = format!("{} · {}", item.verb, item.name);
+            out.event = Some(item);
         }
         Row::Note { id, text } => {
             out.kind = "note".into();
@@ -669,7 +860,8 @@ impl Room {
                             rows.iter()
                                 .map(|row| line(row, me, &registry, &room, conversation)),
                         );
-                        mark_reading(&mut lines, &rows, conversation, room.reading.get());
+                        let mut times: Vec<Timed> =
+                            rows.iter().map(|row| timed(row, conversation)).collect();
                         let asks = conversation::asks(conversation);
                         let waiting = !asks.is_empty();
                         lines.extend(asks.iter().map(|ask| ChatLine {
@@ -678,16 +870,29 @@ impl Room {
                             ask: Some(room.card_item(ask)),
                             ..ChatLine::default()
                         }));
+                        times.resize(lines.len(), Timed::default());
                         // The owner's messages not confirmed yet, newest last;
                         // one the chat holds already is confirmed.
                         super::sends::outbox().with(|o| {
-                            lines.extend(
-                                o.of(room.bot)
-                                    .iter()
-                                    .filter(|u| !conversation.has_request(u.request_id))
-                                    .map(|u| unsent_line(u, &registry)),
-                            );
+                            for unsent in o
+                                .of(room.bot)
+                                .iter()
+                                .filter(|u| !conversation.has_request(u.request_id))
+                            {
+                                lines.push(unsent_line(unsent, &registry));
+                                times.push(Timed {
+                                    // A refused one is not a message, nor one
+                                    // that failed (its status says so).
+                                    message: matches!(
+                                        unsent.delivery(),
+                                        Delivery::Sending | Delivery::Checking { .. }
+                                    ),
+                                    at: Some(unsent.sent_at),
+                                });
+                            }
                         });
+                        mark_times(&mut lines, &times, chrono::Local::now());
+                        mark_reading(&mut lines, &rows, conversation, room.reading.get());
                         if conversation::thinking(conversation) && !waiting {
                             lines.push(ChatLine {
                                 key: "typing".into(),
@@ -912,5 +1117,120 @@ mod tests {
         let short = folded(&long).unwrap();
         assert!(short.ends_with("word…"), "{short}");
         assert!(short.chars().count() <= FOLDED + 1);
+    }
+
+    fn utc(at: &str) -> chrono::DateTime<chrono::Utc> {
+        at.parse().unwrap()
+    }
+
+    #[test]
+    fn a_day_separator_names_today_yesterday_the_weekday_or_the_year() {
+        let now = utc("2026-11-04T12:00:00Z");
+        assert_eq!(day_label_in(utc("2026-11-04T08:00:00Z"), now), "Today");
+        assert_eq!(day_label_in(utc("2026-11-03T21:30:00Z"), now), "Yesterday");
+        assert_eq!(
+            day_label_in(utc("2026-10-29T10:00:00Z"), now),
+            "Thursday, 29 October"
+        );
+        assert_eq!(
+            day_label_in(utc("2025-10-29T10:00:00Z"), now),
+            "29 October 2025"
+        );
+    }
+
+    fn message(at: &str) -> Timed {
+        Timed {
+            message: true,
+            at: Some(utc(at)),
+        }
+    }
+
+    #[test]
+    fn messages_close_together_share_the_last_ones_time_and_each_day_is_named_once() {
+        let timed = [
+            message("2026-11-03T09:00:00Z"),
+            message("2026-11-03T09:04:00Z"),
+            // Five minutes on: a time of its own.
+            message("2026-11-03T09:09:00Z"),
+            // Not a message: no time, but it breaks the run.
+            Timed {
+                message: false,
+                at: Some(utc("2026-11-03T09:10:00Z")),
+            },
+            message("2026-11-03T09:11:00Z"),
+            // A minute later, but the next day.
+            message("2026-11-03T23:59:30Z"),
+            message("2026-11-04T00:00:10Z"),
+            Timed::default(),
+        ];
+        let mut lines = vec![ChatLine::default(); timed.len()];
+        mark_times(&mut lines, &timed, utc("2026-11-04T12:00:00Z"));
+        let times: Vec<_> = lines.iter().map(|l| l.time.as_deref()).collect();
+        assert_eq!(
+            times,
+            [
+                None,
+                Some("09:04"),
+                Some("09:09"),
+                None,
+                Some("09:11"),
+                Some("23:59"),
+                Some("00:00"),
+                None
+            ]
+        );
+        let days: Vec<_> = lines.iter().map(|l| l.day.as_deref()).collect();
+        assert_eq!(
+            days,
+            [
+                Some("Yesterday"),
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some("Today"),
+                None
+            ]
+        );
+    }
+
+    #[test]
+    fn a_created_bot_opens_while_it_exists_and_reads_its_current_names() {
+        use else_wire::items::BotCreated;
+        let (scout, ada) = (uuid::Uuid::from_u128(1), uuid::Uuid::from_u128(2));
+        let event = conversation::Event {
+            id: uuid::Uuid::from_u128(9),
+            change: conversation::Change::BotCreated(BotCreated {
+                bot_id: scout,
+                name: "Scout".into(),
+                creator_bot_id: ada,
+                creator_name: "Ada".into(),
+                purpose: "Watches the inbox.".into(),
+            }),
+        };
+        let gone = event_item(&event, &else_client::mention::Registry::default());
+        assert_eq!(
+            gone,
+            EventItem {
+                verb: "Created bot".into(),
+                name: "Scout".into(),
+                action: "bot".into(),
+                bot: None,
+                creator: Some("Created by Ada".into()),
+                purpose: Some("Watches the inbox.".into()),
+            }
+        );
+        let renamed = |id, name: &str| -> else_wire::bots::Bot {
+            serde_json::from_value(json!({
+                "id": id, "name": name, "avatar": {"shape": "star", "color": "green"},
+            }))
+            .unwrap()
+        };
+        let bots = [renamed(scout, "Scout 2"), renamed(ada, "Ada L")];
+        let live = event_item(&event, &else_client::mention::Registry::new(&bots));
+        assert_eq!(live.name, "Scout 2");
+        assert_eq!(live.bot, Some(scout.to_string()));
+        assert_eq!(live.creator.as_deref(), Some("Created by Ada L"));
     }
 }

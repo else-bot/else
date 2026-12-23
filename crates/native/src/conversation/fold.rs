@@ -62,7 +62,8 @@ fn turn_of(row: &Row, conversation: &Conversation) -> Option<Uuid> {
         Row::Owner { id, .. }
         | Row::Bot { id, .. }
         | Row::Note { id, .. }
-        | Row::Rule { id, .. } => conversation.item(*id).map(|item| item.turn_id),
+        | Row::Rule { id, .. }
+        | Row::Event(super::Event { id, .. }) => conversation.item(*id).map(|item| item.turn_id),
         Row::Exchange(exchange) => conversation.item(exchange.id).map(|item| item.turn_id),
         Row::Mail { turn, .. } => Some(*turn),
         Row::Gap { .. } | Row::Quiet { .. } => None,

@@ -37,6 +37,7 @@ export function Line(props: { bot: string; line: ChatLine }) {
               </WithMenu>
             );
           case "rule":
+          case "event":
           case "note":
             return (
               <View class="items-center px-6 py-2">
