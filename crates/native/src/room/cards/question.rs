@@ -1,8 +1,10 @@
 //! A question's card: its choices, and the answer that settles it.
 
+use else_client::request::Request;
 use else_wire::questions::{Question, QuestionAnswer, QuestionKind};
 use nsh_core::prelude::*;
 
+use super::approval::{self, ApprovalCard};
 use super::{AskItem, CardOp, CardState};
 use crate::conversation::{Ask, AskKey};
 use crate::room::Room;
@@ -35,6 +37,8 @@ pub struct WriteIn {
 pub struct QuestionCard {
     /// What the bot adds under its question.
     pub context: Option<String>,
+    /// The context as Markdown, when its light markup formats.
+    pub context_markdown: Option<String>,
     /// Its choices.
     pub choices: Vec<ChoiceItem>,
     /// Several may be picked, then Submit.
@@ -46,7 +50,13 @@ pub struct QuestionCard {
     pub write_in: Option<WriteIn>,
     /// The card's footer: how to answer it.
     pub hint: String,
+    /// An approval's card, as the desktop draws it.
+    pub approval_card: Option<ApprovalCard>,
 }
+
+/// What the owner did on a question's card so far: the approval scope
+/// picked, whether its whole context shows, and its answer in flight.
+pub(super) type Picked<'a> = (Option<&'a str>, bool, &'a Request<CardOp>);
 
 /// The letter a row with choice `id` leads with.
 fn letter(id: &str) -> String {
@@ -86,7 +96,8 @@ fn hint(question: &Question, bot: &str) -> String {
     }
 }
 
-pub(super) fn show(item: &mut AskItem, question: &Question, bot: &str) {
+pub(super) fn show(item: &mut AskItem, question: &Question, bot: &str, picked: Picked) {
+    let (scope, expanded, request) = picked;
     let approval = question.kind != QuestionKind::Choice;
     item.kind = "question".into();
     item.id = question.id.to_string();
@@ -99,6 +110,7 @@ pub(super) fn show(item: &mut AskItem, question: &Question, bot: &str) {
     item.title = question.title.clone();
     item.question = Some(QuestionCard {
         context: question.context.clone().filter(|c| !c.trim().is_empty()),
+        context_markdown: approval::context(question).and_then(|c| c.markdown),
         choices: question
             .choices
             .iter()
@@ -126,6 +138,7 @@ pub(super) fn show(item: &mut AskItem, question: &Question, bot: &str) {
         } else {
             hint(question, bot)
         },
+        approval_card: approval.then(|| approval::card(question, bot, scope, expanded, request)),
     });
 }
 
@@ -133,7 +146,7 @@ impl Room {
     /// Answers a question with the choices picked (one, unless it takes
     /// several).
     pub fn answer_question(&self, key: AskKey, choices: Vec<String>) -> Result<(), String> {
-        let (Ask::Question(question), CardState::Plain { request }) = self.card(key)? else {
+        let (Ask::Question(question), CardState::Question { request, .. }) = self.card(key)? else {
             return Err("This card is not a question.".into());
         };
         let answer = if question.multiple {
@@ -147,6 +160,27 @@ impl Room {
             self.bot,
             || {},
         )
+    }
+
+    /// Picks how long an approval lasts; ignored while its answer is under
+    /// way.
+    pub fn choose_approval_scope(&self, key: AskKey, choice: String) -> Result<(), String> {
+        let (Ask::Question(_), CardState::Question { request, scope, .. }) = self.card(key)? else {
+            return Err("This card is not a question.".into());
+        };
+        if !request.with(Request::busy) {
+            scope.set(Some(choice));
+        }
+        Ok(())
+    }
+
+    /// Shows a long approval's whole context, or only its first lines again.
+    pub fn toggle_question_details(&self, key: AskKey) -> Result<(), String> {
+        let (Ask::Question(_), CardState::Question { expanded, .. }) = self.card(key)? else {
+            return Err("This card is not a question.".into());
+        };
+        expanded.update(|open| *open = !*open);
+        Ok(())
     }
 }
 
@@ -168,7 +202,12 @@ mod tests {
 
     fn card(question: &Question) -> QuestionCard {
         let mut item = AskItem::default();
-        show(&mut item, question, "Research");
+        show(
+            &mut item,
+            question,
+            "Research",
+            (None, false, &Request::Idle),
+        );
         item.question.unwrap()
     }
 

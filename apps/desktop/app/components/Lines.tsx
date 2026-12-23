@@ -9,6 +9,7 @@ import { isAvailable, type MenuItem } from "nsh/desktop";
 import { showMenu } from "../ui/ContextMenu";
 import { BotAvatar, type ChatLine, Chats, type ExchangeItem, Links, type MailItem, type OutcomeItem } from "else-native";
 import { AskCard } from "../cards/AskCard";
+import { Receipt } from "../cards/Receipt";
 import { focusComposer, select } from "../store";
 import { bots } from "else-native/session";
 import { Button, IconButton } from "../ui/Button";
@@ -80,7 +81,9 @@ export function Line(props: { bot: string; line: ChatLine }) {
               </Hoverable>
             );
           case "note":
-            return (
+            return props.line.receipt ? (
+              <Receipt receipt={props.line.receipt} />
+            ) : (
               <View class="items-center py-2">
                 <Text class="text-center text-xs leading-4 text-muted-foreground">{props.line.text}</Text>
               </View>

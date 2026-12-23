@@ -303,6 +303,25 @@ impl Cards {
         room(parse_id(&bot, "bot")?)?.answer_question(card_key(&key)?, choices)
     }
 
+    /// Picks how long an approval card's approval lasts.
+    pub fn choose_approval_scope(
+        bot: String,
+        key: String,
+        choice: String,
+        _cx: &mut ModuleCx,
+    ) -> Result<(), String> {
+        room(parse_id(&bot, "bot")?)?.choose_approval_scope(card_key(&key)?, choice)
+    }
+
+    /// Shows an approval card's whole context, or its first lines again.
+    pub fn toggle_question_details(
+        bot: String,
+        key: String,
+        _cx: &mut ModuleCx,
+    ) -> Result<(), String> {
+        room(parse_id(&bot, "bot")?)?.toggle_question_details(card_key(&key)?)
+    }
+
     /// Sends a draft card's draft as it is shown: approves it, or once its
     /// turn has ended asks the bot in the chat to send it. Confirm first.
     pub fn send_draft(

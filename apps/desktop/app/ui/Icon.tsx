@@ -8,6 +8,7 @@ import lockKeyhole from "../../assets/icons/lock-keyhole.svg";
 import settings from "../../assets/icons/settings.svg";
 import bellOff from "../../assets/icons/bell-off.svg";
 import check from "../../assets/icons/check.svg";
+import circleOff from "../../assets/icons/circle-off.svg";
 import chevronDown from "../../assets/icons/chevron-down.svg";
 import chevronUp from "../../assets/icons/chevron-up.svg";
 import ellipsis from "../../assets/icons/ellipsis.svg";
@@ -67,6 +68,8 @@ const ICONS = {
   "arrow-up": arrowUp,
   "bell-off": bellOff,
   check,
+  // A settled card that granted nothing.
+  "circle-off": circleOff,
   "chevron-down": chevronDown,
   "chevron-up": chevronUp,
   // A row's actions menu (Details: a routine's).

@@ -2,8 +2,10 @@
 // connection and social cards): its frame, its heading, why its last
 // request failed, and its buttons.
 import { type JSX, Text, View } from "nsh";
+import { TextView } from "nsh/base";
 import { Button, type ButtonVariant } from "../ui/Button";
-import type { AskItem } from "else-native";
+import { Icon, type IconName } from "../ui/Icon";
+import type { AskItem, ContextItem } from "else-native";
 
 /** A card's frame: a raised, rounded panel with a hairline edge. */
 export function Frame(props: { children: JSX.Element }) {
@@ -46,5 +48,59 @@ export function CardButton(props: { label: string; fill: Fill; enabled?: boolean
       disabled={props.enabled === false}
       onPress={props.onPress}
     />
+  );
+}
+
+/** An action card's heading, as the GPUI card draws it: its icon inline
+ * with the title, what it acts on under it, and a tag for a fact nothing
+ * else on screen says ("Hard to undo"). */
+export function Heading(props: { icon: IconName; title: string; source?: string; tag?: string }) {
+  return (
+    <View class="flex-row items-start gap-3">
+      <View class="h-[22px] justify-center">
+        <Icon name={props.icon} tone="muted" size="md" />
+      </View>
+      <View class="flex-1 gap-0.5">
+        <Text class="text-[15px] leading-[22px] font-semibold text-foreground">{props.title}</Text>
+        <If when={props.source}>
+          {(source) => <Text class="text-[13px] leading-5 text-muted-foreground">{source()}</Text>}
+        </If>
+      </View>
+      <If when={props.tag}>
+        {(tag) => (
+          <View class="rounded-(--radius) bg-warning/10 px-2 py-0.5">
+            <Text class="text-xs text-warning">{tag()}</Text>
+          </View>
+        )}
+      </If>
+    </View>
+  );
+}
+
+/** Quiet helper text inside a card. */
+export function Note(props: { text: string }) {
+  return <Text class="text-xs leading-[18px] text-muted-foreground">{props.text}</Text>;
+}
+
+/** How a card's formatted context looks: code on a quiet fill, as in replies. */
+const contextClasses = {
+  root: "gap-2",
+  codeBlock: "rounded-(--radius) bg-muted",
+  codeBlockCode: "px-3 py-2.5 text-[13px] leading-5",
+};
+
+/** A card's context: formatted when its light markup allows, else its exact
+ * characters. */
+export function CardContext(props: { context: ContextItem; muted?: boolean }) {
+  const tone = () => (props.muted ? "text-muted-foreground" : "text-foreground");
+  return (
+    <If
+      when={props.context.markdown}
+      else={<Text class={`select-text text-sm leading-[21px] ${tone()}`}>{props.context.text}</Text>}
+    >
+      {(markdown) => (
+        <TextView markdown={markdown()} selectable classes={contextClasses} class={`w-full text-sm leading-[21px] ${tone()}`} />
+      )}
+    </If>
   );
 }

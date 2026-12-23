@@ -1,0 +1,55 @@
+// A choice card and a receipt, for `AskCard.test.tsx`: Tick sends the card
+// again as a live update does, with new objects of the same choices.
+import { mount, signal, View } from "nsh";
+import { Button as BaseButton } from "nsh/base";
+import { Window } from "nsh/desktop";
+import type { AskItem } from "else-native";
+import { AskCard } from "./AskCard";
+import { Receipt } from "./Receipt";
+
+const ask = (tick: number): AskItem =>
+  ({
+    kind: "question",
+    id: "q1",
+    key: "question:q1",
+    eyebrow: "QUESTION",
+    title: `Which format? (${tick})`,
+    busy: false,
+    accepted: false,
+    saves: 0,
+    question: {
+      context: null,
+      contextMarkdown: null,
+      choices: [
+        { id: "a", label: "Plain text", fill: "plain", letter: "A" },
+        { id: "b", label: "HTML digest", fill: "plain", letter: "B" },
+      ],
+      multiple: false,
+      approval: false,
+      writeIn: { letter: "C", placeholder: "Type your own answer" },
+      hint: "Choose an answer or type your own. Sending a new message skips this.",
+      approvalCard: null,
+    },
+  }) as unknown as AskItem;
+
+const tick = signal(0);
+
+mount(() => (
+  <Window id="main" title="Cards" defaultSize={{ width: 640, height: 640 }}>
+    {() => (
+      <View class="flex-1 gap-4 bg-background p-6">
+        <AskCard bot="00000000-0000-0000-0000-000000000000" ask={ask(tick())} />
+        <BaseButton accessibilityLabel="Tick" onPress={() => tick.set(tick() + 1)} class="cursor-pointer p-2" />
+        <Receipt
+          receipt={{
+            done: true,
+            title: "Run the backup?",
+            outcome: "Approved once.",
+            marker: null,
+            context: { text: "restic backup /srv", markdown: null },
+          }}
+        />
+      </View>
+    )}
+  </Window>
+));

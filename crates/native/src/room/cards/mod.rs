@@ -4,8 +4,10 @@
 //! answer repeats the same op, and the server's update replaces the card
 //! once it is settled. One file per kind of card.
 
+mod approval;
 mod connection;
 mod draft;
+mod markdown;
 mod notice;
 mod question;
 mod secret;
@@ -24,6 +26,8 @@ use crate::api::Message;
 use crate::conversation::{Ask, AskKey};
 use crate::session;
 
+pub use approval::ReceiptItem;
+pub(crate) use approval::receipt;
 pub use connection::ConnectionCard;
 pub use draft::DraftCard;
 pub use notice::NoticeCard;
@@ -53,9 +57,16 @@ pub(super) enum CardOp {
 /// One card's state in its room, by the kind of card.
 #[derive(Clone)]
 pub(super) enum CardState {
-    /// A question, secret request or notice: its request.
+    /// A secret request or notice: its request.
     Plain {
         request: Signal<Request<CardOp>>,
+    },
+    /// A question: its answer, the approval scope the owner picked, and
+    /// whether its whole context shows.
+    Question {
+        request: Signal<Request<CardOp>>,
+        scope: Signal<Option<String>>,
+        expanded: Signal<bool>,
     },
     /// A draft: its request, and how many edits it saved, so an editor
     /// closes once its save was taken.
@@ -94,7 +105,14 @@ impl CardState {
         };
         match ask {
             Ask::Question(question) => connection::ConnectionState::make(room, question)
-                .map_or_else(plain, Self::Connection),
+                .map_or_else(
+                    || Self::Question {
+                        request: signal(Request::Idle),
+                        scope: signal(None),
+                        expanded: signal(false),
+                    },
+                    Self::Connection,
+                ),
             Ask::Draft(_) => Self::Draft {
                 request: signal(Request::Idle),
                 saves: signal(0),
@@ -109,7 +127,9 @@ impl CardState {
     /// tracked.
     fn status(&self) -> Status {
         match self {
-            Self::Plain { request } | Self::Draft { request, .. } => request.with(Status::of),
+            Self::Plain { request }
+            | Self::Question { request, .. }
+            | Self::Draft { request, .. } => request.with(Status::of),
             Self::Skill(state) => state.request.with(Status::of),
             Self::Social(state) => {
                 let creating = state.create.with(Request::busy);
@@ -200,7 +220,25 @@ impl Room {
             (Ask::Question(question), CardState::Connection(state)) => {
                 connection::show(&mut item, question, state);
             }
-            (Ask::Question(question), _) => question::show(&mut item, question, &self.bot_name()),
+            (
+                Ask::Question(question),
+                CardState::Question {
+                    request,
+                    scope,
+                    expanded,
+                },
+            ) => {
+                let picked = scope.get();
+                let open = expanded.get();
+                request.with(|request| {
+                    question::show(
+                        &mut item,
+                        question,
+                        &self.bot_name(),
+                        (picked.as_deref(), open, request),
+                    );
+                });
+            }
             (Ask::Draft(draft), CardState::Draft { saves, .. }) => {
                 item.saves = saves.get();
                 draft::show(&mut item, draft);
@@ -293,8 +331,12 @@ impl Room {
     /// Forgets a card's last request, as Cancel in its editor does. A
     /// settled card has none left to forget.
     pub fn reset_card(&self, key: AskKey) {
-        if let Ok((_, CardState::Plain { request } | CardState::Draft { request, .. })) =
-            self.card(key)
+        if let Ok((
+            _,
+            CardState::Plain { request }
+            | CardState::Question { request, .. }
+            | CardState::Draft { request, .. },
+        )) = self.card(key)
         {
             request.set(Request::Idle);
         }

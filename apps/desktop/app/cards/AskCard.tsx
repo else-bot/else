@@ -8,7 +8,8 @@ import { Button } from "../ui/Button";
 import { Icon } from "../ui/Icon";
 import { type AskItem, Cards, Chats, type WriteIn } from "else-native";
 import { alertProblem } from "../ui/Dialog";
-import { CardButton, Eyebrow, Failure, type Fill, Frame, Title } from "./CardParts";
+import { CardButton, CardContext, Eyebrow, Failure, Frame, Title } from "./CardParts";
+import { ApprovalCard } from "./ApprovalCard";
 import { ConnectionCard } from "./ConnectionCard";
 import { SkillCard } from "./SkillCard";
 import { SocialCard } from "./SocialCard";
@@ -53,33 +54,6 @@ function QuestionCard(props: { bot: string; ask: AskItem }) {
   );
 }
 
-/** An approval's choices: one press answers. */
-function ApprovalCard(props: { bot: string; ask: AskItem }) {
-  const ask = () => props.ask;
-  const question = () => ask().question!;
-  const idle = () => !ask().busy;
-  return (
-    <Frame>
-      <Eyebrow label={ask().eyebrow} />
-      <Title text={ask().title} />
-      <If when={question().context}>
-        {(context) => <Text class="text-[13px] leading-5 text-muted-foreground">{context()}</Text>}
-      </If>
-      <View class="flex-row flex-wrap gap-2">
-        {question().choices.map((choice) => (
-          <CardButton
-            label={choice.label}
-            fill={choice.fill as Fill}
-            enabled={idle()}
-            onPress={() => Cards.answerQuestion(props.bot, ask().key, [choice.id])}
-          />
-        ))}
-      </View>
-      <Failure ask={ask()} />
-    </Frame>
-  );
-}
-
 function ChoiceCard(props: { bot: string; ask: AskItem }) {
   const ask = () => props.ask;
   const question = () => ask().question!;
@@ -88,22 +62,6 @@ function ChoiceCard(props: { bot: string; ask: AskItem }) {
   const answer = (choices: string[]) => Cards.answerQuestion(props.bot, ask().key, choices);
   const toggle = (id: string) =>
     picked.set(picked().includes(id) ? picked().filter((p) => p !== id) : [...picked(), id]);
-  const rows = (): JSX.Element[] => {
-    const choices = question().choices.map((choice) =>
-      question().multiple ? (
-        <CheckRow
-          label={choice.label}
-          checked={picked().includes(choice.id)}
-          enabled={idle()}
-          onPress={() => toggle(choice.id)}
-        />
-      ) : (
-        <LetterRow letter={choice.letter} label={choice.label} enabled={idle()} onPress={() => answer([choice.id])} />
-      ),
-    );
-    const own = question().writeIn;
-    return own ? [...choices, <WriteInRow bot={props.bot} writeIn={own} enabled={idle()} />] : choices;
-  };
   return (
     <View class="my-2 gap-3 rounded-(--radius-lg) border border-border bg-card p-4" testID="question-card">
       <View class="flex-row items-start gap-3">
@@ -113,12 +71,43 @@ function ChoiceCard(props: { bot: string; ask: AskItem }) {
         <Text class="flex-1 text-[15px] leading-[22px] font-semibold text-foreground">{ask().title}</Text>
       </View>
       <If when={question().context}>
-        {(context) => <Text class="select-text text-sm leading-5 text-muted-foreground">{context()}</Text>}
+        {(context) => <CardContext context={{ text: context(), markdown: question().contextMarkdown }} muted />}
       </If>
       <View>
-        {rows().map((row, index) => (
-          <View class={`py-0.5 ${index > 0 ? "border-t border-border" : ""}`}>{row}</View>
-        ))}
+        {/* Kept by choice: a tick or an update of the card keeps each row,
+            and the write-in row below stays out of this list, so what is
+            typed in it is never lost. */}
+        <Each of={question().choices} key={(choice) => choice.id}>
+          {(choice, at) => (
+            <View class={`py-0.5 ${at() > 0 ? "border-t border-border" : ""}`}>
+              <If
+                when={question().multiple}
+                else={
+                  <LetterRow
+                    letter={choice().letter}
+                    label={choice().label}
+                    enabled={idle()}
+                    onPress={() => answer([choice().id])}
+                  />
+                }
+              >
+                <CheckRow
+                  label={choice().label}
+                  checked={picked().includes(choice().id)}
+                  enabled={idle()}
+                  onPress={() => toggle(choice().id)}
+                />
+              </If>
+            </View>
+          )}
+        </Each>
+        <If when={question().writeIn}>
+          {(own) => (
+            <View class={`py-0.5 ${question().choices.length > 0 ? "border-t border-border" : ""}`}>
+              <WriteInRow bot={props.bot} writeIn={own()} enabled={idle()} />
+            </View>
+          )}
+        </If>
       </View>
       <Failure ask={ask()} />
       <View class="flex-row items-center gap-3">

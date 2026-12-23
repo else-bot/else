@@ -176,6 +176,9 @@ pub struct ChatLine {
     pub version: Option<f64>,
     /// A rule line's change was undone: it shows struck through.
     pub undone: bool,
+    /// A note line of a settled question: the receipt the desktop folds it
+    /// to, which expands to its context.
+    pub receipt: Option<super::cards::ReceiptItem>,
 }
 
 /// The composer's state.
@@ -492,6 +495,15 @@ fn line(
             out.kind = "note".into();
             out.id = id.to_string();
             out.text = text.clone();
+            out.receipt = conversation
+                .question(*id)
+                .filter(|question| !question.is_pending())
+                .map(|question| {
+                    let reply = conversation
+                        .skipping_reply(question)
+                        .map(|item| item.text.as_str());
+                    super::cards::receipt(question, me.1, reply, stamp)
+                });
         }
         Row::Exchange(exchange) => {
             out.kind = "exchange".into();
