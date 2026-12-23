@@ -13,7 +13,7 @@ use else_wire::computers::{
 use nsh_core::prelude::*;
 
 use super::input::{self, At, Modifiers, Wheel};
-use super::stream::{Command, Commands, Event, Frame, MAX_CLIPBOARD_BYTES};
+use super::stream::{Command, Commands, Event, Frame, MAX_CLIPBOARD_BYTES, MAX_TEXT_CHARS};
 
 const CARRIED: &str = "Files, projects, browser sign-ins, installed packages, and anything in \
                        /usr/local or /opt carry over. Changes to /etc don't.";
@@ -414,6 +414,17 @@ impl Viewer {
         });
     }
 
+    /// A middle click at `at`, which pastes in many Linux apps: the guest
+    /// gets the host clipboard's `text` first, as [`Self::paste`] does.
+    pub fn middle_click(&mut self, at: At, modifiers: Modifiers, text: &str) {
+        if !self.controlling() || at.pixel(self.resolution).is_none() || !self.share_clipboard(text)
+        {
+            return;
+        }
+        self.pointer_button("middle", true, at, modifiers);
+        self.pointer_button("middle", false, at, modifiers);
+    }
+
     /// The wheel moved over `(x, y)`: each notch is a click of buttons 4-7.
     pub fn wheel(&mut self, at: At, (dx, dy): (f64, f64), lines: bool) {
         if !self.controlling() {
@@ -470,6 +481,23 @@ impl Viewer {
             keysym
         };
         self.send(Command::Key { key: keysym, down });
+    }
+
+    /// Types `text`, which an input method committed or a key typed. The
+    /// modifiers held to type it (Shift, Option) are let go first: the text
+    /// already carries what they do.
+    pub fn type_text(&mut self, text: &str) {
+        if !self.controlling() || text.is_empty() {
+            return;
+        }
+        if text.chars().count() > MAX_TEXT_CHARS {
+            self.notice = Some(format!(
+                "Text longer than {MAX_TEXT_CHARS} characters was not typed."
+            ));
+            return;
+        }
+        self.sync_modifiers(Modifiers::default());
+        self.send(Command::Text(text.to_owned()));
     }
 
     /// Gives the guest the host clipboard's `text` when it changed since the
@@ -1035,6 +1063,61 @@ mod tests {
         // A release in the margins lets go of everything.
         viewer.pointer_button("left", false, at(800., 800., 400., 10.), NONE);
         assert_eq!(drain(&mut sent), [Command::Release]);
+    }
+
+    #[test]
+    fn typed_text_lets_go_of_its_modifiers_and_a_huge_one_is_refused() {
+        let (mut viewer, mut sent) = live();
+        viewer.type_text("ignored while watching");
+        assert!(drain(&mut sent).is_empty());
+        viewer.take_over();
+        viewer.event(Event::Mode(DesktopMode::Control));
+        drain(&mut sent);
+        let shift = Modifiers {
+            shift: true,
+            ..NONE
+        };
+        viewer.key("ShiftLeft", "Shift", true, shift);
+        viewer.type_text("É漢");
+        let shift_key = |down| Command::Key { key: 0xffe1, down };
+        assert_eq!(
+            drain(&mut sent),
+            [
+                shift_key(true),
+                shift_key(false),
+                Command::Text("É漢".into())
+            ]
+        );
+        viewer.type_text(&"a".repeat(4097));
+        assert!(drain(&mut sent).is_empty());
+        assert_eq!(
+            viewer.state().notice.as_deref(),
+            Some("Text longer than 4096 characters was not typed.")
+        );
+    }
+
+    #[test]
+    fn a_middle_click_shares_the_clipboard_before_it_presses() {
+        let (mut viewer, mut sent) = live();
+        viewer.take_over();
+        viewer.event(Event::Mode(DesktopMode::Control));
+        drain(&mut sent);
+        let center = at(100., 100., 50., 50.);
+        viewer.middle_click(center, NONE, "copied");
+        let commands = drain(&mut sent);
+        let [clipboard, down, up] = &commands[..] else {
+            panic!("three commands: {commands:?}");
+        };
+        assert_eq!(
+            clipboard,
+            &Command::Clipboard {
+                text: "copied".into()
+            }
+        );
+        assert!(matches!(down, Command::Pointer { buttons: 2, .. }));
+        assert!(matches!(up, Command::Pointer { buttons: 0, .. }));
+        viewer.middle_click(center, NONE, &"a".repeat(MAX_CLIPBOARD_BYTES + 1));
+        assert!(drain(&mut sent).is_empty(), "older text is not pasted");
     }
 
     #[test]

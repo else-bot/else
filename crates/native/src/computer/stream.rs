@@ -26,16 +26,34 @@ const MAX_PIXELS: u64 = 8 * 1024 * 1024;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 /// The most clipboard text the desktop takes at once, in UTF-8 bytes.
 pub const MAX_CLIPBOARD_BYTES: usize = 256 * 1024;
+/// The longest text typed at once; longer ones are refused with a notice
+/// instead of being cut.
+pub const MAX_TEXT_CHARS: usize = 4096;
 
 /// What the viewer sends the guest.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Command {
-    Mode { mode: DesktopMode },
-    Pointer { x: u16, y: u16, buttons: u8 },
-    Key { key: u32, down: bool },
+    Mode {
+        mode: DesktopMode,
+    },
+    Pointer {
+        x: u16,
+        y: u16,
+        buttons: u8,
+    },
+    Key {
+        key: u32,
+        down: bool,
+    },
     Release,
-    Clipboard { text: String },
+    Clipboard {
+        text: String,
+    },
+    /// Text an input method committed. It goes as a press and release of
+    /// each character's key, so it has no message of its own.
+    #[serde(skip)]
+    Text(String),
 }
 
 /// One decoded screen: straight RGBA, rows top to bottom.
@@ -124,6 +142,18 @@ impl Commands {
         };
         (commands, sent)
     }
+}
+
+/// The keysym that types `ch`; none for control characters the guest
+/// cannot take as text.
+fn text_keysym(ch: char) -> Option<u32> {
+    use xkeysym::Keysym;
+    let keysym = match ch {
+        '\n' | '\r' => Keysym::Return,
+        ch if ch.is_control() && ch != '\t' => return None,
+        ch => Keysym::from_char(ch),
+    };
+    Some(keysym.raw())
 }
 
 /// An open stream: send through `commands`, read `events`. Dropping both
@@ -341,12 +371,15 @@ async fn run(
     let mut last_sequence = 0;
     let mut decoding: Option<Decoding> = None;
     let mut newest = None;
+    // The keys left of a text being typed. Later input waits for them, while
+    // frames, a loss of control and the stream's end do not.
+    let mut typing: Option<std::vec::IntoIter<u32>> = None;
     loop {
         tokio::select! {
             biased;
             _ = events.closed() => return Ok(()),
             _ = cancel.changed() => return Err(FULL.into()),
-            command = commands.recv() => {
+            command = commands.recv(), if typing.is_none() => {
                 let Some((sequence, command)) = command else { return Ok(()) };
                 last_sequence = sequence;
                 // Input reaches the guest only while the owner controls it.
@@ -355,10 +388,17 @@ async fn run(
                 {
                     continue;
                 }
+                if let Command::Text(text) = &command {
+                    if mode == DesktopMode::Control {
+                        let keys: Vec<u32> = text.chars().filter_map(text_keysym).collect();
+                        typing = Some(keys.into_iter());
+                    }
+                    continue;
+                }
                 let text = serde_json::to_string(&command).expect("a desktop command serializes");
                 send!(Message::Text(text.into()));
             },
-            changed = motion.changed() => {
+            changed = motion.changed(), if typing.is_none() => {
                 if changed.is_err() { return Ok(()); }
                 let pending = motion.borrow_and_update().clone();
                 if let Some((sequence, command)) = pending.filter(|(sequence, _)| *sequence > last_sequence) {
@@ -438,6 +478,18 @@ async fn run(
                 decoding = newest.take().map(|(bytes, expected)| decode_later(bytes, expected));
                 deliver!(Event::Frame(frame));
             },
+            () = std::future::ready(()), if typing.is_some() => {
+                let next = typing.as_mut().and_then(Iterator::next);
+                let Some(key) = next.filter(|_| mode == DesktopMode::Control) else {
+                    typing = None;
+                    continue;
+                };
+                for down in [true, false] {
+                    let text = serde_json::to_string(&Command::Key { key, down })
+                        .expect("a desktop command serializes");
+                    send!(Message::Text(text.into()));
+                }
+            },
         }
     }
 }
@@ -485,6 +537,70 @@ pub(crate) mod tests {
         assert_eq!(cursor("nwse-resize"), "nwse-resize");
         assert_eq!(cursor("wait"), "default");
         assert_eq!(cursor("url(evil)"), "default");
+    }
+
+    #[tokio::test]
+    async fn a_long_text_commit_is_typed_in_order_before_later_input() {
+        let (listener, origin) = listen().await;
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            let mut received = Vec::new();
+            loop {
+                let text = ws.next().await.unwrap().unwrap().into_text().unwrap();
+                if text.contains(r#""type":"mode""#) {
+                    ws.send(Message::Text(text.clone())).await.unwrap();
+                }
+                let done = received.len() > 1 && text == r#"{"type":"mode","mode":"control"}"#;
+                received.push(text.to_string());
+                if done {
+                    return received;
+                }
+            }
+        });
+        let mut stream = super::open(client(origin), Uuid::new_v4(), false);
+        let control = || Command::Mode {
+            mode: DesktopMode::Control,
+        };
+        let watch = Command::Mode {
+            mode: DesktopMode::Watch,
+        };
+        let commit = format!("{}é漢\n", "ab".repeat(60));
+        assert!(stream.commands.send(control()));
+        assert!(matches!(
+            stream.events.recv().await,
+            Some(Event::Mode(DesktopMode::Control))
+        ));
+        assert!(stream.commands.send(Command::Text(commit)));
+        assert!(stream.commands.send(Command::Release));
+        assert!(stream.commands.send(watch));
+        assert!(matches!(
+            stream.events.recv().await,
+            Some(Event::Mode(DesktopMode::Watch))
+        ));
+        assert!(
+            stream
+                .commands
+                .send(Command::Text("ignored while watching".into()))
+        );
+        assert!(stream.commands.send(control()));
+        let received = server.await.unwrap();
+
+        let tap = |key: u32| {
+            [true, false].map(|down| format!(r#"{{"type":"key","key":{key},"down":{down}}}"#))
+        };
+        let mut expected = vec![r#"{"type":"mode","mode":"control"}"#.to_owned()];
+        for _ in 0..60 {
+            expected.extend(tap(0x61));
+            expected.extend(tap(0x62));
+        }
+        expected.extend(tap(0xe9));
+        expected.extend(tap(0x0100_6f22));
+        expected.extend(tap(0xff0d));
+        expected.push(r#"{"type":"release"}"#.to_owned());
+        expected.push(r#"{"type":"mode","mode":"watch"}"#.to_owned());
+        expected.push(r#"{"type":"mode","mode":"control"}"#.to_owned());
+        assert_eq!(received, expected);
     }
 
     #[tokio::test]

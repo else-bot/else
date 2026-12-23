@@ -291,11 +291,23 @@ function Expanded(props: { bot: string; name: string; state: ComputerView; hando
           onContextMenu={(e) => {
             if (props.state.controlling) Computer.pointerButton(bot, "right", true, at(e.position), keys(e.modifiers));
           }}
+          // NSH reports a middle button once it is released, as a click.
+          onAuxClick={(e) => {
+            if (!props.state.controlling || e.button !== "middle") return;
+            const point = at(e.position);
+            const held = keys(e.modifiers);
+            Clipboard.readText()
+              .catch(() => "")
+              .then((text) => Computer.middleClick(bot, point, held, text));
+          }}
           onWheel={(e) => {
             if (props.state.controlling) Computer.wheel(bot, at(e.position), e.delta.x, e.delta.y, e.deltaMode === "lines");
           }}
           onKeyDown={(e) => key(e, true)}
           onKeyUp={(e) => key(e, false)}
+          // On a Mac typed text comes from the input method, composed (é, 漢),
+          // and its keys do not reach `onKeyDown`, as in the GPUI app.
+          onTextInput={mac && props.state.controlling ? (e) => Computer.typeText(bot, e.text) : undefined}
           style={{ cursor: props.state.clickable ? "pointer" : (props.state.cursor as never) }}
           class="relative mx-6 min-h-0 flex-1 overflow-hidden rounded-(--radius) bg-secondary"
           testID="computer-screen"

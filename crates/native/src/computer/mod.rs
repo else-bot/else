@@ -447,6 +447,13 @@ impl Computer {
         Ok(())
     }
 
+    /// A middle click at `at`; `text` is the host clipboard's, which the
+    /// guest gets first, as its apps may paste on it.
+    pub fn middle_click(bot: String, at: At, keys: Keys, text: String) -> Result<(), String> {
+        driver(&bot)?.change(|v| v.middle_click(at, keys.into(), &text));
+        Ok(())
+    }
+
     /// The wheel moved by `(dx, dy)` over `at`; `lines` for a mouse
     /// wheel's notches, points for a touchpad.
     pub fn wheel(bot: String, at: At, dx: f64, dy: f64, lines: bool) -> Result<(), String> {
@@ -458,6 +465,13 @@ impl Computer {
     /// what it types or its name, as `KeyEvent` spells them.
     pub fn key(bot: String, id: String, key: String, down: bool, keys: Keys) -> Result<(), String> {
         driver(&bot)?.change(|v| v.key(&id, &key, down, keys.into()));
+        Ok(())
+    }
+
+    /// Types `text` in the guest: what an input method committed, or a key
+    /// typed, on a system whose text comes apart from its keys (macOS).
+    pub fn type_text(bot: String, text: String) -> Result<(), String> {
+        driver(&bot)?.change(|v| v.type_text(&text));
         Ok(())
     }
 
