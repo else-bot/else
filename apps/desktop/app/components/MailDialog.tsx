@@ -2,8 +2,8 @@
 // and Next step through a turn's emails): its headers, its HTML offline
 // (or its text) and its files, each opened in its default app (`Mail`).
 // Its links open in the browser or the mail client. A read that may pass
-// offers Try again.
-import { Scroll, signal, Text, View } from "nsh";
+// offers Try again, and so does one the mail server is slow to answer.
+import { cleanup, Scroll, signal, Text, View } from "nsh";
 import { type EmailView, Mail, type MailItem } from "else-native";
 import { message } from "else-native/scope";
 import { Button } from "../ui/Button";
@@ -11,26 +11,39 @@ import { SafePage } from "./SafePage";
 import { alertProblem, Dialog } from "../ui/Dialog";
 import { Note, Problem } from "../ui/Text";
 
+/** How long a read runs before the reader says it is slow, as the GPUI app. */
+const SLOW_MS = 5000;
+
 type Loaded =
-  | { kind: "loading" }
+  | { kind: "loading"; slow: boolean }
   | { kind: "failed"; problem: string; retry: boolean }
   | { kind: "shown"; email: EmailView };
 
 export function MailDialog(props: { mails: MailItem[]; start: number; onClose: () => void }) {
   const at = signal(Math.max(0, Math.min(props.start, props.mails.length - 1)));
   const mail = () => props.mails[at()];
-  const loaded = signal<Loaded>({ kind: "loading" });
+  const loaded = signal<Loaded>({ kind: "loading", slow: false });
   const plain = signal(false);
+  // Each read, so a slower earlier one neither shows nor says it is slow.
+  let reads = 0;
+  let slowTimer: ReturnType<typeof setTimeout> | undefined;
+  cleanup(() => clearTimeout(slowTimer));
   const load = (index: number) => {
+    const ticket = ++reads;
     at.set(index);
-    loaded.set({ kind: "loading" });
+    loaded.set({ kind: "loading", slow: false });
+    clearTimeout(slowTimer);
+    slowTimer = setTimeout(() => {
+      if (ticket === reads && loaded().kind === "loading") loaded.set({ kind: "loading", slow: true });
+    }, SLOW_MS);
+    const current = () => ticket === reads;
     Mail.open(props.mails[index].id).then(
       (read) => {
-        if (at() !== index) return;
+        if (!current()) return;
         if (read.email) loaded.set({ kind: "shown", email: read.email });
         else loaded.set({ kind: "failed", problem: read.problem ?? "", retry: read.retry });
       },
-      (error) => at() === index && loaded.set({ kind: "failed", problem: message(error), retry: true }),
+      (error) => current() && loaded.set({ kind: "failed", problem: message(error), retry: true }),
     );
   };
   load(at());
@@ -67,7 +80,18 @@ export function MailDialog(props: { mails: MailItem[]; start: number; onClose: (
         </If>
         {() => {
           const now = loaded();
-          if (now.kind === "loading") return <Note text="Loading…" />;
+          if (now.kind === "loading")
+            return (
+              <View class="items-start gap-2">
+                <Note text="Loading…" />
+                <If when={now.slow}>
+                  <View class="flex-row items-center gap-2">
+                    <Note text="The mail server is slow to answer." />
+                    <Button label="Try again" size="sm" variant="ghost" onPress={() => load(at())} />
+                  </View>
+                </If>
+              </View>
+            );
           if (now.kind === "failed")
             return (
               <View class="items-start gap-2">
