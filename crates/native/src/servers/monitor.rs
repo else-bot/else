@@ -49,6 +49,14 @@ pub struct Observation {
     pub list: Option<crate::session::Bots>,
     /// What its bots want from the owner, from that list.
     pub attention: Option<Attention>,
+    /// The version it runs, from its last answer; `None` from a server
+    /// too old to say.
+    pub version: Option<String>,
+    /// Its turns and commands running, from its last answer; `None` while
+    /// it does not answer.
+    pub working: Option<u64>,
+    /// When it last answered.
+    pub seen: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 impl Observation {
@@ -59,11 +67,17 @@ impl Observation {
             Ok(observed) => {
                 self.health = Health::Online;
                 self.server = observed.server;
+                self.version = observed.version;
+                self.working = observed.working;
+                self.seen = Some(chrono::Utc::now());
                 if let Some(list) = observed.list {
                     self.listed(list);
                 }
             }
-            Err(health) => self.health = health,
+            Err(health) => {
+                self.health = health;
+                self.working = None;
+            }
         }
     }
 
@@ -81,13 +95,21 @@ impl Observation {
 #[derive(Debug, Clone)]
 pub struct Observed {
     pub server: Option<ServerInfo>,
+    pub version: Option<String>,
+    pub working: Option<u64>,
     /// `None` when the bot list failed while the server answered.
     pub list: Option<BotList>,
 }
 
-/// Checks `client`'s server: its capabilities and bot list, together.
+/// Checks `client`'s server: its capabilities, readiness, version and
+/// running work, and bot list, together.
 async fn observe(client: &Arc<Client>) -> Result<Observed, Health> {
-    let (caps, list) = tokio::join!(client.clone().capabilities(), client.clone().bots());
+    let (caps, ready, report, list) = tokio::join!(
+        client.clone().capabilities(),
+        client.clone().ready(),
+        client.clone().update_report(),
+        client.clone().bots()
+    );
     let caps = caps.map_err(|err| match err {
         ClientError::Unauthorized => Health::Unauthorized,
         other => Health::Offline(other.to_string()),
@@ -95,8 +117,22 @@ async fn observe(client: &Arc<Client>) -> Result<Observed, Health> {
     if caps.api_version.as_deref().is_some_and(|v| v != "v1") {
         return Err(Health::Incompatible);
     }
+    if let Err(err) = ready {
+        return Err(Health::Offline(format!(
+            "Server readiness check failed. {err}"
+        )));
+    }
+    let (version, working) = match report {
+        Ok(report) if report.version.is_some() => (
+            report.version,
+            Some(report.active_turns.saturating_add(report.running_commands)),
+        ),
+        _ => (None, None),
+    };
     Ok(Observed {
         server: caps.server,
+        version,
+        working,
         list: list.ok(),
     })
 }
@@ -240,21 +276,35 @@ mod tests {
         assert_eq!(state.health, Health::Checking);
         state.record(Ok(Observed {
             server: None,
+            version: Some("0.0.24".into()),
+            working: Some(3),
             list: Some(list(true)),
         }));
         assert_eq!(
             (state.health.clone(), unread(&state)),
             (Health::Online, Some(2))
         );
+        assert_eq!(
+            (state.version.as_deref(), state.working),
+            (Some("0.0.24"), Some(3))
+        );
+        let seen = state.seen.expect("an answer is when it was last seen");
         // The server answered but its list failed: the list stays.
         state.record(Ok(Observed {
             server: None,
+            version: Some("0.0.24".into()),
+            working: Some(3),
             list: None,
         }));
         assert_eq!(unread(&state), Some(2));
         state.record(Err(Health::Offline("connection refused".into())));
         assert_eq!(state.health, Health::Offline("connection refused".into()));
         assert_eq!(unread(&state), Some(2));
+        // Offline: its version and when it was last seen stay; its work
+        // is unknown.
+        assert_eq!(state.version.as_deref(), Some("0.0.24"));
+        assert_eq!(state.working, None);
+        assert!(state.seen.is_some_and(|at| at >= seen));
         assert_eq!(state.list.as_ref().map(|l| l.list.len()), Some(1));
         state.record(Err(Health::Unauthorized));
         assert_eq!(state.health, Health::Unauthorized);
@@ -263,6 +313,8 @@ mod tests {
                 name: Some("Studio".into()),
                 icon: Default::default(),
             }),
+            version: None,
+            working: None,
             list: None,
         }));
         assert_eq!(state.health, Health::Online);

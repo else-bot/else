@@ -731,6 +731,20 @@ pub struct ServerEntry {
     pub icon: IconFace,
     /// The icon chosen for it, for the icon editor.
     pub choice: IconChoice,
+    /// The version it runs, from its last answer.
+    pub version: Option<String>,
+    /// Its turns and commands running now; none while it does not answer
+    /// or does not say.
+    pub working: Option<u32>,
+    /// When it last answered, in local time (`Dec 23, 14:05`).
+    pub last_seen: Option<String>,
+}
+
+/// `at` in local time, as a server row says when it was last seen.
+fn seen_words(at: chrono::DateTime<chrono::Utc>) -> String {
+    at.with_timezone(&chrono::Local)
+        .format("%b %d, %H:%M")
+        .to_string()
 }
 
 /// Whether `host` (`127.0.0.1:7878`) is a loopback address.
@@ -849,6 +863,11 @@ fn entries() -> Vec<ServerEntry> {
                 slot: (at < 9).then_some(at as u32 + 1),
                 icon: IconFace::of(Face::of(icon, &server.name, device, picture)),
                 choice: IconChoice::of(icon),
+                version: entry.and_then(|e| e.version.clone()),
+                working: entry
+                    .and_then(|e| e.working)
+                    .map(|n| u32::try_from(n).unwrap_or(u32::MAX)),
+                last_seen: entry.and_then(|e| e.seen).map(seen_words),
             }
         })
         .collect()

@@ -1,11 +1,15 @@
 // The Settings sheet's "Server" pane: the servers saved on this desktop in
 // rail order, each with its health, and what to do with each: rename it,
 // edit its connection, change its icon, move it, remove it, or add
-// another. Adding or editing a connection opens GPUI's editor page in the
-// pane (`serverPage`). The Settings sheet (another component) lays the
-// pane out; this is the pane alone.
-import { cleanup, signal, Text, View } from "nsh";
+// another; and its updates: the version it runs, a release available or
+// installing, why one waits, and Update. Adding or editing a connection
+// opens GPUI's editor page in the pane (`serverPage`), and a status link
+// the server's update page. The Settings sheet (another component) lays
+// the pane out; this is the pane alone.
+import { cleanup, signal, Text, untracked, View } from "nsh";
+import { Button as BaseButton } from "nsh/base";
 import { type ServerEntry, Servers } from "else-native";
+import { type RowFact, Updates } from "else-native-desktop";
 import { ServerIcon } from "../components/ServerIcon";
 import {
   detail,
@@ -14,15 +18,20 @@ import {
   openServerPage,
   removeServer,
   serverPage,
+  serverRow,
   servers,
   shiftServer,
+  updateAll,
+  updateServer,
 } from "../servers";
 import { Button, IconButton } from "../ui/Button";
 import { alertProblem } from "../ui/Dialog";
 import { Field } from "../ui/Field";
-import { Note, SectionLabel } from "../ui/Text";
+import { Icon } from "../ui/Icon";
+import { SectionLabel } from "../ui/Text";
 import { PageHeading } from "./Kit";
 import { ServerEditorPage } from "./ServerEditor";
+import { UpdatesPane } from "./UpdatesPane";
 
 /** The pane. Opening a server closes the sheet (`openServer`). */
 export function ServerPane(props: { onDirty: (dirty: boolean) => void }) {
@@ -34,6 +43,7 @@ export function ServerPane(props: { onDirty: (dirty: boolean) => void }) {
       {() => {
         const page = serverPage();
         if (page.kind === "list") return <ServerList />;
+        if (page.kind === "update") return untracked(() => <ServerUpdatePage server={page.server} onDone={back} />);
         return (
           <ServerEditorPage server={page.kind === "edit" ? page.server : null} onDone={back} onDirty={props.onDirty} />
         );
@@ -42,7 +52,34 @@ export function ServerPane(props: { onDirty: (dirty: boolean) => void }) {
   );
 }
 
+/** One server's Updates pane, as GPUI's status links open it. */
+function ServerUpdatePage(props: { server: string; onDone: () => void }) {
+  const entry = servers().find((server) => server.id === props.server);
+  if (!entry) {
+    props.onDone();
+    return null;
+  }
+  let target: string | null = null;
+  try {
+    target = Updates.serverTarget(entry.origin);
+  } catch {
+    props.onDone();
+    return null;
+  }
+  return (
+    <View class="min-h-0 flex-1 gap-4" testID="server-update">
+      <View class="flex-row">
+        <Button label="Back to servers" icon="chevron-left" variant="ghost" size="sm" onPress={props.onDone} />
+      </View>
+      <UpdatesPane target={target} name={entry.name} />
+    </View>
+  );
+}
+
 function ServerList() {
+  // Every row's update state, for "Update all".
+  const rows = () => servers().map((entry) => serverRow(entry));
+  const updating = () => rows().some((row) => row.busy);
   return (
     <View class="gap-6" testID="server-pane">
       <PageHeading
@@ -58,6 +95,15 @@ function ServerList() {
                 for (const entry of servers()) Servers.recheck(entry.id).catch(() => {});
               }}
             />
+            <If when={updating() || rows().some((row) => row.canUpdate)}>
+              <Button
+                label={updating() ? "Updating…" : "Update all"}
+                size="sm"
+                disabled={updating()}
+                onPress={updateAll}
+                testID="servers-update-all"
+              />
+            </If>
             <Button label="Add server" icon="plus" size="sm" onPress={() => openServerPage({ kind: "add" })} testID="pane-add" />
           </>
         }
@@ -88,6 +134,7 @@ function ServerRow(props: {
   onOpen: () => void;
 }) {
   const entry = () => props.entry;
+  const row = () => serverRow(entry());
   const renaming = signal(false);
   const name = signal(entry().name);
   const rename = () => {
@@ -117,10 +164,27 @@ function ServerRow(props: {
             <Field label="Name" value={name()} onChange={name.set} onSubmit={rename} autoFocus />
           </If>
           <Text class="text-xs text-muted-foreground">{`${entry().host} · ${detail(entry())}`}</Text>
+          <Facts entry={entry()} facts={row().facts} />
           <If when={entry().problem}>{(why) => <Text class="line-clamp-2 text-xs text-destructive">{why()}</Text>}</If>
         </View>
         <If when={!entry().active}>
           <Button label="Open" size="sm" onPress={props.onOpen} />
+        </If>
+        <If when={row().primary}>
+          {(primary) => (
+            <Button
+              label={primary().label}
+              size="sm"
+              variant={primary().enabled ? "primary" : "secondary"}
+              disabled={!primary().enabled}
+              accessibilityLabel={`${primary().label}: ${entry().name}`}
+              onPress={() => updateServer(entry(), primary().action)}
+              testID="server-update-action"
+            />
+          )}
+        </If>
+        <If when={row().updateServer}>
+          <Button label="Update server" size="sm" onPress={() => showUpdate(entry())} />
         </If>
         <IconButton icon="pencil" label={`Rename ${entry().name}`} onPress={() => (renaming() ? rename() : renaming.set(true))} />
         <IconButton icon="arrow-up" label="Move up" disabled={props.at === 0} onPress={() => shiftServer(entry().id, -1)} />
@@ -138,6 +202,58 @@ function ServerRow(props: {
         <View class="flex-1" />
         <Button label="Remove…" size="sm" variant="quiet-destructive" onPress={() => removeServer(entry())} />
       </View>
+    </View>
+  );
+}
+
+/** Opens `entry`'s update page in the pane. */
+function showUpdate(entry: ServerEntry) {
+  openServerPage({ kind: "update", server: entry.id });
+}
+
+const FACT_TONES: Record<string, string> = {
+  muted: "text-muted-foreground",
+  warning: "text-warning",
+  danger: "text-destructive",
+  success: "text-success",
+};
+
+/** A server's update facts, `·` between them; a link opens its update
+ * page. */
+function Facts(props: { entry: ServerEntry; facts: RowFact[] }) {
+  return (
+    <View class="flex-row flex-wrap items-center gap-x-2 gap-y-0.5">
+      {props.facts.map((fact, at) => (
+        <View class="flex-row items-center gap-2">
+          <If when={at > 0}>
+            <Text class="text-xs text-faint-foreground">·</Text>
+          </If>
+          <View class="flex-row items-center gap-1.5">
+            <If when={fact.spinner}>
+              <View class="animate-spin">
+                <Icon name="loader-circle" tone="muted" size="xs" />
+              </View>
+            </If>
+            <If when={fact.done}>
+              <Icon name="check" tone="success" size="xs" />
+            </If>
+            <If
+              when={fact.details}
+              else={<Text class={`text-xs ${FACT_TONES[fact.tone] ?? "text-muted-foreground"}`}>{fact.text}</Text>}
+            >
+              <BaseButton
+                onPress={() => showUpdate(props.entry)}
+                accessibilityLabel={`${fact.text} Show update details for ${props.entry.name}`}
+                class="cursor-pointer"
+              >
+                <Text class={`text-xs ${FACT_TONES[fact.tone] ?? "text-muted-foreground"} hover:text-foreground`}>
+                  {fact.text}
+                </Text>
+              </BaseButton>
+            </If>
+          </View>
+        </View>
+      ))}
     </View>
   );
 }

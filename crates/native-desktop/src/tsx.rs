@@ -16,6 +16,7 @@ use tokio::sync::{oneshot, watch};
 use crate::launch::{KeyState, Launch, Limits, LocalServer, NoLocal, Phase, Step, this_machine};
 use crate::local::{Attempt, Card};
 use crate::runtime;
+use crate::updates::row::{self, ServerFacts, ServerUpdate};
 use crate::updates::{self, Commands, Component, Snapshot, pane};
 use crate::window_frame::{self, Rect, Screen};
 
@@ -573,12 +574,22 @@ fn sync_updaters() -> Result<(), String> {
         }
     });
     // Dropping its commands and its last snapshot receiver ends the actor.
-    for (_, mut updater) in ended {
+    let mut followed = Vec::new();
+    for (target, mut updater) in ended {
         if let Some(bridge) = updater.bridge.take() {
             bridge.cancel();
         }
         if let Some(follower) = updater.follower.take() {
             follower.dispose();
+            followed.push(target);
+        }
+    }
+    // The rail and the server rows keep following a server whose key
+    // changed: its updater starts again with the saved key. A removed
+    // one's does not.
+    for target in followed {
+        if let Err(why) = follow_target(&target) {
+            log::info!("{why}");
         }
     }
     Ok(())
@@ -611,6 +622,127 @@ fn server_target(origin: &str) -> Result<Target, String> {
 /// update arrow, as GPUI's `ReleaseStatus::Available`.
 fn update_available(snapshot: &Snapshot) -> bool {
     matches!(snapshot.check, updates::Check::Available { .. })
+}
+
+/// Starts the updater for the saved server at `origin`, if need be, and
+/// keeps its snapshots in [`Snapshots`] while it runs, whatever view asked
+/// for it: a rebuilt rail icon or row keeps what it showed. Its target.
+fn follow_server(origin: &str) -> Result<Target, String> {
+    let target = server_target(origin)?;
+    if let Err(why) = sync_updaters() {
+        log::warn!("{why}");
+    }
+    follow_target(&target)?;
+    Ok(target)
+}
+
+fn follow_target(target: &Target) -> Result<(), String> {
+    let target = target.clone();
+    let snapshots = global::<Snapshots>();
+    UPDATERS.with(|updaters| -> Result<(), String> {
+        let mut updaters = updaters.borrow_mut();
+        if !updaters.contains_key(&target) {
+            updaters.insert(target.clone(), start_updater(&target)?);
+        }
+        let updater = updaters.get_mut(&target).expect("inserted above");
+        if updater.follower.is_some() {
+            return Ok(());
+        }
+        // The Updates pane's copy ends with the pane; this one runs with
+        // the updater.
+        let follower = Owner::detached();
+        let mut states = updater.states.clone();
+        let key = target.clone();
+        follower.run(|| {
+            spawn(async move {
+                loop {
+                    let snapshot = states.borrow_and_update().clone();
+                    snapshots.update(|all| {
+                        all.0.insert(key.clone(), snapshot);
+                    });
+                    if states.changed().await.is_err() {
+                        return;
+                    }
+                }
+            })
+        });
+        updater.follower = Some(follower);
+        Ok(())
+    })
+}
+
+/// A saved server's row in Settings › Servers, as TSX draws it.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct ServerRow {
+    /// The status line's facts, `·` between them.
+    pub facts: Vec<RowFact>,
+    /// Its update button.
+    pub primary: Option<RowAction>,
+    /// "Update server", opening its update page.
+    pub update_server: bool,
+    /// "Update all" would install it.
+    pub can_update: bool,
+    /// It is updating.
+    pub busy: bool,
+}
+
+/// One fact on a server row's status line.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct RowFact {
+    pub text: String,
+    /// `muted`, `warning`, `danger` or `success`.
+    pub tone: String,
+    /// A spinner before it.
+    pub spinner: bool,
+    /// A check mark before it.
+    pub done: bool,
+    /// It opens the server's update page.
+    pub details: bool,
+}
+
+/// A server row's update button.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct RowAction {
+    pub label: String,
+    /// `install` or `check`.
+    pub action: String,
+    pub enabled: bool,
+}
+
+impl ServerRow {
+    fn of(row: row::Row) -> Self {
+        Self {
+            facts: row
+                .facts
+                .into_iter()
+                .map(|fact| RowFact {
+                    text: fact.text,
+                    tone: match fact.tone {
+                        row::Tone::Muted => "muted",
+                        row::Tone::Warning => "warning",
+                        row::Tone::Danger => "danger",
+                        row::Tone::Success => "success",
+                    }
+                    .to_owned(),
+                    spinner: fact.spinner,
+                    done: fact.done,
+                    details: fact.details,
+                })
+                .collect(),
+            primary: row.primary.map(|primary| RowAction {
+                label: primary.label.to_owned(),
+                action: match primary.action {
+                    row::Action::Install => "install",
+                    row::Action::Check => "check",
+                }
+                .to_owned(),
+                enabled: primary.enabled,
+            }),
+            update_server: row.update_server,
+            can_update: row.can_update,
+            busy: row.busy,
+        }
+    }
 }
 
 fn commands(target: &str) -> Result<Commands, String> {
@@ -685,44 +817,61 @@ impl Updates {
     /// any other asks the server. It starts that updater, as the GPUI rail
     /// does for every saved server, and follows it while the caller lives.
     pub fn available(origin: String, _cx: &mut ModuleCx) -> Result<Memo<bool>, String> {
-        let target = server_target(&origin)?;
-        if let Err(why) = sync_updaters() {
-            log::warn!("{why}");
-        }
+        let target = follow_server(&origin)?;
         let snapshots = global::<Snapshots>();
-        UPDATERS.with(|updaters| -> Result<(), String> {
-            let mut updaters = updaters.borrow_mut();
-            if !updaters.contains_key(&target) {
-                updaters.insert(target.clone(), start_updater(&target)?);
-            }
-            let updater = updaters.get_mut(&target).expect("inserted above");
-            if updater.follower.is_some() {
-                return Ok(());
-            }
-            // The Updates pane's copy ends with the pane; the rail's runs
-            // with the updater, so a rebuilt rail icon keeps its arrow.
-            let follower = Owner::detached();
-            let mut states = updater.states.clone();
-            let key = target.clone();
-            follower.run(|| {
-                spawn(async move {
-                    loop {
-                        let snapshot = states.borrow_and_update().clone();
-                        snapshots.update(|all| {
-                            all.0.insert(key.clone(), snapshot);
-                        });
-                        if states.changed().await.is_err() {
-                            return;
-                        }
-                    }
-                })
-            });
-            updater.follower = Some(follower);
-            Ok(())
-        })?;
         Ok(computed(move || {
             snapshots.with(|all| all.0.get(&target).is_some_and(update_available))
         }))
+    }
+
+    /// The saved server at `origin`'s updater, live, as its row in
+    /// Settings › Servers reads it (`Updates.row`); none until it reports.
+    /// It starts the updater as `available` does.
+    pub fn server(
+        origin: String,
+        _cx: &mut ModuleCx,
+    ) -> Result<Memo<Option<ServerUpdate>>, String> {
+        let target = follow_server(&origin)?;
+        let name = match &target {
+            Target::Remote(origin) => origin.clone(),
+            _ => "server".to_owned(),
+        };
+        let snapshots = global::<Snapshots>();
+        Ok(computed(move || {
+            snapshots.with(|all| {
+                let snapshot = all.0.get(&target)?;
+                // The local server waits while the app itself updates, as
+                // both use this computer's installer.
+                let blocked = target == Target::LocalServer
+                    && all.0.get(&Target::App).is_some_and(|app| {
+                        matches!(
+                            app.operation,
+                            updates::Operation::Preparing
+                                | updates::Operation::Installing
+                                | updates::Operation::Restarting
+                        )
+                    });
+                Some(ServerUpdate {
+                    target: name.clone(),
+                    ..ServerUpdate::of(snapshot, blocked)
+                })
+            })
+        }))
+    }
+
+    /// The target whose Updates pane tells about the saved server at
+    /// `origin`: `server` for the local installation's, else `origin`.
+    pub fn server_target(origin: String) -> Result<String, String> {
+        Ok(match server_target(&origin)? {
+            Target::Remote(origin) => origin,
+            _ => "server".to_owned(),
+        })
+    }
+
+    /// A saved server's row in Settings › Servers: its update facts and
+    /// action, from what its monitor knows and its updater's state.
+    pub fn row(facts: ServerFacts, update: Option<ServerUpdate>) -> ServerRow {
+        ServerRow::of(row::row(&facts, update.as_ref()))
     }
 
     /// Checks for a release again; throws why it cannot now.

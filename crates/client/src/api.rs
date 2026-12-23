@@ -391,6 +391,34 @@ impl Client {
         .await
     }
 
+    /// The server's version and the work an update would interrupt.
+    pub async fn update_report(
+        self: Arc<Self>,
+    ) -> Result<else_wire::maintenance::Report, ClientError> {
+        let this = self.clone();
+        self.run(async move {
+            let request = this.request(Method::GET, "/v1/maintenance/update");
+            this.send_json(request).await
+        })
+        .await
+    }
+
+    /// Whether the server is ready to serve. An older server without the
+    /// check answers 404, which counts as ready.
+    pub async fn ready(self: Arc<Self>) -> Result<(), ClientError> {
+        let this = self.clone();
+        self.run(async move {
+            let request = this.request(Method::GET, "/readyz");
+            match this.send_json::<serde_json::Value>(request).await {
+                Ok(_) => Ok(()),
+                Err(ClientError::Api { status: 404, .. }) => Ok(()),
+                Err(ClientError::Protocol(why)) if why.starts_with("HTTP 404") => Ok(()),
+                Err(err) => Err(err),
+            }
+        })
+        .await
+    }
+
     /// Name the server for every desktop, or only if nobody named it yet;
     /// returns the name the server keeps.
     pub async fn name_server(

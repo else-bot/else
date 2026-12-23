@@ -4,6 +4,7 @@
 // monitors and their icons; this keeps only what the window decides.
 import { type Accessor, signal, untracked } from "nsh";
 import { type ServerEntry, Servers, type SwitcherView } from "else-native";
+import { type ServerRow, type ServerUpdate, Updates } from "else-native-desktop";
 import { bots, link } from "else-native/session";
 import { closeSettings, openSettings, settingsOpen } from "./settings/sheet";
 import { select } from "./store";
@@ -20,7 +21,11 @@ export type ServerDialog = { kind: "icon"; server: string };
 
 /** What Settings › Servers shows: the saved servers, or the editor that
  * adds one or edits a saved one. */
-export type ServerPage = { kind: "list" } | { kind: "add" } | { kind: "edit"; server: string };
+export type ServerPage =
+  | { kind: "list" }
+  | { kind: "add" }
+  | { kind: "edit"; server: string }
+  | { kind: "update"; server: string };
 
 const pageShown = signal<ServerPage>({ kind: "list" });
 
@@ -28,7 +33,8 @@ const pageShown = signal<ServerPage>({ kind: "list" });
 export const serverPage: Accessor<ServerPage> = pageShown;
 
 /** Shows `page` in Settings › Servers, opening the sheet there, as GPUI's
- * rail Add and Edit connection… do. */
+ * rail Add and Edit connection… do, and its status links do for a
+ * server's update page. */
 export async function openServerPage(page: ServerPage) {
   if (page.kind === "list" || (await openSettings("server", true))) pageShown.set(page);
 }
@@ -127,4 +133,68 @@ export function shiftServer(id: string, by: number) {
 /** Says the window's text in a server's health ("Online · 3 unread"). */
 export function detail(entry: ServerEntry): string {
   return [entry.status, entry.unreadLine, entry.waitingLine].filter(Boolean).join(" · ");
+}
+
+// Each saved server's updater, by origin. Rust runs it while the app does
+// and starts it again for an edited key, so one reader per address is
+// kept for good rather than per row.
+const updates = new Map<string, Accessor<ServerUpdate | null>>();
+
+/** The saved server at `origin`'s updater, live; none until it reports. */
+export function serverUpdate(origin: string): Accessor<ServerUpdate | null> {
+  let update = updates.get(origin);
+  if (!update) {
+    const reader = signal<Accessor<ServerUpdate | null> | null>(null);
+    Updates.server(origin).then(
+      (read) => reader.set(read),
+      () => {},
+    );
+    update = () => reader()?.() ?? null;
+    updates.set(origin, update);
+  }
+  return update;
+}
+
+/** What Settings › Servers says of `entry`'s updates, live. */
+export function serverRow(entry: ServerEntry): ServerRow {
+  return Updates.row(
+    {
+      name: entry.name,
+      online: entry.health === "online",
+      incompatible: entry.health === "incompatible",
+      active: entry.active,
+      version: entry.version ?? null,
+      working: entry.working ?? null,
+      lastSeen: entry.lastSeen ?? null,
+    },
+    serverUpdate(entry.origin)(),
+  );
+}
+
+/** Starts `entry`'s update, or checks its status again (`action`). */
+export function updateServer(entry: ServerEntry, action: string) {
+  const update = untracked(serverUpdate(entry.origin));
+  if (!update) return;
+  try {
+    if (action === "check") Updates.check(update.target);
+    else Updates.install(update.target);
+  } catch (error) {
+    alertProblem(`Couldn't update ${entry.name}`)(error);
+  }
+}
+
+/** Updates every saved server that can update now, as GPUI's "Update
+ * all": one that refuses says why, by name. */
+export function updateAll() {
+  const refused: string[] = [];
+  for (const entry of untracked(servers)) {
+    const update = untracked(serverUpdate(entry.origin));
+    if (!update || !untracked(() => serverRow(entry)).canUpdate) continue;
+    try {
+      Updates.install(update.target);
+    } catch (error) {
+      refused.push(`${entry.name}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  if (refused.length > 0) alertProblem("Couldn't update every server")(new Error(refused.join("\n")));
 }

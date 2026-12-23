@@ -7,6 +7,7 @@ mod output;
 pub mod pane;
 mod release;
 mod remote;
+pub mod row;
 
 pub use remote::start as start_remote;
 
