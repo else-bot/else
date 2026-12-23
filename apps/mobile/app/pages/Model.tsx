@@ -21,6 +21,10 @@ const LOADING: ModelState = {
   saveProblem: null,
   refreshNote: null,
   unavailable: null,
+  title: null,
+  follow: null,
+  followDetail: null,
+  appliesNote: null,
 };
 
 export function Model(props: { bot: string }) {

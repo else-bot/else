@@ -5,6 +5,7 @@ import { alertProblem } from "../ui/Dialog";
 import { BotModel, type ModelState, type OptionItem, type PickList } from "else-native";
 import { useScope } from "else-native/scope";
 import { Button } from "../ui/Button";
+import { Switch } from "../ui/Switch";
 import { Note, Problem } from "../ui/Text";
 import { divided, Group, OptionRow } from "./Rows";
 
@@ -20,11 +21,17 @@ const LOADING: ModelState = {
   saveProblem: null,
   refreshNote: null,
   unavailable: null,
+  title: null,
+  follow: null,
+  followDetail: null,
+  appliesNote: null,
 };
 
-export function ModelView(props: { bot: string; onSaved: () => void }) {
+/** The bot's model, or with `routine` that routine's: its own model, or
+ * "Use bot model", as the GPUI app's Routine model dialog. */
+export function ModelView(props: { bot: string; routine?: string; onSaved: () => void }) {
   const picker = useScope(
-    () => BotModel.open(props.bot),
+    () => (props.routine ? BotModel.openRoutine(props.bot, props.routine) : BotModel.open(props.bot)),
     (lease) => BotModel.state(lease),
     (lease) => BotModel.close(lease),
     LOADING,
@@ -66,8 +73,21 @@ export function ModelView(props: { bot: string; onSaved: () => void }) {
           if (now.status === "loading") return <Note text="Loading…" />;
           if (now.status === "failed") return <Problem text={now.problem ?? ""} />;
           if (now.empty) return <Note text={now.empty} />;
+          const lists = now.follow !== true;
           return (
             <View class="gap-5">
+              <If when={now.title}>{(title) => <Text class="line-clamp-1 text-sm text-foreground">{title()}</Text>}</If>
+              <If when={now.follow !== null}>
+                <View class="gap-1">
+                  <Switch
+                    label="Use bot model"
+                    checked={now.follow === true}
+                    onChange={(on) => picker.act((lease) => BotModel.followBot(lease, on))}
+                  />
+                  <If when={now.followDetail}>{(detail) => <Note text={detail()} />}</If>
+                </View>
+              </If>
+              <If when={lists}>
               <If when={now.goneNote}>{(note) => <Note text={note()} />}</If>
               <Group title="Provider">
                 <View>{options("provider", now.lists.providers)}</View>
@@ -86,7 +106,9 @@ export function ModelView(props: { bot: string; onSaved: () => void }) {
                   <View>{options("speed", now.lists.speeds)}</View>
                 </Group>
               </If>
+              </If>
               <If when={now.followsNote}>{(note) => <Note text={note()} />}</If>
+              <If when={now.appliesNote}>{(note) => <Note text={note()} />}</If>
               <If when={now.unavailable}>{(note) => <Problem text={note()} />}</If>
             </View>
           );

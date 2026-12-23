@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 use super::model::{self, ProfileInfo, Reconciled};
 use super::profile::{self, PickList, ProfileLists};
+use super::routine::Change;
 use crate::ids::parse_id;
 use crate::scopes::{Lease, Registry, Scope, Scopes};
 use crate::session;
@@ -41,7 +42,23 @@ pub struct ModelState {
     pub refresh_note: Option<String>,
     /// No provider can run on the server's computer yet.
     pub unavailable: Option<String>,
+    /// A routine's picker: its name over the lists.
+    pub title: Option<String>,
+    /// A routine's picker: "Use bot model" is on, and the lists hide. None
+    /// for the bot's own picker.
+    pub follow: Option<bool>,
+    /// What "Use bot model" does, under it.
+    pub follow_detail: Option<String>,
+    /// A routine's picker: when the change applies.
+    pub applies_note: Option<String>,
 }
+
+/// What a routine's picker says of "Use bot model".
+pub const FOLLOW_DETAIL: &str = "Follow the bot's model, including future changes.";
+
+/// When a routine's new model applies.
+pub const ROUTINE_APPLIES: &str =
+    "Applies to future runs. Runs already queued or running keep their model.";
 
 /// What the picker says when `provider`'s latest list failed, as the GPUI
 /// picker says it: which list it shows instead.
@@ -62,9 +79,51 @@ struct Picker {
     bot: Uuid,
     load: Resource<ProfileInfo, String>,
     choice: Signal<Option<ProfileChoice>>,
-    save: Signal<Request<ProfileChoice>>,
+    target: Target,
     ready: Memo<bool>,
     state: Memo<ModelState>,
+}
+
+/// Whose model a picker picks.
+#[derive(Clone, Copy)]
+enum Target {
+    /// The bot's, saved by the picker's own request.
+    Bot {
+        save: Signal<Request<ProfileChoice>>,
+    },
+    /// A routine's own, or the bot's to follow.
+    Routine(RoutineTarget),
+}
+
+#[derive(Clone, Copy)]
+struct RoutineTarget {
+    id: Uuid,
+    name: Signal<String>,
+    /// "Use bot model" is on.
+    follow: Signal<bool>,
+    /// Its own model when the picker opened; none follows the bot.
+    own: Signal<Option<ProfileChoice>>,
+    /// The routine's change request, which its switches share.
+    request: Signal<Request<Change>>,
+}
+
+impl RoutineTarget {
+    /// What Apply saves: none follows the bot's model.
+    fn chosen(&self, choice: Option<ProfileChoice>) -> Option<ProfileChoice> {
+        if self.follow.get() { None } else { choice }
+    }
+
+    /// Apply changes something: a model picked, or following switched.
+    fn dirty(&self, choice: Option<ProfileChoice>) -> bool {
+        (self.follow.get() || choice.is_some()) && self.chosen(choice) != self.own.get()
+    }
+}
+
+/// What a picker is open for: a bot, or one of its routines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Key {
+    Bot(Uuid),
+    Routine(Uuid),
 }
 
 fn model_state(
@@ -100,7 +159,7 @@ fn model_state(
 }
 
 thread_local! {
-    static PICKERS: Scopes<Uuid, Picker> = Scopes::new("This picker is closed.");
+    static PICKERS: Scopes<Key, Picker> = Scopes::new("This picker is closed.");
 }
 
 /// Closes every picker, as a switch of servers does.
@@ -111,10 +170,10 @@ pub(crate) fn close_all() {
 /// Opens `bot`'s picker, or shares it with the bot's other Model page;
 /// the page's lease.
 fn open_picker(bot: Uuid) -> Result<Lease, String> {
-    if PICKERS.get(&bot).is_err() {
+    if PICKERS.get(&Key::Bot(bot)).is_err() {
         session::current()?;
     }
-    PICKERS.open(bot, || Ok(picker(bot)))
+    PICKERS.open(Key::Bot(bot), || Ok(picker(bot, None)))
 }
 
 /// The picker `lease` holds.
@@ -133,8 +192,19 @@ fn pick(lease: Lease, list: PickList, id: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// A new picker of `bot`, reading its profile.
-fn picker(bot: Uuid) -> Picker {
+/// A routine whose picker opens.
+struct Routine {
+    id: Uuid,
+    name: String,
+    /// Its own model; none follows the bot's.
+    own: Option<ProfileChoice>,
+    /// Its change request, which its switches share.
+    request: Signal<Request<Change>>,
+}
+
+/// A new picker of `bot`'s model, or of `routine`'s, reading the bot's
+/// profile.
+fn picker(bot: Uuid, routine: Option<Routine>) -> Picker {
     let load = resource(
         || Some(()),
         move |(), _| async move {
@@ -146,35 +216,79 @@ fn picker(bot: Uuid) -> Picker {
     );
     let choice = signal(None::<ProfileChoice>);
     let new = signal(profile::NewModels::new());
-    let save = signal(Request::<ProfileChoice>::Idle);
-    // The picker opens on what the bot uses now, once it has loaded.
+    let target = match routine {
+        None => Target::Bot {
+            save: signal(Request::Idle),
+        },
+        Some(r) => Target::Routine(RoutineTarget {
+            id: r.id,
+            name: signal(r.name),
+            follow: signal(r.own.is_none()),
+            own: signal(r.own),
+            request: r.request,
+        }),
+    };
+    // The picker opens on what the bot or the routine uses now, once it
+    // has loaded.
     let opened = stored(false);
     effect(move || {
         if let Some(info) = load.get()
             && !opened.replace(true)
         {
-            choice.set(model::shown(&info.providers, info.saved.as_ref()));
+            let bot_model = model::shown(&info.providers, info.saved.as_ref());
+            choice.set(match target {
+                Target::Bot { .. } => bot_model,
+                Target::Routine(r) => r.own.get_untracked().or(bot_model),
+            });
             new.set(crate::layout::see_models(&info.providers));
         }
     });
-    // Changed from what the bot uses now, own or followed: opening
-    // the screen and tapping Save cannot pin the defaults by accident.
-    let dirty = computed(move || match load.get() {
-        Some(ProfileInfo { saved, .. }) => {
-            let chosen = choice.get();
-            chosen.is_some() && chosen != saved.map(|s| s.choice)
+    let ready = computed(move || match target {
+        // Changed from what the bot uses now, own or followed: opening
+        // the screen and tapping Save cannot pin the defaults by accident.
+        Target::Bot { save } => {
+            let dirty = match load.get() {
+                Some(ProfileInfo { saved, .. }) => {
+                    let chosen = choice.get();
+                    chosen.is_some() && chosen != saved.map(|s| s.choice)
+                }
+                None => false,
+            };
+            dirty && !save.with(Request::busy)
         }
-        None => false,
+        Target::Routine(r) => {
+            load.with(|info| info.is_some())
+                && r.dirty(choice.get())
+                && !r.request.with(Request::busy)
+        }
     });
-    let ready = computed(move || dirty.get() && !save.with(Request::busy));
     let state = computed(move || {
         let mut state = choice.with(|choice| {
             new.with(|new| load.with(|info| model_state(info, load.error(), choice.as_ref(), new)))
         });
-        save.with(|r| {
-            state.save_label = if r.busy() { "Saving…" } else { "Save" }.to_owned();
-            state.save_problem = session::problem(r, model::SAVE_UNCONFIRMED);
-        });
+        match target {
+            Target::Bot { save } => save.with(|r| {
+                state.save_label = if r.busy() { "Saving…" } else { "Save" }.to_owned();
+                state.save_problem = session::problem(r, model::SAVE_UNCONFIRMED);
+            }),
+            Target::Routine(r) => {
+                state.title = Some(r.name.get());
+                state.follows_note = None;
+                state.follow = Some(r.follow.get());
+                state.follow_detail = Some(FOLLOW_DETAIL.to_owned());
+                state.applies_note = Some(ROUTINE_APPLIES.to_owned());
+                r.request.with(|request| {
+                    state.save_label = if request.busy() {
+                        "Applying…"
+                    } else {
+                        "Apply"
+                    }
+                    .to_owned();
+                    state.save_problem =
+                        super::problem(request).map(|p| format!("Couldn't apply. {p}"));
+                });
+            }
+        }
         state.can_save = ready.get();
         state
     });
@@ -182,7 +296,7 @@ fn picker(bot: Uuid) -> Picker {
         bot,
         load,
         choice,
-        save,
+        target,
         ready,
         state,
     }
@@ -200,6 +314,34 @@ impl BotModel {
     /// the bot's other Model page; the page's lease.
     pub fn open(bot: String, _cx: &mut ModuleCx) -> Result<Lease, String> {
         open_picker(parse_id(&bot, "bot")?)
+    }
+
+    /// Opens a picker of routine `routine`'s model, from `bot`'s open
+    /// details: its own model, or "Use bot model". The page's lease.
+    pub fn open_routine(bot: String, routine: String, _cx: &mut ModuleCx) -> Result<Lease, String> {
+        let bot = parse_id(&bot, "bot")?;
+        let id = parse_id(&routine, "routine")?;
+        let page = super::bot::get(bot)?;
+        let saved = super::routine::find_routine(&page, id)
+            .ok_or_else(|| super::routine::GONE.to_owned())?;
+        let opening = Routine {
+            id,
+            name: saved.name,
+            own: saved.model,
+            request: page.change(id),
+        };
+        PICKERS.open(Key::Routine(id), || Ok(picker(bot, Some(opening))))
+    }
+
+    /// Turns a routine picker's "Use bot model" on or off.
+    pub fn follow_bot(lease: Lease, on: bool, _cx: &mut ModuleCx) -> Result<(), String> {
+        match leased(lease)?.target {
+            Target::Routine(r) => {
+                r.follow.set(on);
+                Ok(())
+            }
+            Target::Bot { .. } => Err("The bot's own model follows nothing.".to_owned()),
+        }
     }
 
     /// Closes the page's `lease`; the last forgets the choice. A save it
@@ -241,13 +383,24 @@ impl BotModel {
     pub async fn save(lease: Lease) -> Result<bool, String> {
         let picker = leased(lease)?;
         let bot = picker.bot;
-        let Some(picked) = picker.choice.get_untracked() else {
-            return Ok(false);
-        };
         if !picker.ready.get_untracked() {
             return Ok(false);
         }
-        let save = picker.save;
+        let save = match picker.target {
+            Target::Bot { save } => save,
+            // A routine's model saves through its change, as its switches
+            // do; the routine's update brings it as the server saved it.
+            Target::Routine(r) => {
+                let chosen = untracked(|| r.chosen(picker.choice.get()));
+                let page = super::bot::get(bot)?;
+                return Ok(
+                    super::routine::send_change(bot, r.id, &page, Change::Model(chosen)).await,
+                );
+            }
+        };
+        let Some(picked) = picker.choice.get_untracked() else {
+            return Ok(false);
+        };
         let load = picker.load;
         let choice = picker.choice;
         // The page may close before the answer comes.
@@ -356,8 +509,12 @@ mod tests {
         let runtime = Runtime::default();
         let _entered = runtime.enter();
         let bot = Uuid::nil();
-        let first = PICKERS.open(bot, || Ok(picker(bot))).unwrap();
-        let second = PICKERS.open(bot, || Ok(picker(bot))).unwrap();
+        let first = PICKERS
+            .open(Key::Bot(bot), || Ok(picker(bot, None)))
+            .unwrap();
+        let second = PICKERS
+            .open(Key::Bot(bot), || Ok(picker(bot, None)))
+            .unwrap();
         leased(first).unwrap().load.mutate(ProfileInfo {
             providers: vec![provider(
                 "a",
@@ -378,5 +535,67 @@ mod tests {
             "a closed page's lease picks nothing"
         );
         assert_eq!(effort_shown(second).as_deref(), Some("low"));
+    }
+
+    #[test]
+    fn a_routine_picker_applies_its_own_model_or_follows_the_bot() {
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let bot = Uuid::nil();
+        let own = crate::screens::profile::tests::choice("a", "m1", "low", "default");
+        let request = signal(Request::<Change>::Idle);
+        let open = |own: Option<ProfileChoice>| {
+            let routine = Routine {
+                id: Uuid::from_u128(own.is_some() as u128 + 1),
+                name: "Digest".into(),
+                own,
+                request,
+            };
+            let lease = PICKERS
+                .open(Key::Routine(routine.id), || Ok(picker(bot, Some(routine))))
+                .unwrap();
+            leased(lease).unwrap().load.mutate(ProfileInfo {
+                providers: vec![provider(
+                    "a",
+                    true,
+                    &[("m1", &["low", "high"], &["default"])],
+                )],
+                saved: None,
+            });
+            lease
+        };
+        let state = |lease| leased(lease).unwrap().state.get_untracked();
+        let target = |lease| match leased(lease).unwrap().target {
+            Target::Routine(r) => r,
+            Target::Bot { .. } => panic!("a routine's picker"),
+        };
+
+        // Its own model: opening and applying changes nothing.
+        let custom = open(Some(own.clone()));
+        let shown = state(custom);
+        assert_eq!(shown.title.as_deref(), Some("Digest"));
+        assert_eq!(shown.follow, Some(false));
+        assert_eq!(shown.save_label, "Apply");
+        assert!(!shown.can_save);
+        pick(custom, PickList::Effort, "high").unwrap();
+        assert!(state(custom).can_save);
+        // Following the bot again saves no model.
+        target(custom).follow.set(true);
+        assert!(state(custom).can_save);
+        assert_eq!(untracked(|| target(custom).chosen(Some(own.clone()))), None);
+
+        // Following the bot: turning it off picks a model of its own.
+        let follows = open(None);
+        assert_eq!(state(follows).follow, Some(true));
+        assert!(!state(follows).can_save);
+        target(follows).follow.set(false);
+        assert!(state(follows).can_save);
+
+        // Not while another change of the routine is under way.
+        request.update(|r| {
+            r.begin(Change::Enable(true));
+        });
+        assert!(!state(follows).can_save);
+        assert_eq!(state(follows).save_label, "Applying…");
     }
 }

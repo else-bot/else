@@ -295,6 +295,11 @@ pub struct DetailsItem {
     /// A watcher's last check output, which View log shows; none while it
     /// has none.
     pub log: Option<String>,
+    /// A routine's "Custom" or "Bot" model, beside Change model… in its
+    /// menu; none for anything else, reminders included.
+    pub model_badge: Option<String>,
+    /// Change model… can open: the server lists providers.
+    pub model_changeable: bool,
 }
 
 /// What a tap on an item opens.
@@ -461,6 +466,8 @@ fn routine_item(
         meta: routine_meta(routine, providers, quiet),
         switch: Some(switch),
         quiet: routine.run_at.is_none().then_some(quiet),
+        model_badge: super::routine::model_badge(routine),
+        model_changeable: !providers.is_empty(),
         ..item(
             format!("routine-{}", routine.id),
             ItemKind::Routine,

@@ -12,6 +12,7 @@ use nsh_core::prelude::*;
 use uuid::Uuid;
 
 use crate::api::{Client, ClientError};
+use else_wire::settings::ProfileChoice;
 use std::rc::Rc;
 
 use else_client::request::Request;
@@ -31,6 +32,8 @@ pub enum Change {
     Retry(Uuid),
     /// The failures shown, named by the routine's `failure_revision`.
     ClearFailures(i64),
+    /// Its own model; none follows the bot's.
+    Model(Option<ProfileChoice>),
     Delete,
 }
 
@@ -49,6 +52,7 @@ impl Change {
                 .dismiss_routine_failures(bot, id, seen)
                 .await
                 .map(drop),
+            Change::Model(model) => client.set_routine_model(bot, id, model).await.map(drop),
             Change::Delete => client.delete_routine(bot, id).await,
         }
     }
@@ -166,6 +170,17 @@ pub fn delete_note(reminder: bool) -> &'static str {
     }
 }
 
+/// Where a routine's model comes from, as its menu's Change model… marks
+/// it: "Custom" for its own, "Bot" for the bot's; none for a reminder.
+pub fn model_badge(routine: &Routine) -> Option<String> {
+    let badge = if routine.model.is_some() {
+        "Custom"
+    } else {
+        "Bot"
+    };
+    routine.run_at.is_none().then(|| badge.to_owned())
+}
+
 /// What a page shows once the routine left the lists.
 pub const GONE: &str = "This routine is no longer on the list.";
 
@@ -231,6 +246,8 @@ pub struct RoutineView {
     pub delete_label: String,
     /// What the delete's confirmation says.
     pub delete_note: String,
+    /// "Custom" or "Bot": whose model it runs with; none for a reminder.
+    pub model_badge: Option<String>,
 }
 
 fn routine_state(current: Option<&Routine>, loaded: bool) -> RoutineState {
@@ -279,6 +296,7 @@ fn routine_state(current: Option<&Routine>, loaded: bool) -> RoutineState {
         }
         .to_owned(),
         delete_note: delete_note(reminder).to_owned(),
+        model_badge: model_badge(r),
     };
     RoutineState {
         title: r.name.clone(),
@@ -372,7 +390,7 @@ fn follow_runs(held: std::rc::Weak<Scope<OpenBot>>, bot: Uuid, id: Uuid) -> Sign
     history
 }
 
-fn find_routine(page: &OpenBot, id: Uuid) -> Option<Routine> {
+pub(super) fn find_routine(page: &OpenBot, id: Uuid) -> Option<Routine> {
     page.chat(|c| {
         c.conversation().and_then(|conversation| {
             conversation
@@ -388,7 +406,7 @@ fn find_routine(page: &OpenBot, id: Uuid) -> Option<Routine> {
     .flatten()
 }
 
-fn send_change(
+pub(super) fn send_change(
     bot: Uuid,
     id: Uuid,
     page: &Scope<OpenBot>,
@@ -523,6 +541,15 @@ impl BotRoutines {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_routine_says_whose_model_it_runs_with() {
+        let own = json!({ "model": { "provider_id": "a", "model": "m1", "reasoning_effort": "low", "service_tier": "default" } });
+        assert_eq!(model_badge(&routine(own)).as_deref(), Some("Custom"));
+        assert_eq!(model_badge(&routine(json!({}))).as_deref(), Some("Bot"));
+        let reminder = json!({ "run_at": "2026-12-24T09:00:00Z" });
+        assert_eq!(model_badge(&routine(reminder)), None);
+    }
 
     #[test]
     fn a_refused_retry_says_why_in_plain_words() {

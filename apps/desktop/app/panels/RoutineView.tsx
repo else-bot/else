@@ -17,7 +17,12 @@ const NONE: RoutineState = {
   request: { busy: false, problem: null },
 };
 
-export function RoutineView(props: { bot: string; routine: string; onGone: () => void }) {
+export function RoutineView(props: {
+  bot: string;
+  routine: string;
+  onGone: () => void;
+  onOpen: (view: { view: "routine-model"; routine: string }) => void;
+}) {
   const { bot, routine } = props;
   const state = useBot(bot, (lease) => BotRoutines.routine(lease, routine), NONE).state;
   effect(() => {
@@ -87,6 +92,24 @@ export function RoutineView(props: { bot: string; routine: string; onGone: () =>
                 </View>
               </If>
             </Group>
+            <If when={view().modelBadge}>
+              {(badge) => (
+                <Group title="Run with">
+                  <View class="flex-row items-center gap-2 px-3 py-2">
+                    <View class="rounded-sm bg-foreground/7 px-1.5 py-px">
+                      <Text class="text-[11px] font-medium text-muted-foreground">{badge()}</Text>
+                    </View>
+                    <View class="flex-1" />
+                    <Button
+                      label="Change model…"
+                      size="sm"
+                      disabled={!idle()}
+                      onPress={() => props.onOpen({ view: "routine-model", routine })}
+                    />
+                  </View>
+                </Group>
+              )}
+            </If>
             <View class="flex-row flex-wrap gap-2">
               <If when={view().canRetry}>
                 <Button

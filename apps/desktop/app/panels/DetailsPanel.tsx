@@ -29,7 +29,8 @@ import { useBot } from "./useBot";
 export type PanelView =
   | { view: "details" }
   | { view: "model" }
-  | { view: "routine"; routine: string };
+  | { view: "routine"; routine: string }
+  | { view: "routine-model"; routine: string };
 
 const EMPTY: DetailsState = {
   found: false,
@@ -67,6 +68,8 @@ export function DetailsPanel(props: { bot: string }) {
         return "Model";
       case "routine":
         return "Routine";
+      case "routine-model":
+        return "Routine model";
       default:
         return "Details";
     }
@@ -123,7 +126,9 @@ export function DetailsPanel(props: { bot: string }) {
             case "model":
               return <ModelView bot={bot} onSaved={back} />;
             case "routine":
-              return <RoutineView bot={bot} routine={now.routine} onGone={back} />;
+              return <RoutineView bot={bot} routine={now.routine} onGone={back} onOpen={push} />;
+            case "routine-model":
+              return <ModelView bot={bot} routine={now.routine} onSaved={back} />;
             default:
               return <BotPane bot={bot} onOpen={push} computer={detailsTab() === "computer"} />;
           }
@@ -445,7 +450,7 @@ function Item(props: { bot: string; item: DetailsItem; onOpen: (view: PanelView)
                   size="sm"
                   label={`Actions for ${item().title}`}
                   disabled={busy()}
-                  onPress={() => routineMenu(props.bot, item(), button)}
+                  onPress={() => routineMenu(props.bot, item(), props.onOpen, button)}
                 />
               );
             })()}
@@ -513,7 +518,7 @@ function Toggle(props: { label: string; on: boolean; disabled: boolean; onChange
 
 /** A routine's actions: whether it posts only news, and Delete; a
  * reminder has only Delete. */
-async function routineMenu(bot: string, item: DetailsItem, button?: ViewRef) {
+async function routineMenu(bot: string, item: DetailsItem, onOpen: (view: PanelView) => void, button?: ViewRef) {
   if (!isAvailable) return;
   const remove = async () => {
     const reminder = item.quiet === null;
@@ -532,6 +537,13 @@ async function routineMenu(bot: string, item: DetailsItem, button?: ViewRef) {
             checked: quiet,
             onSelect: () =>
               BotRoutines.setRoutine(bot, item.id, "quiet", !quiet).catch(alertProblem("Couldn't save")),
+          },
+          // As the GPUI menu: whose model it runs with, beside Change model….
+          { label: "Run with", disabled: true },
+          {
+            label: `Change model… · ${item.modelBadge ?? "Bot"}`,
+            disabled: !item.modelChangeable,
+            onSelect: () => onOpen({ view: "routine-model", routine: item.id }),
           },
           { type: "separator" as const },
         ]),
