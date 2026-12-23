@@ -770,16 +770,16 @@ function EventLine(props: { line: ChatLine }) {
 
 /** Email that woke the bot; a press reads it. */
 function Mail(props: { mails: MailItem[] }) {
-  const reading = signal<MailItem | null>(null);
+  const reading = signal<number | null>(null);
   return (
     <View class="my-2 gap-3 rounded-(--radius-lg) border border-border bg-card p-4">
       <View class="flex-row items-center gap-1.5">
         <Icon name="mail" tone="primary" size="xs" />
         <Text class="text-[11px] font-semibold tracking-wide text-primary">NEW EMAIL</Text>
       </View>
-      {props.mails.map((mail) => (
+      {props.mails.map((mail, index) => (
         <BaseButton
-          onPress={() => !mail.gone && reading.set(mail)}
+          onPress={() => !mail.gone && reading.set(index)}
           disabled={mail.gone}
           accessibilityLabel={`Email ${mail.from.replace(/^From /, "from ")}: ${mail.subject}`}
           class={`gap-0.5 rounded-(--radius) p-1 ${mail.gone ? "" : "cursor-pointer hover:bg-hover"}`}
@@ -789,7 +789,9 @@ function Mail(props: { mails: MailItem[] }) {
           <If when={mail.place}>{(place) => <Text class="text-xs text-muted-foreground">{place()}</Text>}</If>
         </BaseButton>
       ))}
-      <If when={reading()}>{(mail) => <MailDialog mail={mail()} onClose={() => reading.set(null)} />}</If>
+      <If when={reading() !== null}>
+        <MailDialog mails={props.mails} start={reading() ?? 0} onClose={() => reading.set(null)} />
+      </If>
     </View>
   );
 }

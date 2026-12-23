@@ -6,6 +6,7 @@ import { Desktop } from "else-native-desktop";
 import { Dialog } from "nsh/base";
 import { ChatFiles, Chats, type FileItem } from "else-native";
 import { Button, IconButton } from "../ui/Button";
+import { message } from "else-native/scope";
 import { alertProblem, useModal } from "../ui/Dialog";
 
 /** Saves `file` where the owner chooses. */
@@ -26,18 +27,20 @@ export function copyImage(bot: string, file: FileItem) {
   ChatFiles.copyImage(bot, file.id, file.mediaType).catch(failed);
 }
 
+type Loaded = { kind: "loading" } | { kind: "failed"; problem: string } | { kind: "shown"; path: string };
+
 export function ImageViewer(props: { bot: string; images: FileItem[]; start: number; onClose: () => void }) {
   const at = signal(Math.max(0, Math.min(props.start, props.images.length - 1)));
-  const path = signal<string | null>(null);
+  const loaded = signal<Loaded>({ kind: "loading" });
   const file = () => props.images[at()];
   const many = () => props.images.length > 1;
   const show = (index: number) => {
     if (index < 0 || index >= props.images.length) return;
     at.set(index);
-    path.set(null);
+    loaded.set({ kind: "loading" });
     Chats.localFile(props.bot, props.images[index].id).then(
-      (local) => at() === index && path.set(local),
-      () => {},
+      (path) => at() === index && loaded.set({ kind: "shown", path }),
+      (error) => at() === index && loaded.set({ kind: "failed", problem: message(error) }),
     );
   };
   show(at());
@@ -76,16 +79,27 @@ export function ImageViewer(props: { bot: string; images: FileItem[]; start: num
             <IconButton icon="chevron-left" label="Previous image" disabled={at() === 0} onPress={() => show(at() - 1)} />
           </If>
           <View class="flex-1 self-stretch items-center justify-center">
-            <If when={path()} else={<Text class="text-[13px] text-white">Loading…</Text>}>
-              {(local) => (
-                <Image
-                  src={`file://${local()}`}
-                  accessibilityLabel={file().name}
-                  class="size-full"
-                  style={{ objectFit: "contain" }}
-                />
-              )}
-            </If>
+            {() => {
+              const now = loaded();
+              if (now.kind === "shown")
+                return (
+                  <Image
+                    src={`file://${now.path}`}
+                    accessibilityLabel={file().name}
+                    class="size-full"
+                    style={{ objectFit: "contain" }}
+                  />
+                );
+              if (now.kind === "loading") return <Text class="text-[13px] text-white">Loading image…</Text>;
+              // As the GPUI viewer: why, and Retry, instead of loading forever.
+              return (
+                <View class="max-w-[400px] items-center gap-3">
+                  <Text class="text-[13px] text-white">Could not load this image</Text>
+                  <Text class="text-center text-xs text-white/70">{now.problem}</Text>
+                  <Button label="Retry" size="sm" onPress={() => show(at())} />
+                </View>
+              );
+            }}
           </View>
           <If when={many()}>
             <IconButton

@@ -448,6 +448,49 @@ fn event_item(event: &conversation::Event, registry: &else_client::mention::Regi
     }
 }
 
+/// A reply's Markdown with each image it links to spelled "Image
+/// unavailable: label", as the GPUI app shows them: a reply's pictures come
+/// as its files, and a link to one elsewhere is never fetched.
+fn unavailable_images(markdown: &str) -> String {
+    use markdown::mdast::Node;
+    fn visit(node: &Node, spans: &mut Vec<(usize, usize, String)>) {
+        let label = match node {
+            Node::Image(image) if image.alt.is_empty() => Some(&image.url),
+            Node::Image(image) => Some(&image.alt),
+            Node::ImageReference(image) if image.alt.is_empty() => Some(&image.identifier),
+            Node::ImageReference(image) => Some(&image.alt),
+            _ => None,
+        };
+        if let (Some(label), Some(at)) = (label, node.position()) {
+            spans.push((at.start.offset, at.end.offset, label.clone()));
+            return;
+        }
+        for child in node.children().into_iter().flatten() {
+            visit(child, spans);
+        }
+    }
+    let Ok(root) = markdown::to_mdast(markdown, &markdown::ParseOptions::gfm()) else {
+        return markdown.to_owned();
+    };
+    let mut spans = Vec::new();
+    visit(&root, &mut spans);
+    let mut out = markdown.to_owned();
+    for (start, end, label) in spans.into_iter().rev() {
+        // Its words as plain text, whatever marks they hold.
+        let escaped: String = label
+            .chars()
+            .flat_map(|c| {
+                let mark = c.is_ascii_punctuation().then_some('\\');
+                mark.into_iter().chain([c])
+            })
+            .collect();
+        if out.is_char_boundary(start) && out.is_char_boundary(end) {
+            out.replace_range(start..end, &format!("Image unavailable: {escaped}"));
+        }
+    }
+    out
+}
+
 /// What a rule line says the bot did.
 fn rule_change(change: else_wire::rules::RuleChange) -> &'static str {
     use else_wire::rules::RuleChange;
@@ -776,7 +819,7 @@ fn line(
             out.id = id.to_string();
             out.text = text.clone();
             out.files = files.iter().map(files::item).collect();
-            out.markdown = crate::mentions::markdown(text, registry);
+            out.markdown = unavailable_images(&crate::mentions::markdown(text, registry));
             out.streaming = *streaming;
             out.reaction = reaction.map(|kind| else_client::reply::mark(kind).to_owned());
             out.reaction_label = reaction.map(|kind| {
@@ -1424,5 +1467,21 @@ mod tests {
         let lines = runs(&routine_chat("failed", "2026-12-02T09:00:00Z"));
         let banner = lines[3].routine.as_ref().expect("the run's banner");
         assert_eq!(banner.retry, None);
+    }
+
+    #[test]
+    fn a_replys_images_read_as_unavailable_with_their_label() {
+        assert_eq!(
+            unavailable_images("See ![the chart](https://x.test/a.png) and **this**."),
+            "See Image unavailable: the chart and **this**."
+        );
+        assert_eq!(
+            unavailable_images("![](https://x.test/b.png)"),
+            "Image unavailable: https\\:\\/\\/x\\.test\\/b\\.png"
+        );
+        assert_eq!(
+            unavailable_images("`![not](an image)`"),
+            "`![not](an image)`"
+        );
     }
 }

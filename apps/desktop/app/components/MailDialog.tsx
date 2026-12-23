@@ -1,6 +1,8 @@
-// An email that woke the bot, read in a dialog: its headers, its HTML
-// offline (or its text) and its files, each opened in its default app
-// (`Mail`). Its links open in the browser or the mail client.
+// The emails that woke the bot, read in a dialog one at a time (Previous
+// and Next step through a turn's emails): its headers, its HTML offline
+// (or its text) and its files, each opened in its default app (`Mail`).
+// Its links open in the browser or the mail client. A read that may pass
+// offers Try again.
 import { Scroll, signal, Text, View } from "nsh";
 import { type EmailView, Mail, type MailItem } from "else-native";
 import { message } from "else-native/scope";
@@ -9,28 +11,72 @@ import { SafePage } from "./SafePage";
 import { alertProblem, Dialog } from "../ui/Dialog";
 import { Note, Problem } from "../ui/Text";
 
-type Loaded = { kind: "loading" } | { kind: "failed"; problem: string } | { kind: "shown"; email: EmailView };
+type Loaded =
+  | { kind: "loading" }
+  | { kind: "failed"; problem: string; retry: boolean }
+  | { kind: "shown"; email: EmailView };
 
-export function MailDialog(props: { mail: MailItem; onClose: () => void }) {
+export function MailDialog(props: { mails: MailItem[]; start: number; onClose: () => void }) {
+  const at = signal(Math.max(0, Math.min(props.start, props.mails.length - 1)));
+  const mail = () => props.mails[at()];
   const loaded = signal<Loaded>({ kind: "loading" });
   const plain = signal(false);
-  Mail.read(props.mail.id).then(
-    (email) => loaded.set({ kind: "shown", email }),
-    (error) => loaded.set({ kind: "failed", problem: message(error) }),
-  );
+  const load = (index: number) => {
+    at.set(index);
+    loaded.set({ kind: "loading" });
+    Mail.open(props.mails[index].id).then(
+      (read) => {
+        if (at() !== index) return;
+        if (read.email) loaded.set({ kind: "shown", email: read.email });
+        else loaded.set({ kind: "failed", problem: read.problem ?? "", retry: read.retry });
+      },
+      (error) => at() === index && loaded.set({ kind: "failed", problem: message(error), retry: true }),
+    );
+  };
+  load(at());
+  const count = () => props.mails.length;
   return (
     <Dialog
       open
       wide
       onOpenChange={(open) => !open && props.onClose()}
-      title={props.mail.title}
+      title={mail().title}
       footer={<Button label="Done" variant="primary" onPress={props.onClose} />}
     >
-      <View>
+      <View class="gap-3">
+        <If when={count() > 1}>
+          <View class="flex-row items-center gap-1">
+            <Button
+              label="Previous"
+              accessibilityLabel="Previous email"
+              size="sm"
+              variant="ghost"
+              disabled={at() === 0}
+              onPress={() => load(at() - 1)}
+            />
+            <Text class="text-xs text-muted-foreground">{`${at() + 1} of ${count()}`}</Text>
+            <Button
+              label="Next"
+              accessibilityLabel="Next email"
+              size="sm"
+              variant="ghost"
+              disabled={at() === count() - 1}
+              onPress={() => load(at() + 1)}
+            />
+          </View>
+        </If>
         {() => {
           const now = loaded();
           if (now.kind === "loading") return <Note text="Loading…" />;
-          if (now.kind === "failed") return <Problem text={now.problem} />;
+          if (now.kind === "failed")
+            return (
+              <View class="items-start gap-2">
+                {now.retry ? <Problem text={now.problem} /> : <Note text={now.problem} />}
+                <If when={now.retry}>
+                  <Button label="Try again" size="sm" onPress={() => load(at())} />
+                </If>
+              </View>
+            );
           const email = now.email;
           return (
             <Scroll class="max-h-[420px]" contentClass="gap-3">
@@ -56,7 +102,7 @@ export function MailDialog(props: { mail: MailItem; onClose: () => void }) {
                       <If when={page.blockedNote}>{(note) => <Note text={note()} />}</If>
                       <SafePage
                         page={page}
-                        label={`The email ${props.mail.title}`}
+                        label={`The email ${mail().title}`}
                         class="h-[400px] overflow-hidden rounded-(--radius) border border-border"
                       />
                     </View>
@@ -74,7 +120,7 @@ export function MailDialog(props: { mail: MailItem; onClose: () => void }) {
                   icon="paperclip"
                   size="sm"
                   onPress={() =>
-                    Mail.openAttachment(props.mail.id, email.parts[index], email.names[index]).catch(
+                    Mail.openAttachment(mail().id, email.parts[index], email.names[index]).catch(
                       alertProblem("Couldn't open the file"),
                     )
                   }

@@ -191,6 +191,42 @@ pub async fn open_attachment(
     Ok(())
 }
 
+/// An email the desktop's reader asked for: the email, or why it did not
+/// open and whether asking again could help.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct MailRead {
+    pub email: Option<EmailView>,
+    /// "Could not open this email. …", or why it never will.
+    pub problem: Option<String>,
+    /// Try again could help: not for an email deleted, moved away or too
+    /// large, nor one whose inbox refuses it.
+    pub retry: bool,
+}
+
+/// Codes of an email that will not open however often it is asked for.
+const LASTING: &[&str] = &[
+    "message_deleted",
+    "message_not_found",
+    "stale_message_reference",
+    "mail_forbidden",
+    "mail_message_too_large",
+];
+
+/// What the reader says of a failed read, as the GPUI reader words it.
+fn read_problem(error: &crate::api::ClientError) -> MailRead {
+    let lasting = error.code().is_some_and(|code| LASTING.contains(&code));
+    let why = session::redact_keys(error.to_string());
+    MailRead {
+        email: None,
+        problem: Some(if lasting {
+            why
+        } else {
+            format!("Could not open this email. {why}")
+        }),
+        retry: !lasting,
+    }
+}
+
 /// Reading the email that woke a bot.
 #[module]
 pub struct Mail;
@@ -209,6 +245,22 @@ impl Mail {
             .await
             .map(|email| EmailView::of(&email))
             .map_err(|err| session::redact_keys(err.to_string()))
+    }
+
+    /// The email a chat's mail line names (its `id`) for the desktop's
+    /// reader: the email, or why not and whether Try again could help.
+    pub async fn open(id: String) -> Result<MailRead, String> {
+        let (account, message) = parse_key(&id)?;
+        let server = session::current()?;
+        Ok(
+            match server.client.clone().view_email(account, message).await {
+                Ok(email) => MailRead {
+                    email: Some(EmailView::of(&email)),
+                    ..MailRead::default()
+                },
+                Err(error) => read_problem(&error),
+            },
+        )
     }
 
     /// Downloads the email's attachment `part` (named `name`) and opens it
@@ -334,6 +386,25 @@ mod tests {
         assert_eq!(
             view.html_note.as_deref(),
             Some("The HTML version is too large to show, so this is its text.")
+        );
+    }
+
+    #[test]
+    fn a_read_that_may_pass_offers_try_again_and_a_gone_email_does_not() {
+        let api = |code: &str| crate::api::ClientError::Api {
+            status: 404,
+            code: code.into(),
+            message: "Gone.".into(),
+            retryable: false,
+        };
+        let gone = read_problem(&api("message_deleted"));
+        assert!(!gone.retry);
+        let busy = read_problem(&api("mail_unavailable"));
+        assert!(busy.retry);
+        assert!(
+            busy.problem
+                .unwrap()
+                .starts_with("Could not open this email. ")
         );
     }
 }
