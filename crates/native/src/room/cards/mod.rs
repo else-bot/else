@@ -220,7 +220,7 @@ impl Room {
         };
         match (ask, &state) {
             (Ask::Question(question), CardState::Connection(state)) => {
-                connection::show(&mut item, question, state);
+                connection::show(&mut item, question, state, &self.bot_name());
             }
             (
                 Ask::Question(question),

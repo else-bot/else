@@ -510,7 +510,20 @@ pub(crate) fn receipt(
     reply: Option<&str>,
     stamp: impl Fn(chrono::DateTime<chrono::Utc>) -> String,
 ) -> ReceiptItem {
-    let (done, outcome, marker) = if question.is_approval() {
+    let connects = question.mcp_connection().is_some() || question.email_connection().is_some();
+    let (done, outcome, marker) = if connects {
+        let connected = question.status == QuestionStatus::Answered
+            && question.answer.as_ref().and_then(QuestionAnswer::single) == Some(APPROVE);
+        let outcome = match question.status {
+            _ if connected && question.email_connection().is_some() => {
+                "Every bot can use it when you ask."
+            }
+            _ if connected => "Connected. Every bot can use it when you ask.",
+            QuestionStatus::Skipped => "Skipped: you sent a new message instead.",
+            _ => "Cancelled before the connection finished.",
+        };
+        (connected, outcome.to_owned(), None)
+    } else if question.is_approval() {
         let approved = question.status == QuestionStatus::Answered
             && question
                 .answer
@@ -530,9 +543,13 @@ pub(crate) fn receipt(
             .unwrap_or_default();
         (resumed, outcome, Some(format!("{marker}{at}")))
     };
+    let title = match question.email_connection() {
+        Some(email) if done && connects => format!("{} connected", email.provider.label()),
+        _ => question.title.clone(),
+    };
     ReceiptItem {
         done,
-        title: question.title.clone(),
+        title,
         outcome,
         marker,
         context: context(question),
@@ -838,6 +855,29 @@ mod tests {
             read(&task).outcome,
             "Always allowed for this bot: Manage Tailscale on SSH host omarchy-m1."
         );
+    }
+
+    #[test]
+    fn a_settled_connection_says_whether_it_connected() {
+        let inbox = question(
+            "external",
+            &[APPROVE, DENY],
+            json!({"status": "answered", "answer": APPROVE, "action": {"email_connection": {
+                "provider": "gmail", "address": "me@example.com"}}}),
+        );
+        let shown = receipt(&inbox, "Mail", None, stamp);
+        assert_eq!(shown.title, "Gmail connected");
+        assert_eq!(shown.outcome, "Every bot can use it when you ask.");
+        let declined = question(
+            "external",
+            &[APPROVE, DENY],
+            json!({"status": "cancelled", "action": {"mcp_connection": {
+                "id": "linear", "provider": null, "scopes": []}}}),
+        );
+        let shown = receipt(&declined, "Mail", None, stamp);
+        assert_eq!(shown.title, "Run it?");
+        assert_eq!(shown.outcome, "Cancelled before the connection finished.");
+        assert!(!shown.done);
     }
 
     #[test]
