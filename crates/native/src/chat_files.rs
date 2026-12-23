@@ -5,7 +5,6 @@
 //! (`files::fetch`). The GPUI app's rules.
 
 use base64::Engine as _;
-use nsh_core::file_dialog::SaveDialog;
 use nsh_core::prelude::*;
 use uuid::Uuid;
 
@@ -78,7 +77,7 @@ impl ChatFiles {
             .and_then(|n| n.to_str())
             .unwrap_or("file")
             .to_owned();
-        let Some(target) = pick_save_path(SaveDialog::new().file_name(name)).await? else {
+        let Some(target) = file_dialog().file_name(name).save_file().await? else {
             return Ok(false);
         };
         std::fs::copy(&path, &target)

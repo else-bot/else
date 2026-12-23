@@ -47,7 +47,7 @@ if [[ -z $nsh ]]; then
   nsh=$HOME/.nsh-$want/bin/nsh
 fi
 case $(uname -s) in
-  # NSH 0.10 leaves a macOS package unsigned unless told to sign it.
+  # NSH leaves a macOS package unsigned unless told to sign it.
   Darwin) target=macos runner=else.bot.app/Contents/MacOS/elsebot sign=(--sign -) ;;
   Linux) target=linux runner=else.bot/elsebot sign=() ;;
   *) echo "the desktop packages only on macOS and Linux" >&2; exit 1 ;;

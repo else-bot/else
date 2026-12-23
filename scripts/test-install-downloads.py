@@ -95,7 +95,7 @@ FAKE_NSH = r'''#!/usr/bin/env python3
 import json, os, plistlib, sys
 from pathlib import Path
 if sys.argv[1:] == ["--version"]:
-    print("nsh 0.10.0")
+    print("nsh 0.11.0")
     sys.exit()
 args = sys.argv[1:]
 value = lambda flag, default=None: args[args.index(flag) + 1] if flag in args else default
@@ -607,7 +607,7 @@ printf '%s\\n' "$ELSE_INSTALL_STAGE" > "$TEST_PHASE"
     def test_failed_fallback_build_preserves_current_installation(self):
         self.run_installer("--yes", "--app-only", "--version", "0.0.1")
         self.source_toolchain()
-        executable(self.installation / "toolchain/nsh-0.10.0/bin/nsh", '#!/bin/sh\n[ "$1" != --version ] || { echo "nsh 0.10.0"; exit; }\necho "build failed" >&2\nexit 1\n')
+        executable(self.installation / "toolchain/nsh-0.11.0/bin/nsh", '#!/bin/sh\n[ "$1" != --version ] || { echo "nsh 0.11.0"; exit; }\necho "build failed" >&2\nexit 1\n')
         (self.root / "releases/download/v0.0.2/SHA256SUMS").unlink()
         result = self.run_installer("--yes", "--app-only", "--version", "0.0.2", success=False)
         self.assertIn("build failed", result.stderr)
@@ -638,7 +638,7 @@ printf '%s\\n' "$ELSE_INSTALL_STAGE" > "$TEST_PHASE"
         self.assertEqual(self.pointer("app-current"), Path("versions/0.0.2"))
         calls = (self.installation / "build/nsh-calls").read_text().split()
         self.assertEqual(calls[:3], ["package", "--target", "macos"])
-        # NSH 0.10 leaves a macOS package unsigned unless asked to sign it.
+        # NSH leaves a macOS package unsigned unless asked to sign it.
         self.assertEqual(calls[-4:], ["--app-version", "0.0.2", "--sign", "-"])
         app = self.installation / "Applications/else.bot.app/Contents"
         self.assertEqual(plistlib.loads((app / "Info.plist").read_bytes())["CFBundleShortVersionString"], "0.0.2")
@@ -700,7 +700,7 @@ esac
     def source_toolchain(self):
         toolchain = self.installation / "toolchain/cargo/bin"
         executable(toolchain / "rustc", "#!/bin/sh\necho 'rustc 1.99.1'\n")
-        executable(self.installation / "toolchain/nsh-0.10.0/bin/nsh", FAKE_NSH)
+        executable(self.installation / "toolchain/nsh-0.11.0/bin/nsh", FAKE_NSH)
         executable(toolchain / "cargo", r'''#!/bin/bash
 set -eu
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)

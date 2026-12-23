@@ -29,10 +29,10 @@ EOF
 LEGACY_MIN_RUST="1.94.0"
 MSB_VERSION="0.7.13"
 # The NSH CLI that builds the desktop app from source, pinned by checksum.
-NSH_VERSION="0.10.0"
-NSH_SHA256_MACOS_ARM64="023f7b2d5c6fa2cc8d4bfe7e65810424234bdd0b3eb4f2f7d0f4dfec96026301"
-NSH_SHA256_LINUX_X86_64="e3cf02629ba3efc781f76a60a29b7a85d89c5fba700dc868f346136f987e7f01"
-NSH_SHA256_LINUX_ARM64="0643a527b37af73b76e7ca6bd15b98c90bbebc010be6221e6d6731ef1c556025"
+NSH_VERSION="0.11.0"
+NSH_SHA256_MACOS_ARM64="0a226c02f5fed9f2259394f8aabd0ffb5bbdbdf226711ea4be429639ca91761c"
+NSH_SHA256_LINUX_X86_64="518c8536ce9c4bbcf47b5827af70404027a2bb7d287c05f1537d0dbbdd4dc287"
+NSH_SHA256_LINUX_ARM64="c2b75bdb91ee7eb65af74b26f2a74f7e446e73c6675ef7db9666caea1b7040de"
 # The desktop app as `nsh package` writes it: the macOS bundle or the Linux
 # directory, and the runner inside it.
 DESKTOP_ID="bot.else.desktop"
@@ -801,7 +801,7 @@ build_desktop() {
 		[ -n "$app_version" ] || die "cannot read the workspace version from $SRC/Cargo.toml"
 	fi
 	local args=(--app-version "$app_version")
-	# NSH 0.10 leaves a macOS package unsigned unless told to sign it.
+	# NSH leaves a macOS package unsigned unless told to sign it.
 	[ "$target" != macos ] || args+=(--sign -)
 	rm -rf "$out"
 	if ! (cd "$SRC/apps/desktop" && PATH="$NSH_HOME/bin:$CARGO_HOME/bin:$PATH" CARGO_INCREMENTAL=0 CARGO_TARGET_DIR="$BUILD/desktop" \
