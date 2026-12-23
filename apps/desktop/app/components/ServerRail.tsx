@@ -62,7 +62,8 @@ export function ServerRail() {
         <RailKeys />
       </If>
       <View class="flex-1 gap-1 px-1.5 pt-2">
-        <Each of={servers()} key={(entry) => entry.id}>
+        {/* By address too: a server moved to another one is watched for its updates there. */}
+        <Each of={servers()} key={(entry) => `${entry.id} ${entry.origin}`}>
           {(entry, at) => (
             <RailItem entry={entry()} at={at()} dragged={dragged()} onDrag={(on) => dragged.set(on)} />
           )}
