@@ -19,3 +19,11 @@ test("a settled card's receipt shows its context on a press", async () => {
   await app.press("label:Run the backup? Approved once.");
   await app.waitFor("text:restic backup /srv");
 });
+
+test("an uncertain draft's receipt says to check before retrying, and expands to its text", async () => {
+  const app = await fixture();
+  expect(app.shows("text:Check whether it arrived before asking the bot to retry.")).toBe(true);
+  expect(app.shows("text:Home at six")).toBe(false);
+  await app.press("label:Telegram Not sure it was sent Family");
+  await app.waitFor("text:Home at six");
+});

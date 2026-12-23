@@ -8,7 +8,7 @@ import { Button } from "../ui/Button";
 import { Icon } from "../ui/Icon";
 import { type AskItem, Cards, Chats, type WriteIn } from "else-native";
 import { alertProblem } from "../ui/Dialog";
-import { CardButton, CardContext, Eyebrow, Failure, Frame, Title } from "./CardParts";
+import { CardButton, CardContext, Eyebrow, Failure, Frame, Note, Title } from "./CardParts";
 import { ApprovalCard } from "./ApprovalCard";
 import { ConnectionCard } from "./ConnectionCard";
 import { SkillCard } from "./SkillCard";
@@ -267,6 +267,28 @@ function DraftCard(props: { bot: string; ask: AskItem }) {
     });
     if (action === "send") Cards.sendDraft(props.bot, ask().key, version).catch(alertProblem("Couldn't send the draft"));
   };
+  const approveAlways = async () => {
+    const version = draft().version;
+    const { action } = await AlertDialog.show({
+      title: "Approve always?",
+      description: `It goes to ${draft().confirmTo} exactly as shown. ${draft().alwaysNote ?? ""}`.trim(),
+      actions: [
+        { id: "cancel", label: "Cancel", role: "cancel" },
+        { id: "always", label: "Approve always" },
+      ],
+    });
+    if (action === "always")
+      Cards.approveDraftAlways(props.bot, ask().key, version).catch(alertProblem("Couldn't approve the draft"));
+  };
+  // The draft changed since the editor opened (another device edited it):
+  // the edits stay until the owner loads the latest.
+  const stale = () => editing() && draft().version !== editVersion();
+  const loadLatest = () => {
+    Cards.resetCard(props.bot, ask().key);
+    editVersion.set(draft().version);
+    subject.set(draft().editSubject);
+    body.set(draft().editBody);
+  };
   // A saved edit closes the editor: the card's count of saves grew since
   // it opened.
   const editorOpen = () => editing() && ask().saves === savesAtEdit();
@@ -295,14 +317,23 @@ function DraftCard(props: { bot: string; ask: AskItem }) {
           <If when={draft().files.length > 0}>
             <Text class="text-[13px] text-foreground">{`Attached: ${draft().files.join(", ")}`}</Text>
           </If>
+          <If when={draft().alwaysNote}>{(note) => <Note text={note()} />}</If>
           <View class="flex-row flex-wrap justify-end gap-2">
             <CardButton
               label="Discard"
               fill="plain-destructive"
-              enabled={idle()}
+              enabled={idle() && !draft().retry}
               onPress={() => Cards.discardDraft(props.bot, ask().key)}
             />
-            <CardButton label="Send" fill="prominent" enabled={idle()} onPress={send} />
+            <If when={draft().canApproveAlways}>
+              <CardButton label="Approve always" fill="plain" enabled={idle() && !draft().retry} onPress={approveAlways} />
+            </If>
+            <CardButton
+              label={ask().busy ? "Saving…" : draft().canApprove ? draft().approveLabel : "Send"}
+              fill="prominent"
+              enabled={idle() && !draft().retry}
+              onPress={send}
+            />
           </View>
           <If when={!draft().canApprove}>
             <Text class="text-xs leading-[18px] text-muted-foreground">
@@ -310,6 +341,17 @@ function DraftCard(props: { bot: string; ask: AskItem }) {
             </Text>
           </If>
           <Failure ask={ask()} />
+          <If when={draft().retry}>
+            <View class="flex-row justify-end">
+              <Button
+                label="Retry same action"
+                size="sm"
+                variant="ghost"
+                disabled={!idle()}
+                onPress={() => Cards.retryCard(props.bot, ask().key)}
+              />
+            </View>
+          </If>
         </Frame>
       }
     >
@@ -338,9 +380,17 @@ function DraftCard(props: { bot: string; ask: AskItem }) {
         </View>
         <View class="flex-row flex-wrap justify-end gap-2">
           <CardButton label="Cancel" fill="plain" enabled={idle()} onPress={cancel} />
-          <CardButton label={ask().busy ? "Saving…" : "Save"} fill="prominent" enabled={idle()} onPress={save} />
+          <CardButton label={ask().busy ? "Saving…" : "Save"} fill="prominent" enabled={idle() && !stale()} onPress={save} />
         </View>
         <Failure ask={ask()} />
+        <If when={stale()}>
+          <Text class="text-xs leading-[18px] text-destructive">
+            This draft changed elsewhere. Your edits are still here. Load the latest draft before saving.
+          </Text>
+          <View class="flex-row justify-end">
+            <Button label="Load latest draft" size="sm" variant="ghost" onPress={loadLatest} />
+          </View>
+        </If>
       </Frame>
     </If>
   );

@@ -179,6 +179,8 @@ pub struct ChatLine {
     /// A note line of a settled question: the receipt the desktop folds it
     /// to, which expands to its context.
     pub receipt: Option<super::cards::ReceiptItem>,
+    /// A note line of a settled draft: the receipt the desktop folds it to.
+    pub draft_receipt: Option<super::cards::DraftReceiptItem>,
 }
 
 /// The composer's state.
@@ -503,6 +505,12 @@ fn line(
                         .skipping_reply(question)
                         .map(|item| item.text.as_str());
                     super::cards::receipt(question, me.1, reply, stamp)
+                });
+            out.draft_receipt = conversation
+                .outgoing_draft(*id)
+                .filter(|draft| !draft.is_open())
+                .map(|draft| {
+                    super::cards::draft_receipt(draft, conversation.approves_always(draft), stamp)
                 });
         }
         Row::Exchange(exchange) => {

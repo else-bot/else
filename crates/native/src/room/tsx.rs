@@ -333,6 +333,30 @@ impl Cards {
         room(parse_id(&bot, "bot")?)?.send_draft(card_key(&key)?, version as i64)
     }
 
+    /// Approves a draft card's draft and every later one of its kind, at the
+    /// version shown. Confirm first.
+    pub fn approve_draft_always(
+        bot: String,
+        key: String,
+        version: f64,
+        _cx: &mut ModuleCx,
+    ) -> Result<(), String> {
+        room(parse_id(&bot, "bot")?)?.approve_draft_always(card_key(&key)?, version as i64)
+    }
+
+    /// Stops approving a settled draft's kind always (a draft receipt's `id`).
+    pub async fn stop_approving_always(bot: String, draft: String) -> Result<(), String> {
+        let draft = parse_id(&draft, "draft")?;
+        room(parse_id(&bot, "bot")?)?
+            .stop_approving_always(draft)
+            .await
+    }
+
+    /// Sends a card's request whose outcome is unknown again, unchanged.
+    pub fn retry_card(bot: String, key: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        room(parse_id(&bot, "bot")?)?.retry_card(card_key(&key)?)
+    }
+
     /// Discards a draft card's draft.
     pub fn discard_draft(bot: String, key: String, _cx: &mut ModuleCx) -> Result<(), String> {
         room(parse_id(&bot, "bot")?)?.discard_draft(card_key(&key)?)

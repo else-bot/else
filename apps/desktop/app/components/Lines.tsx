@@ -9,6 +9,7 @@ import { isAvailable, type MenuItem } from "nsh/desktop";
 import { showMenu } from "../ui/ContextMenu";
 import { BotAvatar, type ChatLine, Chats, type ExchangeItem, Links, type MailItem, type OutcomeItem } from "else-native";
 import { AskCard } from "../cards/AskCard";
+import { DraftReceipt } from "../cards/DraftReceipt";
 import { Receipt } from "../cards/Receipt";
 import { focusComposer, select } from "../store";
 import { bots } from "else-native/session";
@@ -83,6 +84,8 @@ export function Line(props: { bot: string; line: ChatLine }) {
           case "note":
             return props.line.receipt ? (
               <Receipt receipt={props.line.receipt} />
+            ) : props.line.draftReceipt ? (
+              <DraftReceipt bot={props.bot} receipt={props.line.draftReceipt} />
             ) : (
               <View class="items-center py-2">
                 <Text class="text-center text-xs leading-4 text-muted-foreground">{props.line.text}</Text>

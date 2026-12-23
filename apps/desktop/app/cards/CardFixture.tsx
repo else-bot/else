@@ -1,10 +1,11 @@
-// A choice card and a receipt, for `AskCard.test.tsx`: Tick sends the card
+// A choice card, a question's receipt and a draft's, for `AskCard.test.tsx`: Tick sends the card
 // again as a live update does, with new objects of the same choices.
 import { mount, signal, View } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import { Window } from "nsh/desktop";
 import type { AskItem } from "else-native";
 import { AskCard } from "./AskCard";
+import { DraftReceipt } from "./DraftReceipt";
 import { Receipt } from "./Receipt";
 
 const ask = (tick: number): AskItem =>
@@ -47,6 +48,26 @@ mount(() => (
             outcome: "Approved once.",
             marker: null,
             context: { text: "restic backup /srv", markdown: null },
+          }}
+        />
+        <DraftReceipt
+          bot="00000000-0000-0000-0000-000000000000"
+          receipt={{
+            id: "00000000-0000-0000-0000-000000000001",
+            title: "Telegram",
+            status: "Not sure it was sent",
+            audience: "Family",
+            tone: "warning",
+            sent: false,
+            email: false,
+            files: [],
+            readable: true,
+            subject: null,
+            fields: [{ label: "Chat", value: "Family" }],
+            body: "Home at six",
+            approvesAlways: null,
+            detail: "The send timed out.",
+            advice: "Check whether it arrived before asking the bot to retry.",
           }}
         />
       </View>

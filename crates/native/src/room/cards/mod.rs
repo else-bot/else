@@ -29,7 +29,8 @@ use crate::session;
 pub use approval::ReceiptItem;
 pub(crate) use approval::receipt;
 pub use connection::ConnectionCard;
-pub use draft::DraftCard;
+pub(crate) use draft::receipt as draft_receipt;
+pub use draft::{DraftCard, DraftReceiptItem};
 pub use notice::NoticeCard;
 pub use question::QuestionCard;
 pub use secret::SecretCard;
@@ -41,7 +42,8 @@ pub use social::SocialCard;
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum CardOp {
     Answer(Uuid, QuestionAnswer),
-    Approve(Uuid, DraftEdit),
+    /// Approves a draft; `true` approves its kind always.
+    Approve(Uuid, DraftEdit, bool),
     /// The turn that drafted it has ended: a reply carrying it asks the bot
     /// to send it.
     SendAsIs(Message, Uuid),
@@ -239,9 +241,9 @@ impl Room {
                     );
                 });
             }
-            (Ask::Draft(draft), CardState::Draft { saves, .. }) => {
+            (Ask::Draft(draft), CardState::Draft { request, saves }) => {
                 item.saves = saves.get();
-                draft::show(&mut item, draft);
+                draft::show(&mut item, draft, request.with(Request::unconfirmed));
             }
             (Ask::Secret(asked), _) => secret::show(&mut item, asked),
             (Ask::Notice(notice), CardState::Plain { request }) => {
@@ -290,8 +292,8 @@ impl Room {
                             .answer_question(bot, question, answer)
                             .await
                             .map(drop),
-                        CardOp::Approve(draft, edit) => client
-                            .approve_draft(bot, draft, edit, false)
+                        CardOp::Approve(draft, edit, always) => client
+                            .approve_draft(bot, draft, edit, always)
                             .await
                             .map(drop),
                         CardOp::SendAsIs(reply, request_id) | CardOp::Reply(reply, request_id) => {
@@ -326,6 +328,24 @@ impl Room {
                 move |()| done(),
             )
         }))
+    }
+
+    /// Sends again, unchanged, the card's request whose outcome is unknown,
+    /// as "Retry same action" does.
+    pub fn retry_card(&self, key: AskKey) -> Result<(), String> {
+        let (
+            _,
+            CardState::Plain { request }
+            | CardState::Question { request, .. }
+            | CardState::Draft { request, .. },
+        ) = self.card(key)?
+        else {
+            return Err("This card has nothing to retry.".into());
+        };
+        let op = request
+            .with(|r| r.unconfirmed_op().cloned())
+            .ok_or("Nothing is waiting to be retried.")?;
+        self.submit_card(request, op, self.bot, || {})
     }
 
     /// Forgets a card's last request, as Cancel in its editor does. A
