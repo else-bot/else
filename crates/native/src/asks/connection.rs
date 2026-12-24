@@ -27,7 +27,9 @@ pub enum Phase {
     Checking,
     /// Waiting for the owner, with why the last attempt did not finish.
     Ready(Option<String>),
-    SigningIn,
+    /// The provider's page is open, at its address once it opened (what
+    /// Reopen browser opens again).
+    SigningIn(Option<String>),
     /// The provider sent the owner back; the API redeems the sign-in.
     Exchanging,
     Confirming,
@@ -53,7 +55,7 @@ impl Phase {
     pub fn working(&self) -> Option<&'static str> {
         match self {
             Self::Checking => Some("Checking the connection…"),
-            Self::SigningIn => Some("Waiting for the sign-in…"),
+            Self::SigningIn(_) => Some("Waiting for the sign-in…"),
             Self::Exchanging => Some("Finishing the sign-in…"),
             Self::Confirming => Some("Connecting…"),
             Self::Cancelling => Some("Declining…"),
@@ -152,10 +154,16 @@ pub fn account(consent: &Consent) -> Option<String> {
 }
 
 /// Signs in, then confirms; or reads back where the connection is with why
-/// it did not finish. `exchanging` hears when the provider sent the owner
-/// back, `confirming` when the sign-in was redeemed and approval starts.
-pub async fn sign_in(flow: &Flow, exchanging: impl Fn(), confirming: impl Fn()) -> Phase {
-    let hint = match signed_in(flow, exchanging).await {
+/// it did not finish. `opened` hears the provider's page address once it
+/// opened, `exchanging` when the provider sent the owner back, `confirming`
+/// when the sign-in was redeemed and approval starts.
+pub async fn sign_in(
+    flow: &Flow,
+    opened: impl Fn(&str),
+    exchanging: impl Fn(),
+    confirming: impl Fn(),
+) -> Phase {
+    let hint = match signed_in(flow, opened, exchanging).await {
         Ok(()) => {
             confirming();
             return confirm(flow).await;
@@ -188,7 +196,11 @@ pub async fn confirm(flow: &Flow) -> Phase {
 /// question settling elsewhere abandons the sign-in; once the callback is
 /// in, it is redeemed whatever the sheet does, so an exchange the server
 /// started is never dropped. The error is the hint the card shows next.
-pub async fn signed_in(flow: &Flow, exchanging: impl Fn()) -> Result<(), String> {
+pub async fn signed_in(
+    flow: &Flow,
+    opened: impl Fn(&str),
+    exchanging: impl Fn(),
+) -> Result<(), String> {
     // The card's own view may be scrolled away; the question decides.
     let withdrawn = || session::question_pending(flow.bot, flow.question) == Some(false);
     let mut signin: SignIn = flow.sign_in().await.map_err(|e| e.to_string())?;
@@ -196,6 +208,7 @@ pub async fn signed_in(flow: &Flow, exchanging: impl Fn()) -> Result<(), String>
         return Err("The connection request was withdrawn.".into());
     }
     let sheet = open_auth_session(AuthSessionRequest::new(signin.url(), SCHEME));
+    opened(signin.url());
     let settled = async {
         while !withdrawn() {
             timer(Duration::from_secs(1)).await;

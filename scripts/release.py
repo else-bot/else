@@ -25,7 +25,10 @@ from guest_release import (Fail, GUEST, VERSION, cargo_version, cmd_check, cmd_p
 from release_binaries import BINARIES, PLATFORMS as BINARY_PLATFORMS, archive_name, release_assets
 
 BUMPS = ("patch", "minor", "major")
-RELEASE_FILES = ("Cargo.lock", "Cargo.toml", GUEST.manifest)
+# The desktop app's nsh.json names the version its bundle reports; commits
+# from before the NSH app have none.
+DESKTOP_MANIFEST = "apps/desktop/nsh.json"
+RELEASE_FILES = ("Cargo.lock", "Cargo.toml", DESKTOP_MANIFEST, GUEST.manifest)
 
 
 def candidate_branch(version):
@@ -70,8 +73,10 @@ def require_release_commit(rev, main_ref):
     show = lambda r, path: git("show", f"{r}:{path}").stdout.decode()
     expected = {"Cargo.toml": bump_manifest(show(parent, "Cargo.toml"), version),
                 "Cargo.lock": bump_lock(show(parent, "Cargo.lock"), current, version)}
+    if has_file(parent, DESKTOP_MANIFEST):
+        expected[DESKTOP_MANIFEST] = bump_app(show(parent, DESKTOP_MANIFEST), version)
     for path, text in expected.items():
-        if show(commit, path) != text:
+        if not has_file(commit, path) or show(commit, path) != text:
             raise Fail(f"release commit {commit} changes {path} beyond the version bump")
     parse_manifest(GUEST, show(commit, GUEST.manifest), f"{GUEST.manifest} at {commit}")
 
@@ -136,9 +141,24 @@ def bump_lock(text, current, version):
     return text
 
 
+def bump_app(text, version):
+    """Set the top-level "version" of the desktop app's nsh.json."""
+    text, count = re.subn(r'(?m)^(  "version": )"[^"]*"', lambda m: m[1] + f'"{version}"', text, count=1)
+    if count != 1:
+        raise Fail(f'cannot find the "version" in {DESKTOP_MANIFEST}')
+    return text
+
+
+def has_file(rev, path):
+    return subprocess.run(["git", "cat-file", "-e", f"{rev}:{path}"], capture_output=True).returncode == 0
+
+
 def bump_files(root, current, version):
-    for name, bump in (("Cargo.toml", lambda t: bump_manifest(t, version)),
-                       ("Cargo.lock", lambda t: bump_lock(t, current, version))):
+    bumps = [("Cargo.toml", lambda t: bump_manifest(t, version)),
+             ("Cargo.lock", lambda t: bump_lock(t, current, version))]
+    if (root / DESKTOP_MANIFEST).is_file():
+        bumps.append((DESKTOP_MANIFEST, lambda t: bump_app(t, version)))
+    for name, bump in bumps:
         path = root / name
         path.write_text(bump(path.read_text()))
 
@@ -155,7 +175,7 @@ def cmd_prepare(version, image, remote=None):
     verify(GUEST, image, source)
     bump_files(root, current, version)
     write_manifest(GUEST, source, image)
-    git("add", "--", *RELEASE_FILES)
+    git("add", "--", *[name for name in RELEASE_FILES if (root / name).exists()])
     git("commit", "-q", "-m", f"chore(release): v{version}", "-m", f"Guest image: {image}")
     head = git_out("rev-parse", "HEAD")
     if remote:

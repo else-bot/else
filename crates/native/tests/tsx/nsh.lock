@@ -7,8 +7,17 @@
       "path": "../..",
       "module": "else-native",
       "exports": {
+        "else-native/scope": "ts/scope.ts",
         "else-native/session": "ts/session.ts"
       }
+    },
+    {
+      "name": "nsh-oauth2",
+      "version": "0.3.0",
+      "source": "crates.io",
+      "checksum": "sha256-33026079072b43e64971d5fe3b569fa4b5373f61c2e819550ee5262a01f47559",
+      "dir": "nsh-oauth2/0.3.0",
+      "module": "nsh-oauth2"
     }
   ]
 }

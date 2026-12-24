@@ -33,22 +33,46 @@ pub(super) fn forget_reactions() {
 pub(super) type RetryRequest = Signal<Request<i64>>;
 
 impl Room {
-    /// Stops the turn at work.
+    /// Stops the turn at work. Stop says Stopping from now until that turn
+    /// is no longer at work, or the server refused the stop; a second
+    /// press meanwhile sends nothing.
     pub async fn stop(&self) -> Result<(), String> {
-        let Some(request) = self
-            .chat
-            .with_untracked(|c| c.conversation().and_then(conversation::active_request))
-        else {
+        let Some((request, turn)) = self.chat.with_untracked(|c| {
+            let conversation = c.conversation()?;
+            conversation::active_request(conversation)
+                .zip(conversation::active_turn_id(conversation))
+        }) else {
             return Ok(());
         };
+        if self.stopping.get_untracked() == Some(request) {
+            return Ok(());
+        }
         let server = session::current()?;
-        server
+        self.stopping.set(Some(request));
+        let bot = self.bot;
+        session::stops_sent().update(|sent| {
+            sent.0.insert(bot, turn);
+        });
+        let result = server
             .client
             .clone()
             .cancel(self.bot, request)
             .await
             .map(drop)
-            .map_err(|err| session::redact_keys(err.to_string()))
+            .map_err(|err| session::redact_keys(err.to_string()));
+        if result.is_err() {
+            session::try_update(self.stopping, |stopping| {
+                if *stopping == Some(request) {
+                    *stopping = None;
+                }
+            });
+            session::stops_sent().update(|sent| {
+                if sent.0.get(&bot) == Some(&turn) {
+                    sent.0.remove(&bot);
+                }
+            });
+        }
+        result
     }
 
     /// Reacts to a bot's message: a message carrying the reaction, which the
@@ -128,6 +152,30 @@ impl Room {
         Ok(())
     }
 
+    /// Runs routine `routine` again now, from the banner of its latest
+    /// failed run: under the request ID the routine's own page retries it
+    /// with, until the server answered, so a repeat never queues a second
+    /// run. The bot's update brings the run.
+    pub async fn retry_routine(&self, routine: Uuid) -> Result<(), String> {
+        use crate::screens::routine;
+        let client = session::current()?.client.clone();
+        let request_id = routine::retry_id(routine);
+        match client.retry_routine(self.bot, routine, request_id).await {
+            Ok(_) => {
+                routine::retried(routine);
+                Ok(())
+            }
+            // Refused: the next press is a new request. Unknown: it repeats
+            // under this ID.
+            Err(error) => {
+                if !error.outcome_unknown() {
+                    routine::retried(routine);
+                }
+                Err(session::redact_keys(error.to_string()))
+            }
+        }
+    }
+
     /// Loads the page before the oldest loaded message.
     pub fn load_older(&self) {
         self.owner.run(|| session::load_older(self.bot, self.chat));
@@ -138,7 +186,9 @@ impl Room {
     pub async fn local_file(&self, file: Uuid) -> Result<String, String> {
         let attachment = self
             .find_row(|row| match row {
-                Row::Owner { files, .. } => files.into_iter().find(|f| f.id == file),
+                Row::Owner { files, .. } | Row::Bot { files, .. } => {
+                    files.into_iter().find(|f| f.id == file)
+                }
                 _ => None,
             })
             .ok_or("This file is no longer in the chat.")?;

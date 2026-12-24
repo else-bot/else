@@ -3,29 +3,37 @@
 // is Rust's (`else-native`'s `Chats`); this page shows it and calls its
 // actions.
 import { type Accessor, computed, keyboardFrame, List, Text, View } from "nsh";
-import { AlertDialog, Button, NavPage } from "nsh/base";
+import { Button, NavPage } from "nsh/base";
 import { type ChatLine, type ChatState, Chats, BotAvatar } from "else-native";
 import { bots } from "else-native/session";
 import { Composer } from "../components/Composer";
 import { Line } from "../components/Lines";
 import { WaitsTray } from "../components/Waits";
 import { nav } from "../nav";
-import { useScope } from "../scope";
+import { useScope } from "else-native/scope";
 
 const EMPTY: ChatState = {
   status: "loading",
   problem: null,
   lines: [],
   busy: false,
+  stop: "hidden",
+  notice: null,
+  unseenBelow: false,
   composer: {
     sending: false,
     problem: null,
     attachNotice: null,
     files: [],
     uploaded: true,
+    removed: null,
     quoteTitle: null,
     quotePreview: null,
+    quotes: [],
+    quotesLabel: null,
+    commented: false,
   },
+  paused: null,
 };
 
 /** Opens `bot`'s chat while the calling component lives; its state, live. */
@@ -117,10 +125,3 @@ function Transcript(props: { bot: string; lines: ChatLine[] }) {
   );
 }
 
-/** Shows what went wrong in an alert titled `title`. */
-export function showError(title: string) {
-  return (error: unknown) => {
-    const description = error instanceof Error ? error.message : String(error);
-    AlertDialog.show({ title, description, actions: [{ id: "ok", label: "OK", role: "cancel" }] });
-  };
-}
