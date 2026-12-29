@@ -1,10 +1,14 @@
 //! Regression tests for SQLite query plans of polled statements and the
 //! `bot_list_state` version counter.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ptr;
+
 use sqlx::SqlitePool;
 use uuid::Uuid;
 
-use super::{bots, installation, turns};
+use super::{bots, categories, installation, turns};
 
 async fn migrated_pool() -> SqlitePool {
     let pool = sqlx::sqlite::SqlitePoolOptions::new()
@@ -336,4 +340,246 @@ async fn bot_list_version_skips_unrelated_writes_and_tracks_list_changes() {
     .unwrap();
     let after_event = bots::list_version(&pool).await.unwrap();
     assert!(after_event > after_read, "bot.updated event bumps version");
+}
+
+const SQLITE_OK: c_int = 0;
+const SQLITE_READ: c_int = 20;
+
+type AuthorizerFn = unsafe extern "C" fn(
+    *mut c_void,
+    c_int,
+    *const c_char,
+    *const c_char,
+    *const c_char,
+    *const c_char,
+) -> c_int;
+
+unsafe extern "C" {
+    fn sqlite3_set_authorizer(
+        db: *mut c_void,
+        x_auth: Option<AuthorizerFn>,
+        p_user_data: *mut c_void,
+    ) -> c_int;
+}
+
+unsafe extern "C" fn record_reads(
+    user_data: *mut c_void,
+    action: c_int,
+    table: *const c_char,
+    column: *const c_char,
+    _db: *const c_char,
+    _trigger: *const c_char,
+) -> c_int {
+    if action == SQLITE_READ && !table.is_null() && !column.is_null() {
+        // SAFETY: SQLite passes valid NUL-terminated UTF-8 identifiers and the
+        // `BTreeMap` pointer remains valid until `sqlite3_set_authorizer(db, None, null)`.
+        let (reads, table, column) = unsafe {
+            (
+                &mut *user_data.cast::<BTreeMap<String, BTreeSet<String>>>(),
+                CStr::from_ptr(table).to_string_lossy().into_owned(),
+                CStr::from_ptr(column).to_string_lossy().into_owned(),
+            )
+        };
+        if !table.is_empty() && !column.is_empty() {
+            reads.entry(table).or_default().insert(column);
+        }
+    }
+    SQLITE_OK
+}
+
+/// Ask SQLite's own compiler, via `sqlite3_set_authorizer`, for every
+/// `(table, column)` read by the queries in [`bots::list`].
+async fn bots_list_reads(pool: &SqlitePool) -> BTreeMap<String, BTreeSet<String>> {
+    let mut reads: Box<BTreeMap<String, BTreeSet<String>>> = Box::default();
+    let mut conn = pool.acquire().await.unwrap();
+    {
+        let mut handle = conn.lock_handle().await.unwrap();
+        let raw = handle.as_raw_handle().as_ptr().cast::<c_void>();
+        let rc = unsafe {
+            sqlite3_set_authorizer(raw, Some(record_reads), ptr::from_mut(&mut *reads).cast())
+        };
+        assert_eq!(rc, SQLITE_OK, "installing sqlite3 authorizer failed");
+    }
+
+    let queries = [
+        format!(
+            "{} WHERE b.status = 'active' OR (1 AND b.status = 'deleting')
+             ORDER BY b.created_at, b.id",
+            bots::SELECT_BOT
+        ),
+        "SELECT default_bot_id FROM installation".to_owned(),
+        categories::LIST.to_owned(),
+    ];
+    let result: Result<(), sqlx::Error> = async {
+        for sql in &queries {
+            sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {sql}")))
+                .persistent(false)
+                .fetch_all(&mut *conn)
+                .await?;
+        }
+        Ok(())
+    }
+    .await;
+
+    {
+        let mut handle = conn.lock_handle().await.unwrap();
+        let raw = handle.as_raw_handle().as_ptr().cast::<c_void>();
+        let rc = unsafe { sqlite3_set_authorizer(raw, None, ptr::null_mut()) };
+        assert_eq!(rc, SQLITE_OK, "clearing sqlite3 authorizer failed");
+    }
+    result.unwrap();
+    *reads
+}
+
+#[derive(Default)]
+struct TableTriggers {
+    insert: bool,
+    delete: bool,
+    update_all: bool,
+    update_cols: BTreeSet<String>,
+}
+
+async fn bot_list_triggers(pool: &SqlitePool) -> BTreeMap<String, TableTriggers> {
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT tbl_name, sql FROM sqlite_master
+         WHERE type = 'trigger' AND sql LIKE '%bot_list_state%'",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    let mut map: BTreeMap<String, TableTriggers> = BTreeMap::new();
+    for (tbl, sql) in rows {
+        let header = sql
+            .split_once("BEGIN")
+            .map_or(sql.as_str(), |(before, _)| before);
+        let normalized = header.split_whitespace().collect::<Vec<_>>().join(" ");
+        let upper = normalized.to_ascii_uppercase();
+        let entry = map.entry(tbl).or_default();
+        if upper.contains("AFTER INSERT ON ") {
+            entry.insert = true;
+        } else if upper.contains("AFTER DELETE ON ") {
+            entry.delete = true;
+        } else if upper.contains("AFTER UPDATE ON ") {
+            entry.update_all = true;
+        } else if let Some(after_of) = upper.find("AFTER UPDATE OF ") {
+            let start = after_of + "AFTER UPDATE OF ".len();
+            if let Some(rel_on) = upper[start..].find(" ON ") {
+                for col in normalized[start..start + rel_on].split(',') {
+                    let col = col.trim().trim_matches('"').trim_matches('`');
+                    if !col.is_empty() {
+                        entry.update_cols.insert(col.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    map
+}
+
+/// Events and columns read by `bots::list` that do not need a trigger because
+/// they are immutable after insert or cannot affect `bots::list` on their own.
+fn allowed_event(table: &str, event: &str) -> bool {
+    matches!(
+        (table, event),
+        // `bot_events` is append-only; no code deletes rows.
+        ("bot_events", "DELETE")
+        // `SELECT_BOT` joins `routines` only through `routine_runs.routine_id`,
+        // so bare routine inserts/deletes cannot change the bot list alone.
+        | ("routines", "INSERT" | "DELETE")
+    )
+}
+
+fn allowed_update_column(table: &str, col: &str) -> bool {
+    matches!(
+        (table, col),
+        // Immutable primary keys and creation timestamps across every table.
+        (_, "id" | "created_at")
+        // Immutable foreign keys, sequence numbers, and discriminators.
+        | ("conversations", "bot_id" | "kind")
+        | ("items", "conversation_id" | "turn_id" | "seq" | "kind")
+        | ("turns", "conversation_id" | "turn_no")
+        | ("turn_steers", "turn_id")
+        | ("watchers", "bot_id")
+        | ("owner_questions", "bot_id" | "turn_id")
+        | ("computer_handoffs", "bot_id" | "turn_id")
+        | ("skill_installs", "bot_id" | "turn_id")
+        | ("secret_requests", "bot_id" | "turn_id")
+        | ("social_setups", "bot_id" | "turn_id")
+        | ("outgoing_drafts", "bot_id" | "turn_id")
+        | ("owner_notices", "bot_id")
+        | ("mcp_waits", "turn_id")
+        | ("computer_job_waits", "turn_id")
+        | ("delegations", "root_turn_id" | "target_bot_id")
+        | ("routine_runs", "routine_id")
+        | ("bot_events", "bot_id" | "seq" | "kind")
+        // `bot_categories.name_key` and `updated_at` only change alongside covered columns (`name`, `position`, `deleting`).
+        | ("bot_categories", "name_key" | "updated_at")
+    )
+}
+
+async fn check_bot_list_trigger_coverage(pool: &SqlitePool) -> Result<(), Vec<String>> {
+    let reads = bots_list_reads(pool).await;
+    assert!(
+        !reads.is_empty(),
+        "authorizer must observe tables read by bots::list"
+    );
+    let triggers = bot_list_triggers(pool).await;
+    let mut missing = Vec::new();
+    for (table, columns) in &reads {
+        let cov = triggers.get(table);
+        if !cov.is_some_and(|t| t.insert) && !allowed_event(table, "INSERT") {
+            missing.push(format!("{table}: missing AFTER INSERT trigger"));
+        }
+        if !cov.is_some_and(|t| t.delete) && !allowed_event(table, "DELETE") {
+            missing.push(format!("{table}: missing AFTER DELETE trigger"));
+        }
+        for col in columns {
+            let covered = cov.is_some_and(|t| t.update_all || t.update_cols.contains(col));
+            if !covered && !allowed_update_column(table, col) {
+                missing.push(format!("{table}.{col}: missing AFTER UPDATE trigger"));
+            }
+        }
+    }
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(missing)
+    }
+}
+
+#[tokio::test]
+async fn bot_list_triggers_cover_every_table_and_column_read_by_bots_list() {
+    let pool = migrated_pool().await;
+    if let Err(missing) = check_bot_list_trigger_coverage(&pool).await {
+        panic!(
+            "incomplete bot_list_state trigger coverage:\n{}",
+            missing.join("\n")
+        );
+    }
+
+    // Dropping a trigger (as a table-rebuilding migration would) must fail the check.
+    sqlx::query("DROP TRIGGER bot_list_bots_update")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let err = check_bot_list_trigger_coverage(&pool)
+        .await
+        .expect_err("dropping bot_list_bots_update must be caught");
+    assert!(
+        err.iter().any(|msg| msg.starts_with("bots.name:")),
+        "expected missing bots.name coverage, got: {err:?}"
+    );
+
+    sqlx::query("DROP TRIGGER bot_list_turns_insert")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let err = check_bot_list_trigger_coverage(&pool)
+        .await
+        .expect_err("dropping bot_list_turns_insert must be caught");
+    assert!(
+        err.iter()
+            .any(|msg| msg == "turns: missing AFTER INSERT trigger"),
+        "expected missing turns INSERT coverage, got: {err:?}"
+    );
 }

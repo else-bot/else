@@ -19,6 +19,9 @@ use crate::events::EventHub;
 
 /// Minimum interval between consecutive `bots::list` queries under bursty writes.
 const MIN_REFRESH: Duration = Duration::from_millis(200);
+/// Periodic safety reload while at least one client is subscribed, so a missed
+/// trigger never leaves the sidebar stale indefinitely.
+const FALLBACK_REFRESH: Duration = Duration::from_secs(30);
 const QUERY_TIMEOUT: Duration = Duration::from_secs(5);
 const RETRY_DELAY: Duration = Duration::from_secs(1);
 
@@ -113,12 +116,14 @@ async fn run_loop<V, L>(
 {
     let mut fetched_version: Option<i64> = None;
     let mut last_refresh: Option<Instant> = None;
+    let mut force_reload = false;
     loop {
         if tx.receiver_count() == 0 {
             if fetched_version.is_some() {
                 tx.send_replace(None);
                 fetched_version = None;
             }
+            force_reload = false;
             tokio::select! {
                 _ = stop.cancelled() => return,
                 _ = sub_wake.notified() => continue,
@@ -136,8 +141,9 @@ async fn run_loop<V, L>(
             }
         };
 
-        if fetched_version != Some(version) {
-            if let Some(last) = last_refresh
+        if force_reload || fetched_version != Some(version) {
+            if !force_reload
+                && let Some(last) = last_refresh
                 && let Some(remaining) = MIN_REFRESH.checked_sub(last.elapsed())
                 && !remaining.is_zero()
             {
@@ -172,6 +178,7 @@ async fn run_loop<V, L>(
                 Step::Done(data) => {
                     fetched_version = Some(current_version);
                     last_refresh = Some(Instant::now());
+                    force_reload = false;
                     let data = Arc::new(data);
                     tx.send_if_modified(|current| {
                         if current.as_ref() == Some(&data) {
@@ -193,9 +200,13 @@ async fn run_loop<V, L>(
             }
         }
 
+        let fallback_at = last_refresh.unwrap_or_else(Instant::now) + FALLBACK_REFRESH;
         tokio::select! {
             _ = stop.cancelled() => return,
             _ = sub_wake.notified() => {}
+            _ = tokio::time::sleep_until(fallback_at) => {
+                force_reload = true;
+            }
             received = events.recv() => match received {
                 Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
                 Err(broadcast::error::RecvError::Closed) => return,
@@ -218,11 +229,12 @@ mod tests {
         let stop = CancellationToken::new();
 
         let version = Arc::new(AtomicI64::new(1));
+        let payload = Arc::new(AtomicI64::new(1));
         let version_reads = Arc::new(AtomicUsize::new(0));
         let list_loads = Arc::new(AtomicUsize::new(0));
 
         let v_read = version.clone();
-        let v_load = version.clone();
+        let p_load = payload.clone();
         let vr = version_reads.clone();
         let ll = list_loads.clone();
         let task = tokio::spawn(run_loop(
@@ -239,18 +251,18 @@ mod tests {
                 }
             },
             move || {
-                let v = v_load.clone();
+                let p = p_load.clone();
                 let ll = ll.clone();
                 async move {
                     ll.fetch_add(1, Ordering::SeqCst);
-                    Ok(json!({ "v": v.load(Ordering::SeqCst) }))
+                    Ok(json!({ "v": p.load(Ordering::SeqCst) }))
                 }
             },
         ));
 
-        // No subscribers: commits do nothing.
+        // No subscribers: commits and elapsed time past the fallback do nothing.
         let _ = events_tx.send(Uuid::nil());
-        tokio::time::advance(Duration::from_secs(5)).await;
+        tokio::time::advance(Duration::from_secs(90)).await;
         tokio::task::yield_now().await;
         assert_eq!(list_loads.load(Ordering::SeqCst), 0);
         assert_eq!(version_reads.load(Ordering::SeqCst), 0);
@@ -265,14 +277,14 @@ mod tests {
         assert_eq!(*s2.borrow().as_ref().unwrap().as_ref(), json!({ "v": 1 }));
         assert_eq!(list_loads.load(Ordering::SeqCst), 1);
 
-        // Idle for 10 seconds: zero extra loads or version checks.
+        // Idle under the 30 s fallback: zero extra loads or version checks.
         let reads_before_idle = version_reads.load(Ordering::SeqCst);
         tokio::time::advance(Duration::from_secs(10)).await;
         tokio::task::yield_now().await;
         assert_eq!(list_loads.load(Ordering::SeqCst), 1);
         assert_eq!(version_reads.load(Ordering::SeqCst), reads_before_idle);
 
-        // Unrelated commits (version unchanged): zero list loads.
+        // Unrelated commits (version unchanged): zero list loads before fallback.
         for _ in 0..5 {
             let _ = events_tx.send(Uuid::nil());
             tokio::task::yield_now().await;
@@ -281,23 +293,43 @@ mod tests {
         tokio::task::yield_now().await;
         assert_eq!(list_loads.load(Ordering::SeqCst), 1);
 
+        // Slow 30 s fallback reloads once even without a version change, but
+        // publishes nothing when the payload is unchanged.
+        tokio::time::advance(Duration::from_secs(20)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(list_loads.load(Ordering::SeqCst), 2);
+        assert!(!s1.has_changed().unwrap());
+        assert!(!s2.has_changed().unwrap());
+
+        // Data changes without a version bump: the next 30 s fallback picks it up
+        // and publishes to every subscriber.
+        payload.store(99, Ordering::SeqCst);
+        tokio::time::advance(FALLBACK_REFRESH).await;
+        s1.changed().await.unwrap();
+        s2.changed().await.unwrap();
+        assert_eq!(*s1.borrow().as_ref().unwrap().as_ref(), json!({ "v": 99 }));
+        assert_eq!(*s2.borrow().as_ref().unwrap().as_ref(), json!({ "v": 99 }));
+        assert_eq!(list_loads.load(Ordering::SeqCst), 3);
+
         // Burst of 5 relevant commits within 50ms: first fires immediately,
         // remaining 4 coalesce into one refresh after MIN_REFRESH.
         version.store(2, Ordering::SeqCst);
+        payload.store(2, Ordering::SeqCst);
         let _ = events_tx.send(Uuid::nil());
         s1.changed().await.unwrap();
         s2.changed().await.unwrap();
         assert_eq!(*s1.borrow().as_ref().unwrap().as_ref(), json!({ "v": 2 }));
-        assert_eq!(list_loads.load(Ordering::SeqCst), 2);
+        assert_eq!(list_loads.load(Ordering::SeqCst), 4);
 
         for next in 3..=6 {
             version.store(next, Ordering::SeqCst);
+            payload.store(next, Ordering::SeqCst);
             let _ = events_tx.send(Uuid::nil());
             tokio::time::advance(Duration::from_millis(10)).await;
         }
         assert_eq!(
             list_loads.load(Ordering::SeqCst),
-            2,
+            4,
             "rate-limited during MIN_REFRESH window"
         );
         tokio::time::advance(MIN_REFRESH).await;
@@ -305,7 +337,15 @@ mod tests {
         s2.changed().await.unwrap();
         assert_eq!(*s1.borrow().as_ref().unwrap().as_ref(), json!({ "v": 6 }));
         assert_eq!(*s2.borrow().as_ref().unwrap().as_ref(), json!({ "v": 6 }));
-        assert_eq!(list_loads.load(Ordering::SeqCst), 3);
+        assert_eq!(list_loads.load(Ordering::SeqCst), 5);
+
+        // Once all subscribers drop, the 30 s fallback stops reloading.
+        drop(s1);
+        drop(s2);
+        let _ = events_tx.send(Uuid::nil());
+        tokio::time::advance(Duration::from_secs(90)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(list_loads.load(Ordering::SeqCst), 5);
 
         stop.cancel();
         task.await.unwrap();
