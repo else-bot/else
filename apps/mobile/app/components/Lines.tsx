@@ -49,7 +49,7 @@ export function Line(props: { bot: string; line: ChatLine }) {
           case "ask":
             return <AskCard bot={props.bot} ask={props.line.ask!} />;
           default:
-            return <Typing />;
+            return <Typing text={props.line.text} />;
         }
       }}
     </View>
@@ -148,11 +148,18 @@ function BotBubble(props: { line: ChatLine }) {
   );
 }
 
-function Typing() {
+function Typing(props: { text: string }) {
+  const label = () => props.text;
   return (
     <View class="items-start px-4 py-[3px]">
-      <View accessibilityLabel="Typing" class="rounded-[18px] bg-bubble-bot px-3.5 py-2.5">
+      <View
+        accessibilityLabel={label() || "Typing"}
+        class="flex-row items-center gap-2 rounded-[18px] bg-bubble-bot px-3.5 py-2.5"
+      >
         <Text class="text-[17px] tracking-[2px] text-muted-foreground">•••</Text>
+        <If when={label() !== ""}>
+          <Text class="text-xs text-muted-foreground">{label()}</Text>
+        </If>
       </View>
     </View>
   );

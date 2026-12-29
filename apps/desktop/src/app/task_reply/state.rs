@@ -3,9 +3,11 @@ use crate::app::transcript::CardKey;
 use crate::model::Conversation;
 use chrono::{DateTime, Utc};
 use else_wire::items::ItemKind;
-use else_wire::turns::TurnStatus;
+use else_wire::turns::{ActiveStep, TurnStatus};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
+
+pub(in crate::app) use else_client::turn_status::format_elapsed;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::app) enum ReplyState {
@@ -78,9 +80,26 @@ pub(in crate::app) struct TaskReply {
     pub started_at: Option<DateTime<Utc>>,
     pub finished_at: Option<DateTime<Utc>>,
     pub attempt: Option<i64>,
+    pub active_step: Option<ActiveStep>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::app) enum WorkingLine {
+    Step(String),
+    Summary(String),
 }
 
 impl TaskReply {
+    pub(in crate::app) fn working_line(&self, now: DateTime<Utc>) -> WorkingLine {
+        if let Some(step) = self.active_step.as_ref() {
+            return WorkingLine::Step(else_client::turn_status::step_label(step, now));
+        }
+        WorkingLine::Summary(
+            self.summary
+                .clone()
+                .unwrap_or_else(|| "Working on your task".to_owned()),
+        )
+    }
     /// Whether the latest reply reads as a reply rather than folding into
     /// the updates: it does unless an attempt is still generating or about
     /// to, and it was not kept for a reaction or a file.
@@ -199,14 +218,6 @@ impl TaskReply {
     }
 }
 
-pub(in crate::app) fn format_elapsed(seconds: i64) -> String {
-    match seconds {
-        0..60 => format!("{seconds}s"),
-        60..3600 => format!("{}m {:02}s", seconds / 60, seconds % 60),
-        _ => format!("{}h {:02}m", seconds / 3600, seconds / 60 % 60),
-    }
-}
-
 pub(in crate::app) fn task_replies(conversation: &Conversation) -> HashMap<Uuid, TaskReply> {
     let reactions: HashMap<_, _> = conversation
         .items()
@@ -267,6 +278,9 @@ pub(in crate::app) fn task_replies(conversation: &Conversation) -> HashMap<Uuid,
                     started_at: turn.started_at,
                     finished_at: turn.finished_at,
                     attempt: turn.attempt,
+                    active_step: (state == ReplyState::Working)
+                        .then(|| turn.active_step.clone())
+                        .flatten(),
                 },
             ))
         })

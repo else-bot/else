@@ -13,6 +13,8 @@ use uuid::Uuid;
 #[derive(Debug, Clone)]
 pub enum StreamMessage {
     Frame(Frame),
+    /// Ephemeral update of the bot's active tool step. Carries no cursor.
+    Step(Option<else_wire::turns::TurnStep>),
     /// The cursor is no longer valid: load a fresh snapshot.
     Reset,
     /// The bot was deleted.
@@ -139,6 +141,16 @@ pub(super) fn route(
             _ => StreamMessage::Reset,
         };
         return Some(LiveEvent::Bot { bot, message });
+    }
+    if message["event"] == "turn.step" {
+        return serde_json::from_value::<Option<else_wire::turns::TurnStep>>(
+            message["data"].clone(),
+        )
+        .ok()
+        .map(|step| LiveEvent::Bot {
+            bot,
+            message: StreamMessage::Step(step),
+        });
     }
     let id = message["id"].as_str()?.to_owned();
     if let Some(cursor) = wanted.get_mut(&bot) {
@@ -385,5 +397,45 @@ mod tests {
         assert!(route(&unrelated, &mut wanted).is_none());
         let malformed = json!({ "channel": "server", "event": "server.pause", "data": {} });
         assert!(route(&malformed, &mut wanted).is_none());
+    }
+
+    #[test]
+    fn turn_step_routes_without_updating_the_bot_cursor() {
+        let bot = Uuid::new_v4();
+        let turn = Uuid::new_v4();
+        let mut wanted = HashMap::from([(bot, format!("srv:{bot}:7"))]);
+        let message = json!({
+            "channel": format!("bot:{bot}"),
+            "event": "turn.step",
+            "data": {
+                "turn_id": turn,
+                "step": { "kind": "command", "started_at": "2026-12-29T10:00:00Z" }
+            }
+        });
+        let Some(LiveEvent::Bot {
+            bot: got_bot,
+            message: StreamMessage::Step(Some(step)),
+        }) = route(&message, &mut wanted)
+        else {
+            panic!("step event missing");
+        };
+        assert_eq!(got_bot, bot);
+        assert_eq!(step.turn_id, turn);
+        assert_eq!(step.step.kind, else_wire::turns::StepKind::Command);
+        assert_eq!(wanted[&bot], format!("srv:{bot}:7"));
+
+        let clear = json!({
+            "channel": format!("bot:{bot}"),
+            "event": "turn.step",
+            "data": null
+        });
+        assert!(matches!(
+            route(&clear, &mut wanted),
+            Some(LiveEvent::Bot {
+                bot: got_bot,
+                message: StreamMessage::Step(None),
+            }) if got_bot == bot
+        ));
+        assert_eq!(wanted[&bot], format!("srv:{bot}:7"));
     }
 }

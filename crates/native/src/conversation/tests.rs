@@ -395,3 +395,44 @@ fn transcript_errors_never_show_a_remembered_owner_key() {
         "{rows:?}"
     );
 }
+
+#[test]
+fn a_slow_tool_step_shows_on_the_phone_even_after_an_intermediate_reply_and_clears() {
+    use chrono::{DateTime, Utc};
+
+    let mut conversation = conversation();
+    apply(
+        &mut conversation,
+        5,
+        json!({ "event": "item.upsert", "data": { "item": {
+            "id": "00000000-0000-0000-0000-000000000009", "seq": 0, "turn_id": TURN,
+            "request_id": REQUEST, "kind": "user", "text": "Run the checks", "provider_id": null,
+        }}}),
+    );
+    let turn_id: Uuid = TURN.parse().unwrap();
+    let started_at: DateTime<Utc> = "2026-12-29T10:00:00Z".parse().unwrap();
+    let now: DateTime<Utc> = "2026-12-29T10:04:10Z".parse().unwrap();
+
+    assert!(!thinking(&conversation));
+    assert!(conversation.apply_step(Some(else_wire::turns::TurnStep {
+        turn_id,
+        step: ActiveStep {
+            kind: else_wire::turns::StepKind::Command,
+            started_at,
+            quiet_since: None,
+        },
+    })));
+    let step = active_step(&conversation).expect("active step shown");
+    assert_eq!(
+        else_client::turn_status::step_label(step, now),
+        "Running a command · 4m 10s"
+    );
+    let shown = rows(&conversation);
+    assert!(matches!(
+        &shown[0],
+        Row::Owner { outcome: Some(outcome), .. } if outcome.label == "Working"
+    ));
+
+    assert!(conversation.apply_step(None));
+    assert_eq!(active_step(&conversation), None);
+}
