@@ -229,18 +229,12 @@ pub fn active_step(conversation: &Conversation) -> Option<&ActiveStep> {
         .and_then(|turn| turn.active_step.as_ref())
 }
 
-/// Whether any joined undelivered message waits on a working reply, so the
-/// chat needs a live step timer.
+/// Whether any joined undelivered message waits on a working reply whose
+/// provider steers mid-turn, so the chat needs a live step timer.
 pub fn needs_step_clock(conversation: &Conversation) -> bool {
     conversation.turns_in_order().into_iter().any(|turn| {
-        turn.waiting_to_be_read()
-            && turn
-                .steered_into
-                .and_then(|id| conversation.turn(id))
-                .is_some_and(|target| {
-                    target.status.is_working()
-                        && target.step_started_at.or(target.started_at).is_some()
-                })
+        let target = turn.steered_into.and_then(|id| conversation.turn(id));
+        else_client::turn_status::joined_step_started_at(turn, target).is_some()
     })
 }
 

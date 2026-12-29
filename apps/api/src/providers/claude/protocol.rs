@@ -430,6 +430,7 @@ fn limit_windows(event: &Value) -> Vec<LimitWindow> {
 impl Protocol for Tracker {
     type Message = Value;
     type Terminal = ResultInfo;
+    const STEERS_MID_TURN: bool = true;
 
     fn on(&mut self, event: &Value) -> Result<Vec<Event<ResultInfo>>, Violation> {
         if let Some(parent) = stream_json::parent_tool_use(FIELDS, event)? {

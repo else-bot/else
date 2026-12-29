@@ -132,6 +132,10 @@ pub struct Turn {
     #[serde(default)]
     pub limit_continued: Option<LimitContinued>,
     pub provider_id: String,
+    /// Whether this turn's provider delivers joined owner messages mid-turn.
+    /// Absent from older servers.
+    #[serde(default)]
+    pub steers_mid_turn: bool,
     /// The desktop does not read it.
     #[serde(default)]
     pub profile_revision: Option<i64>,

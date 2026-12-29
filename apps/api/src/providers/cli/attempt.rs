@@ -317,6 +317,10 @@ pub trait Protocol {
     type Message;
     type Terminal;
 
+    /// Whether [`Protocol::steer_input`] delivers joined owner messages
+    /// mid-turn rather than waiting for the attempt to finish or park.
+    const STEERS_MID_TURN: bool = false;
+
     fn on(&mut self, message: &Self::Message) -> Result<Vec<Event<Self::Terminal>>, Violation>;
 
     /// The outcome of the terminal result; `stopping` is why the attempt

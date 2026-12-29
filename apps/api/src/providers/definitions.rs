@@ -27,6 +27,9 @@ pub struct Definition {
     /// How the CLI runs through a CLIProxyAPI gateway; `None` when it
     /// cannot.
     pub proxy: Option<ProxySupport>,
+    /// Whether the adapter delivers joined owner messages mid-turn rather
+    /// than waiting for the attempt to finish or park.
+    pub steers_mid_turn: bool,
     /// Construct the running adapter. Only [`super::build`] calls it;
     /// offline checks never do.
     pub build:
@@ -54,6 +57,10 @@ pub const DEFINITIONS: &[&Definition] = &[
 
 pub fn find(id: &str) -> Option<&'static Definition> {
     DEFINITIONS.iter().copied().find(|d| d.id == id)
+}
+
+pub fn steers_mid_turn(id: &str) -> bool {
+    find(id).is_some_and(|definition| definition.steers_mid_turn)
 }
 
 /// Provider IDs as prose: `codex, claude, grok, cursor, antigravity, or
@@ -184,5 +191,14 @@ mod tests {
             id_list(),
             "codex, claude, grok, cursor, antigravity, or opencode"
         );
+    }
+
+    #[test]
+    fn mid_turn_steering_capability_matches_each_providers_protocol() {
+        assert!(steers_mid_turn("codex"));
+        assert!(steers_mid_turn("claude"));
+        for id in ["grok", "cursor", "antigravity", "opencode", "unknown"] {
+            assert!(!steers_mid_turn(id), "{id}");
+        }
     }
 }

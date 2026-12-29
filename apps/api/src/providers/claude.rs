@@ -95,6 +95,7 @@ pub static DEFINITION: Definition = Definition {
         family_hint: "Anthropic models: IDs starting with claude-.",
         url_hint: "The gateway's root, such as http://127.0.0.1:8317. Claude Code uses its Messages API at /v1/messages.",
     }),
+    steers_mid_turn: <protocol::Tracker as super::cli::attempt::Protocol>::STEERS_MID_TURN,
     build,
 };
 

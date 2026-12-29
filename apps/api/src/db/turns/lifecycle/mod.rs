@@ -223,12 +223,14 @@ pub async fn advance(
 }
 
 /// Records that a running turn started a new tool step, publishing
-/// `turn_changed` inside an immediate transaction only when an undelivered
-/// owner message is waiting on it.
+/// `turn_changed` inside an immediate transaction only when its provider
+/// delivers joined messages mid-turn and an undelivered owner message is
+/// waiting on it.
 pub async fn record_step(
     pool: &sqlx::SqlitePool,
     bot: Uuid,
     turn: Uuid,
+    publish_steer_step: bool,
 ) -> Result<(), sqlx::Error> {
     let updated = sqlx::query(
         "UPDATE turns
@@ -239,7 +241,7 @@ pub async fn record_step(
     .execute(pool)
     .await?
     .rows_affected();
-    if updated == 0 {
+    if updated == 0 || !publish_steer_step {
         return Ok(());
     }
     let waiting: bool = sqlx::query_scalar(

@@ -91,16 +91,41 @@ pub fn label(turn: &Turn) -> (String, bool) {
     (format!("{label}. {note}"), error)
 }
 
-/// Like [`label`], adding how long the target reply's current step has run
-/// when `turn` joined a working reply and has not been read yet.
+/// When the target reply's current step started, if `turn` waits to be read
+/// mid-turn by a working reply whose provider steers mid-turn.
+pub fn joined_step_started_at(turn: &Turn, target: Option<&Turn>) -> Option<DateTime<Utc>> {
+    if !turn.waiting_to_be_read() {
+        return None;
+    }
+    let reply = target?;
+    if !reply.status.is_working() || !reply.steers_mid_turn {
+        return None;
+    }
+    reply
+        .active_step
+        .as_ref()
+        .map(|step| step.started_at)
+        .or(reply.step_started_at)
+        .or(reply.started_at)
+}
+
+/// Like [`label`], using the target reply's status, steering capability, and
+/// step start time when `turn` joined another reply and has not been read yet.
 pub fn label_in(turn: &Turn, target: Option<&Turn>, now: DateTime<Utc>) -> (String, bool) {
     if turn.waiting_to_be_read()
-        && let Some(started) = target
-            .filter(|reply| reply.status.is_working())
-            .and_then(|reply| reply.step_started_at.or(reply.started_at))
+        && let Some(reply) = target
     {
-        let elapsed = format_elapsed((now - started).num_seconds().max(0));
-        return (format!("Will read after current step · {elapsed}"), false);
+        if reply.status == TurnStatus::Waiting {
+            return ("Will read when this reply continues".into(), false);
+        }
+        if !reply.steers_mid_turn {
+            return ("Will read when this reply finishes".into(), false);
+        }
+        if let Some(started) = joined_step_started_at(turn, Some(reply)) {
+            let elapsed = format_elapsed((now - started).num_seconds());
+            return (format!("Will read after current step · {elapsed}"), false);
+        }
+        return ("Will read after current step".into(), false);
     }
     label(turn)
 }
@@ -132,9 +157,15 @@ fn status_label(turn: &else_wire::turns::Turn) -> (String, bool) {
     });
     match turn.status {
         TurnStatus::Queued if turn.taken_by_reply() => (String::new(), false),
-        TurnStatus::Queued if turn.waiting_to_be_read() => {
-            ("Will read after current step".into(), false)
-        }
+        TurnStatus::Queued if turn.waiting_to_be_read() => (
+            if turn.steers_mid_turn {
+                "Will read after current step"
+            } else {
+                "Will read when this reply finishes"
+            }
+            .into(),
+            false,
+        ),
         TurnStatus::Queued | TurnStatus::Preparing | TurnStatus::Sending | TurnStatus::Running
             if continued.is_some() =>
         {
@@ -225,13 +256,14 @@ mod tests {
     }
 
     #[test]
-    fn a_joined_message_says_it_will_be_read_after_the_current_step() {
-        let queued = |steer_status: serde_json::Value| {
+    fn a_joined_message_status_reflects_steering_capability_and_target_state() {
+        let queued = |steer_status: serde_json::Value, steers_mid_turn: bool| {
             serde_json::from_value(serde_json::json!({
                 "id": uuid::Uuid::nil(),
                 "request_id": uuid::Uuid::nil(),
                 "turn_no": 2,
-                "provider_id": "claude",
+                "provider_id": if steers_mid_turn { "claude" } else { "grok" },
+                "steers_mid_turn": steers_mid_turn,
                 "status": "queued",
                 "error": null,
                 "effect_uncertain": false,
@@ -245,6 +277,7 @@ mod tests {
             "request_id": uuid::Uuid::nil(),
             "turn_no": 2,
             "provider_id": "claude",
+            "steers_mid_turn": true,
             "status": "queued",
             "error": null,
             "effect_uncertain": false,
@@ -253,14 +286,17 @@ mod tests {
         assert_eq!(turn_label(&standalone), ("Queued".into(), false));
 
         for status in ["pending", "sending"] {
-            let turn = queued(serde_json::json!(status));
             assert_eq!(
-                turn_label(&turn),
+                turn_label(&queued(serde_json::json!(status), true)),
                 ("Will read after current step".into(), false)
+            );
+            assert_eq!(
+                turn_label(&queued(serde_json::json!(status), false)),
+                ("Will read when this reply finishes".into(), false)
             );
         }
         assert_eq!(
-            turn_label(&queued(serde_json::json!("delivered"))),
+            turn_label(&queued(serde_json::json!("delivered"), true)),
             (String::new(), false)
         );
 
@@ -270,6 +306,7 @@ mod tests {
             "request_id": uuid::Uuid::nil(),
             "turn_no": 1,
             "provider_id": "claude",
+            "steers_mid_turn": true,
             "status": "running",
             "started_at": "2026-12-29T10:00:00Z",
             "step_started_at": "2026-12-29T10:04:00Z",
@@ -278,14 +315,45 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(
-            super::label_in(&queued(serde_json::json!("sending")), Some(&target), now),
+            super::label_in(
+                &queued(serde_json::json!("sending"), true),
+                Some(&target),
+                now
+            ),
             ("Will read after current step · 1m 12s".into(), false)
+        );
+        let active_step_target: else_wire::turns::Turn =
+            serde_json::from_value(serde_json::json!({
+                "id": uuid::Uuid::nil(),
+                "request_id": uuid::Uuid::nil(),
+                "turn_no": 1,
+                "provider_id": "claude",
+                "steers_mid_turn": true,
+                "status": "running",
+                "started_at": "2026-12-29T10:00:00Z",
+                "step_started_at": "2026-12-29T10:04:00Z",
+                "active_step": {
+                    "kind": "command",
+                    "started_at": "2026-12-29T10:01:02Z"
+                },
+                "error": null,
+                "effect_uncertain": false,
+            }))
+            .unwrap();
+        assert_eq!(
+            super::label_in(
+                &queued(serde_json::json!("sending"), true),
+                Some(&active_step_target),
+                now
+            ),
+            ("Will read after current step · 4m 10s".into(), false)
         );
         let fallback_target: else_wire::turns::Turn = serde_json::from_value(serde_json::json!({
             "id": uuid::Uuid::nil(),
             "request_id": uuid::Uuid::nil(),
             "turn_no": 1,
             "provider_id": "claude",
+            "steers_mid_turn": true,
             "status": "running",
             "started_at": "2026-12-29T10:04:30Z",
             "error": null,
@@ -294,17 +362,51 @@ mod tests {
         .unwrap();
         assert_eq!(
             super::label_in(
-                &queued(serde_json::json!("pending")),
+                &queued(serde_json::json!("pending"), true),
                 Some(&fallback_target),
                 now
             ),
             ("Will read after current step · 42s".into(), false)
+        );
+        let non_steering_target: else_wire::turns::Turn =
+            serde_json::from_value(serde_json::json!({
+                "id": uuid::Uuid::nil(),
+                "request_id": uuid::Uuid::nil(),
+                "turn_no": 1,
+                "provider_id": "grok",
+                "steers_mid_turn": false,
+                "status": "running",
+                "started_at": "2026-12-29T10:00:00Z",
+                "step_started_at": "2026-12-29T10:04:00Z",
+                "active_step": {
+                    "kind": "command",
+                    "started_at": "2026-12-29T10:04:00Z"
+                },
+                "error": null,
+                "effect_uncertain": false,
+            }))
+            .unwrap();
+        assert_eq!(
+            super::label_in(
+                &queued(serde_json::json!("pending"), false),
+                Some(&non_steering_target),
+                now
+            ),
+            ("Will read when this reply finishes".into(), false)
+        );
+        assert_eq!(
+            super::joined_step_started_at(
+                &queued(serde_json::json!("pending"), false),
+                Some(&non_steering_target)
+            ),
+            None
         );
         let waiting_target: else_wire::turns::Turn = serde_json::from_value(serde_json::json!({
             "id": uuid::Uuid::nil(),
             "request_id": uuid::Uuid::nil(),
             "turn_no": 1,
             "provider_id": "claude",
+            "steers_mid_turn": true,
             "status": "waiting",
             "started_at": "2026-12-29T10:00:00Z",
             "error": null,
@@ -313,11 +415,18 @@ mod tests {
         .unwrap();
         assert_eq!(
             super::label_in(
-                &queued(serde_json::json!("pending")),
+                &queued(serde_json::json!("pending"), true),
                 Some(&waiting_target),
                 now
             ),
-            ("Will read after current step".into(), false)
+            ("Will read when this reply continues".into(), false)
+        );
+        assert_eq!(
+            super::joined_step_started_at(
+                &queued(serde_json::json!("pending"), true),
+                Some(&waiting_target)
+            ),
+            None
         );
     }
 

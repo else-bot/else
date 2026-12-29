@@ -1698,3 +1698,106 @@ fn a_multi_minute_tool_call_names_the_step_and_clears_while_keeping_updates() {
         WorkingLine::Summary("Step 3: running the build.".into())
     );
 }
+
+#[test]
+fn joined_message_status_tracks_steering_capability_active_step_and_parked_target() {
+    let now: DateTime<Utc> = "2026-11-05T10:05:10Z".parse().unwrap();
+
+    let mut steering_target = turn(10, "running");
+    steering_target["provider_id"] = json!("claude");
+    steering_target["steers_mid_turn"] = json!(true);
+    steering_target["started_at"] = json!("2026-11-05T10:00:00Z");
+    steering_target["step_started_at"] = json!("2026-11-05T10:04:00Z");
+    let mut steering_joined = turn(11, "queued");
+    steering_joined["provider_id"] = json!("claude");
+    steering_joined["steers_mid_turn"] = json!(true);
+    steering_joined["steered_into"] = json!(id(10));
+    steering_joined["steer_status"] = json!("sending");
+    let mut c = conversation(
+        vec![item(1, 10, "user"), item(2, 11, "user")],
+        vec![steering_target, steering_joined],
+    );
+    let tasks = task_replies(&c);
+    assert_eq!(
+        tasks[&id(11)].status_label(&c, now),
+        Some(("Will read after current step · 1m 10s".into(), false))
+    );
+    assert!(crate::app::transcript::ticking(
+        std::iter::once(&tasks[&id(11)]),
+        Some(&c)
+    ));
+
+    let step_start: DateTime<Utc> = "2026-11-05T10:01:00Z".parse().unwrap();
+    c.apply_step(Some(else_wire::turns::TurnStep {
+        turn_id: id(10),
+        step: ActiveStep {
+            kind: else_wire::turns::StepKind::Command,
+            started_at: step_start,
+            quiet_since: None,
+        },
+    }));
+    let tasks = task_replies(&c);
+    assert_eq!(
+        tasks[&id(10)].working_line(now),
+        WorkingLine::Step("Running a command · 4m 10s".into())
+    );
+    assert_eq!(
+        tasks[&id(11)].status_label(&c, now),
+        Some(("Will read after current step · 4m 10s".into(), false))
+    );
+
+    let mut non_steering_target = turn(20, "running");
+    non_steering_target["provider_id"] = json!("grok");
+    non_steering_target["steers_mid_turn"] = json!(false);
+    non_steering_target["started_at"] = json!("2026-11-05T10:00:00Z");
+    non_steering_target["step_started_at"] = json!("2026-11-05T10:04:00Z");
+    let mut non_steering_joined = turn(21, "queued");
+    non_steering_joined["provider_id"] = json!("grok");
+    non_steering_joined["steers_mid_turn"] = json!(false);
+    non_steering_joined["steered_into"] = json!(id(20));
+    non_steering_joined["steer_status"] = json!("pending");
+    let mut c = conversation(
+        vec![item(1, 20, "user"), item(2, 21, "user")],
+        vec![non_steering_target, non_steering_joined],
+    );
+    c.apply_step(Some(else_wire::turns::TurnStep {
+        turn_id: id(20),
+        step: ActiveStep {
+            kind: else_wire::turns::StepKind::Command,
+            started_at: step_start,
+            quiet_since: None,
+        },
+    }));
+    let tasks = task_replies(&c);
+    assert_eq!(
+        tasks[&id(21)].status_label(&c, now),
+        Some(("Will read when this reply finishes".into(), false))
+    );
+    assert!(!crate::app::transcript::ticking(
+        std::iter::once(&tasks[&id(21)]),
+        Some(&c)
+    ));
+
+    let mut parked_target = turn(30, "waiting");
+    parked_target["provider_id"] = json!("claude");
+    parked_target["steers_mid_turn"] = json!(true);
+    parked_target["started_at"] = json!("2026-11-05T10:00:00Z");
+    let mut parked_joined = turn(31, "queued");
+    parked_joined["provider_id"] = json!("claude");
+    parked_joined["steers_mid_turn"] = json!(true);
+    parked_joined["steered_into"] = json!(id(30));
+    parked_joined["steer_status"] = json!("pending");
+    let c = conversation(
+        vec![item(1, 30, "user"), item(2, 31, "user")],
+        vec![parked_target, parked_joined],
+    );
+    let tasks = task_replies(&c);
+    assert_eq!(
+        tasks[&id(31)].status_label(&c, now),
+        Some(("Will read when this reply continues".into(), false))
+    );
+    assert!(!crate::app::transcript::ticking(
+        std::iter::once(&tasks[&id(31)]),
+        Some(&c)
+    ));
+}

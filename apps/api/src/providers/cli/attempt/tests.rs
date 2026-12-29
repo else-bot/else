@@ -142,6 +142,7 @@ struct Owing {
 impl Protocol for Owing {
     type Message = Value;
     type Terminal = ();
+    const STEERS_MID_TURN: bool = true;
 
     fn on(&mut self, message: &Value) -> Result<Vec<Event<()>>, Violation> {
         if message["kind"] == "steered" {
@@ -641,6 +642,7 @@ async fn a_multi_minute_tool_call_publishes_once_at_30s_ignores_heartbeats_detec
     #[derive(Default)]
     struct StepLog {
         steps: Mutex<Vec<Option<else_wire::turns::ActiveStep>>>,
+        tool_calls: std::sync::atomic::AtomicUsize,
     }
 
     #[async_trait]
@@ -656,6 +658,10 @@ async fn a_multi_minute_tool_call_publishes_once_at_30s_ignores_heartbeats_detec
         }
         async fn end_message(&self) -> Result<(), crate::app::providers::Fenced> {
             Ok(())
+        }
+        async fn tool_called(&self) {
+            self.tool_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
         async fn session(
             &self,
@@ -692,6 +698,11 @@ async fn a_multi_minute_tool_call_publishes_once_at_30s_ignores_heartbeats_detec
     tx.send(json!({"kind": "accept"})).unwrap();
     tx.send(json!({"kind": "start", "id": "c1"})).unwrap();
     tokio::task::yield_now().await;
+    assert_eq!(
+        sink.tool_calls.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "ToolStarted records a tool call so step_started_at updates immediately"
+    );
 
     tokio::time::advance(Duration::from_secs(29)).await;
     tokio::task::yield_now().await;

@@ -112,6 +112,7 @@ impl From<&TurnRecord> for wire::turns::Turn {
                 minutes: (crate::providers::cli::attempt::TURN_DEADLINE.as_secs() / 60) as i64,
             }),
             provider_id: turn.provider_id.clone(),
+            steers_mid_turn: crate::providers::definitions::steers_mid_turn(&turn.provider_id),
             profile_revision: turn.profile_revision,
             status: turn.status.into(),
             error: turn.error_code.as_ref().map(|code| wire::turns::TurnError {

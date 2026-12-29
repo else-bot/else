@@ -907,7 +907,7 @@ async fn step_started_at_updates_on_tool_calls_without_invalidating_bot_list() {
         .fetch_one(pool)
         .await
         .unwrap();
-    let (first, _) = accept(pool, bot, "Watch CI.").await;
+    let (first, _) = accept_on(pool, bot, "Watch CI.", "codex").await;
     let claimed = else_api::db::turns::claim_next(pool, &[], true)
         .await
         .unwrap()
@@ -927,7 +927,9 @@ async fn step_started_at_updates_on_tool_calls_without_invalidating_bot_list() {
         let record = else_api::db::turns::load_turn(&mut conn, first)
             .await
             .unwrap();
-        else_wire::turns::Turn::from(&record).step_started_at
+        let wire = else_wire::turns::Turn::from(&record);
+        assert!(wire.steers_mid_turn);
+        wire.step_started_at
     };
     let initial = step_at().await;
     assert!(initial.is_some(), "claim and running set step_started_at");
@@ -958,7 +960,7 @@ async fn step_started_at_updates_on_tool_calls_without_invalidating_bot_list() {
         .unwrap();
     assert_eq!(events_quiet, events_before);
 
-    let (_joined, _) = accept(pool, bot, "Check the status.").await;
+    let (joined, _) = accept_on(pool, bot, "Check the status.", "codex").await;
     let events_joined: i64 = sqlx::query_scalar("SELECT last_event_seq FROM bots WHERE id = ?1")
         .bind(bot)
         .fetch_one(pool)
@@ -982,10 +984,57 @@ async fn step_started_at_updates_on_tool_calls_without_invalidating_bot_list() {
         "a waiting steer publishes turn_changed so clients see the new step timer"
     );
 
+    else_api::app::providers::TurnSink::steer_sending(&sink, joined)
+        .await
+        .unwrap();
+    else_api::app::providers::TurnSink::steered(&sink, joined)
+        .await
+        .unwrap();
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
     else_api::db::turns::lifecycle::finish_attempt(&mut tx, bot, first, 1, &TurnOutcome::Completed)
         .await
         .unwrap();
     tx.commit().await.unwrap();
     assert_eq!(step_at().await, None, "finishing clears step_started_at");
+
+    let (grok_turn, _) = accept_on(pool, bot, "Run on Grok.", "grok").await;
+    let claimed = else_api::db::turns::claim_next(pool, &[], true)
+        .await
+        .unwrap()
+        .expect("claimed grok turn");
+    assert_eq!(claimed.id, grok_turn);
+    let grok_input = else_api::db::turns::input(pool, grok_turn).await.unwrap();
+    let grok_sink =
+        else_api::db::turn_sink::SqliteSink::new(pool.clone(), &grok_input, "grok", None);
+    else_api::app::providers::TurnSink::sending(&grok_sink)
+        .await
+        .unwrap();
+    else_api::app::providers::TurnSink::running(&grok_sink)
+        .await
+        .unwrap();
+    let (_joined_grok, _) = accept_on(pool, bot, "Follow up on Grok.", "grok").await;
+    let grok_events_before: i64 =
+        sqlx::query_scalar("SELECT last_event_seq FROM bots WHERE id = ?1")
+            .bind(bot)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    else_api::app::providers::TurnSink::tool_called(&grok_sink).await;
+    let grok_events_after: i64 =
+        sqlx::query_scalar("SELECT last_event_seq FROM bots WHERE id = ?1")
+            .bind(bot)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        grok_events_after, grok_events_before,
+        "a non-steering provider does not publish turn_changed on tool calls"
+    );
+    let mut conn = pool.acquire().await.unwrap();
+    let grok_wire = else_wire::turns::Turn::from(
+        &else_api::db::turns::load_turn(&mut conn, grok_turn)
+            .await
+            .unwrap(),
+    );
+    assert!(!grok_wire.steers_mid_turn);
 }

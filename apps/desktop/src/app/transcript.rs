@@ -682,13 +682,12 @@ pub(super) fn ticking<'a>(
     tasks.any(|task| {
         task.state.ticking()
             || (task.state == super::task_reply::state::ReplyState::Joined
-                && c.and_then(|c| c.turn(task.turn))
-                    .and_then(|turn| turn.steered_into)
-                    .and_then(|into| c?.turn(into))
-                    .is_some_and(|target| {
-                        target.status.is_working()
-                            && target.step_started_at.or(target.started_at).is_some()
-                    }))
+                && c.is_some_and(|c| {
+                    c.turn(task.turn).is_some_and(|turn| {
+                        let target = turn.steered_into.and_then(|into| c.turn(into));
+                        else_client::turn_status::joined_step_started_at(turn, target).is_some()
+                    })
+                }))
     }) || c.is_some_and(|c| !c.waiting_on().is_empty())
 }
 

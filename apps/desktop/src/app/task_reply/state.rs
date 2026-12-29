@@ -26,7 +26,7 @@ impl ReplyState {
     pub(in crate::app) fn label(self) -> &'static str {
         match self {
             Self::Queued => "Queued",
-            Self::Joined => "Will read after current step",
+            Self::Joined => "Will read when this reply finishes",
             Self::Working => "Working",
             Self::Waiting => "Waiting",
             Self::Stopping => "Stopping",
@@ -92,6 +92,16 @@ pub(in crate::app) enum WorkingLine {
 }
 
 impl TaskReply {
+    pub(in crate::app) fn status_label(
+        &self,
+        conversation: &Conversation,
+        now: DateTime<Utc>,
+    ) -> Option<(String, bool)> {
+        let turn = conversation.turn(self.turn)?;
+        let target = turn.steered_into.and_then(|id| conversation.turn(id));
+        Some(else_client::turn_status::label_in(turn, target, now))
+    }
+
     pub(in crate::app) fn working_line(&self, now: DateTime<Utc>) -> WorkingLine {
         if let Some(step) = self.active_step.as_ref() {
             return WorkingLine::Step(else_client::turn_status::step_label(step, now));
@@ -226,7 +236,6 @@ impl TaskReply {
         )
     }
 }
-
 
 pub(in crate::app) fn task_replies(conversation: &Conversation) -> HashMap<Uuid, TaskReply> {
     let reactions: HashMap<_, _> = conversation
