@@ -101,7 +101,7 @@ impl Overrides {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use else_wire::provider_access::{Credential, Mode, Proxy};
+    use else_wire::provider_access::{Credential, Mode, Proxy, Switch};
 
     fn provider() -> ProviderAccess {
         ProviderAccess {
@@ -109,6 +109,7 @@ mod tests {
             label: "Codex".into(),
             proxy_supported: true,
             mode: Mode::Direct,
+            switch: Some(Switch::On),
             proxy: Some(Proxy {
                 base_url: "http://127.0.0.1:8317".into(),
                 credential: Credential {

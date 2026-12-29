@@ -130,7 +130,7 @@ async fn capabilities_list_providers_and_limits() {
         json!({
             "id": "synthetic", "label": "Synthetic (test)", "available": true,
             "unavailable_reason": null, "cli_available": true, "cli_unavailable_reason": null,
-            "requires_profile": false, "profile_configured": false,
+            "requires_profile": false, "profile_configured": false, "switch": "on",
             "catalog": { "models": [], "featured_models": [], "efforts": [], "tiers": [], "details": [], "listed_at": null, "refresh_error": null },
         })
     );

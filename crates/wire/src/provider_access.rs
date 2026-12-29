@@ -14,6 +14,16 @@ pub enum Mode {
     Proxy,
 }
 
+/// Whether the owner lets bots use a provider.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Switch {
+    #[default]
+    On,
+    /// It starts no turn and is not offered; its settings are kept.
+    Off,
+}
+
 /// One variable of one Vault entry. Only its name travels; the server
 /// reads the value when it launches the CLI.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,6 +58,9 @@ pub struct ProviderAccess {
     /// Whether this provider can use a gateway at all (Cursor cannot).
     pub proxy_supported: bool,
     pub mode: Mode,
+    /// `None` from a server too old to turn providers off.
+    #[serde(default)]
+    pub switch: Option<Switch>,
     #[serde(default)]
     pub proxy: Option<Proxy>,
     /// Sent back as `expected_revision` when saving.
@@ -80,6 +93,15 @@ pub struct Save {
     /// Required for [`Mode::Proxy`]; kept, when given, for [`Mode::Direct`].
     #[serde(default)]
     pub proxy: Option<Proxy>,
+}
+
+/// Turn a provider on or off. Turning off the server's default provider
+/// makes another available one the default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetSwitch {
+    pub expected_revision: i64,
+    pub switch: Switch,
 }
 
 /// Unsaved gateway settings to try.

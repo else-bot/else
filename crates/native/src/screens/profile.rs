@@ -189,6 +189,7 @@ pub(crate) mod tests {
                 cli_unavailable_reason: None,
                 requires_profile: false,
                 profile_configured: None,
+                switch: else_wire::provider_access::Switch::On,
             },
             catalog: Catalog {
                 models: models

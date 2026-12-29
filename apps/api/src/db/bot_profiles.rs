@@ -173,7 +173,7 @@ pub async fn default_provider(conn: &mut SqliteConnection) -> Result<Option<Stri
     )
 }
 
-pub async fn set_default_provider(
+pub(super) async fn set_default_provider(
     conn: &mut SqliteConnection,
     provider_id: &str,
 ) -> Result<(), sqlx::Error> {

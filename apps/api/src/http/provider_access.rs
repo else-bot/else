@@ -11,13 +11,13 @@ use axum::http::StatusCode;
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use else_wire::provider_access::{
-    Credential, List, Mode, Outcome, ProviderAccess, Proxy, Save, Test, Tested,
+    Credential, List, Mode, Outcome, ProviderAccess, Proxy, Save, SetSwitch, Switch, Test, Tested,
 };
 
 use super::error::{ApiError, ApiJson, ApiPath};
 use super::{AppState, Routes};
 use crate::app::providers::{Availability, Provider};
-use crate::db::provider_access::{self, Access, Gateway, SaveError, Stored};
+use crate::db::provider_access::{self, Access, Gateway, SaveError, Stored, SwitchError, Switched};
 use crate::db::task_secrets;
 use crate::providers::access::{self, BaseUrl, ModelList, Source, Unserved};
 use crate::providers::definitions::{self, Definition};
@@ -31,6 +31,10 @@ pub fn routes() -> Routes {
         open: Router::new().route("/settings/provider-access", get(list)),
         gated: Router::new()
             .route("/settings/provider-access/{provider_id}", put(save))
+            .route(
+                "/settings/provider-access/{provider_id}/switch",
+                put(switch),
+            )
             .route("/settings/provider-access/{provider_id}/test", post(test)),
     }
 }
@@ -47,13 +51,7 @@ async fn list(State(state): State<Arc<AppState>>) -> Result<Json<List>, ApiError
             continue;
         };
         let at = stored.iter().position(|(id, _)| id == definition.id);
-        let saved = at.map_or(
-            Stored {
-                access: Access::Direct { kept: None },
-                revision: 0,
-            },
-            |at| stored.swap_remove(at).1,
-        );
+        let saved = at.map_or(Stored::UNSAVED, |at| stored.swap_remove(at).1);
         providers.push(view(definition, provider.as_ref(), &saved));
     }
     Ok(Json(List { providers }))
@@ -96,6 +94,10 @@ fn view(definition: &Definition, provider: &dyn Provider, saved: &Stored) -> Pro
             Access::Direct { .. } => Mode::Direct,
             Access::Proxy(_) => Mode::Proxy,
         },
+        switch: Some(match saved.switch {
+            provider_access::Switch::On => Switch::On,
+            provider_access::Switch::Off => Switch::Off,
+        }),
         proxy: gateway.map(|gateway| Proxy {
             base_url: gateway.base_url.clone(),
             credential: Credential {
@@ -195,6 +197,14 @@ async fn gateway(state: &AppState, proxy: &Proxy, used: bool) -> Result<Gateway,
     })
 }
 
+fn conflict() -> ApiError {
+    ApiError::new(
+        StatusCode::CONFLICT,
+        "revision_conflict",
+        "These provider settings changed elsewhere. Reload them and try again.",
+    )
+}
+
 async fn save(
     State(state): State<Arc<AppState>>,
     ApiPath(provider_id): ApiPath<String>,
@@ -224,13 +234,6 @@ async fn save(
     if !(0..i64::MAX).contains(&expected) {
         return Err(invalid("The expected revision is out of range."));
     }
-    let conflict = || {
-        ApiError::new(
-            StatusCode::CONFLICT,
-            "revision_conflict",
-            "These provider settings changed elsewhere. Reload them and try again.",
-        )
-    };
     // A stale save is refused before it can stop a newer route's turns; a
     // repeat of the save that already landed answers with its result.
     let current = provider_access::get(&state.db, &provider_id).await?;
@@ -277,6 +280,63 @@ async fn save(
         })?;
     let _ = tokio::time::timeout(crate::providers::RECHECK_WAIT, change).await;
     tracing::info!(provider = %provider_id, revision = saved.revision, "provider access saved");
+    Ok(Json(view(definition, provider.as_ref(), &saved)))
+}
+
+/// Turn a provider on or off. Turns already running end on their own;
+/// queued ones on a provider turned off fail with that reason.
+async fn switch(
+    State(state): State<Arc<AppState>>,
+    ApiPath(provider_id): ApiPath<String>,
+    ApiJson(body): ApiJson<SetSwitch>,
+) -> Result<Json<ProviderAccess>, ApiError> {
+    let (definition, provider) = found(&state, &provider_id)?;
+    let to = match body.switch {
+        Switch::On => provider_access::Switch::On,
+        Switch::Off => provider_access::Switch::Off,
+    };
+    // One task writes and probes, so a request that goes away midway never
+    // leaves a stored switch the provider does not follow.
+    let (written, result) = tokio::sync::oneshot::channel();
+    let change = {
+        let (state, provider, provider_id) = (state.clone(), provider.clone(), provider_id.clone());
+        tokio::spawn(async move {
+            let switched = provider_access::switch(
+                &state.db,
+                &state.registry,
+                &provider_id,
+                body.expected_revision,
+                to,
+            )
+            .await;
+            let changed = matches!(switched, Ok(Switched::Changed(_)));
+            let _ = written.send(switched);
+            if changed {
+                provider.reroute().await;
+                if let Some(listing) = super::refresh_if_available(&state, &provider) {
+                    let _ = listing.await;
+                }
+            }
+        })
+    };
+    let (Switched::Changed(saved) | Switched::Already(saved)) = result
+        .await
+        .map_err(|_| ApiError::internal())?
+        .map_err(|e| match e {
+            SwitchError::Db(e) => ApiError::from(e),
+            SwitchError::Conflict { .. } => conflict(),
+            SwitchError::NoReplacement => ApiError::new(
+                StatusCode::CONFLICT,
+                "no_replacement",
+                format!(
+                    "{} is the server's default, and no other provider is available to \
+                     replace it. Set one up first.",
+                    definition.label
+                ),
+            ),
+        })?;
+    let _ = tokio::time::timeout(crate::providers::RECHECK_WAIT, change).await;
+    tracing::info!(provider = %provider_id, switch = ?saved.switch, "provider switched");
     Ok(Json(view(definition, provider.as_ref(), &saved)))
 }
 

@@ -161,7 +161,7 @@ impl Shell {
                 Pane::Vault(cx.new(|cx| vault::View::new(client, window, cx)))
             }
             SettingsSection::Providers => {
-                Pane::Providers(cx.new(|cx| providers::View::new(client, window, cx)))
+                Pane::Providers(cx.new(|cx| providers::View::new(client, app, window, cx)))
             }
             SettingsSection::Usage => {
                 let view = cx.new(|cx| usage::View::new(client, app, window, cx));

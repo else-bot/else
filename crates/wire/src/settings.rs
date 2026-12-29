@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::provider_access::Switch;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Capabilities {
     #[serde(default)]
@@ -71,6 +73,9 @@ pub struct ProviderState {
     pub requires_profile: bool,
     #[serde(default)]
     pub profile_configured: Option<bool>,
+    /// Off when the owner turned the provider off in Settings → Providers.
+    #[serde(default)]
+    pub switch: Switch,
 }
 
 fn yes() -> bool {
@@ -109,6 +114,30 @@ impl Catalog {
 
     pub fn ids(&self) -> Vec<&str> {
         self.models.iter().map(|model| model.id.as_str()).collect()
+    }
+
+    /// A profile of provider `id`, whose catalog this is, that it applies
+    /// exactly, kept as close to `previous` as the catalog allows; see
+    /// [`ProviderInfo::choice`].
+    pub fn choice(&self, id: &str, previous: Option<&ProfileChoice>) -> Option<ProfileChoice> {
+        let previous = previous.filter(|choice| choice.provider_id == id);
+        let model = previous
+            .and_then(|choice| self.model(&choice.model))
+            .or(self.models.first())?;
+        let wanted = previous.map_or("medium", |choice| choice.reasoning_effort.as_str());
+        let effort = model
+            .efforts
+            .iter()
+            .find(|effort| *effort == wanted)
+            .or(model.efforts.first())?;
+        let fast = previous.is_some_and(|choice| choice.service_tier == FAST_TIER)
+            && model.tiers.iter().any(|tier| tier == FAST_TIER);
+        Some(ProfileChoice {
+            provider_id: id.to_owned(),
+            model: model.id.clone(),
+            reasoning_effort: effort.clone(),
+            service_tier: if fast { FAST_TIER } else { "default" }.to_owned(),
+        })
     }
 
     /// Whether the provider applies `choice` exactly.
@@ -203,11 +232,11 @@ impl From<WireCatalog> for Catalog {
 }
 
 impl Capabilities {
-    /// The providers a profile can name: those listing models.
+    /// The providers a profile can name: those turned on that list models.
     pub fn offered(&self) -> Vec<ProviderInfo> {
         self.providers
             .iter()
-            .filter(|p| !p.catalog.models.is_empty())
+            .filter(|p| p.state.switch == Switch::On && !p.catalog.models.is_empty())
             .cloned()
             .collect()
     }
@@ -240,24 +269,7 @@ impl ProviderInfo {
     /// and standard speed. `previous` from another provider counts as none.
     /// `None` when the catalog has no model or the model no effort.
     pub fn choice(&self, previous: Option<&ProfileChoice>) -> Option<ProfileChoice> {
-        let previous = previous.filter(|choice| choice.provider_id == self.state.id);
-        let model = previous
-            .and_then(|choice| self.catalog.model(&choice.model))
-            .or(self.catalog.models.first())?;
-        let wanted = previous.map_or("medium", |choice| choice.reasoning_effort.as_str());
-        let effort = model
-            .efforts
-            .iter()
-            .find(|effort| *effort == wanted)
-            .or(model.efforts.first())?;
-        let fast = previous.is_some_and(|choice| choice.service_tier == FAST_TIER)
-            && model.tiers.iter().any(|tier| tier == FAST_TIER);
-        Some(ProfileChoice {
-            provider_id: self.state.id.clone(),
-            model: model.id.clone(),
-            reasoning_effort: effort.clone(),
-            service_tier: if fast { FAST_TIER } else { "default" }.to_owned(),
-        })
+        self.catalog.choice(&self.state.id, previous)
     }
 }
 
@@ -460,7 +472,7 @@ pub fn model_label(id: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Catalog, FAST_TIER, ModelInfo, ProviderInfo, ProviderState, model_label};
+    use super::{Catalog, FAST_TIER, ModelInfo, ProviderInfo, ProviderState, Switch, model_label};
 
     fn model(id: &str, fast: bool) -> ModelInfo {
         ModelInfo {
@@ -487,6 +499,7 @@ mod tests {
                 cli_unavailable_reason: None,
                 requires_profile: true,
                 profile_configured: Some(true),
+                switch: Switch::On,
                 unavailable_reason: None,
             },
             catalog: Catalog {

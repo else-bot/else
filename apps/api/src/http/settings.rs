@@ -132,35 +132,14 @@ pub async fn save_defaults(
     provider_id: &str,
     profile: &crate::app::providers::Profile,
 ) -> Result<(), ApiError> {
-    let created = profiles::create(&state.db, provider_id, profile, |_| Ok(()))
-        .await
-        .map_err(profile_error)?;
-    if created.is_none() {
-        let patch = ProfilePatch {
-            model: Some(profile.model.clone()),
-            reasoning_effort: Some(profile.reasoning_effort.clone()),
-            service_tier: Some(profile.service_tier.clone()),
-        };
-        profiles::update(&state.db, provider_id, patch, None, |_| Ok(()))
-            .await
-            .map_err(profile_error)?;
+    if crate::db::provider_access::set_default(&state.db, provider_id, profile).await? {
+        return Ok(());
     }
-    let mut conn = state.db.acquire().await?;
-    crate::db::bot_profiles::set_default_provider(&mut conn, provider_id).await?;
-    Ok(())
-}
-
-fn profile_error(err: ProfileError) -> ApiError {
-    match err {
-        ProfileError::NotFound => ApiError::not_found(),
-        ProfileError::Invalid(reason) => ApiError::bad_request("invalid_profile", reason),
-        ProfileError::RevisionMismatch(_) => ApiError::new(
-            StatusCode::CONFLICT,
-            "revision_conflict",
-            "The profile changed. Reload it and try again.",
-        ),
-        ProfileError::Db(err) => err.into(),
-    }
+    Err(ApiError::new(
+        StatusCode::CONFLICT,
+        "provider_off",
+        "This provider is turned off. Turn it on in Settings → Providers first.",
+    ))
 }
 
 /// Check the provider's CLI again (where it is, that it runs, its login)

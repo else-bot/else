@@ -1,4 +1,5 @@
 mod card;
+mod defaults;
 mod models;
 
 use super::*;
@@ -37,15 +38,35 @@ enum State {
 
 pub(super) struct View {
     client: Arc<Client>,
+    /// Holds the server's defaults and the providers a picker offers.
+    app: Entity<ElseApp>,
     state: State,
+    defaults: defaults::Editor,
+    _app: Subscription,
 }
 
 impl View {
-    pub(super) fn new(client: Arc<Client>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(
+        client: Arc<Client>,
+        app: Entity<ElseApp>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        app.update(cx, |app, cx| app.reload_caps(window, cx));
         Self {
             state: Self::load(client.clone(), window, cx),
             client,
+            defaults: defaults::Editor::Closed,
+            _app: cx.observe(&app, |_, _, cx| cx.notify()),
+            app,
         }
+    }
+
+    /// A provider changed, so its models and the server's default may have.
+    fn provider_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.app.update(cx, |app, cx| app.reload_caps(window, cx));
+        self.defaults.providers_changed();
+        cx.notify();
     }
 
     fn load(client: Arc<Client>, window: &mut Window, cx: &mut Context<Self>) -> State {
@@ -80,7 +101,18 @@ impl View {
                             .collect();
                         let _observers = cards
                             .iter()
-                            .map(|card| cx.observe(card, |_, _, cx| cx.notify()))
+                            .flat_map(|card| {
+                                [
+                                    cx.observe(card, |_, _, cx| cx.notify()),
+                                    cx.subscribe_in(
+                                        card,
+                                        window,
+                                        |view, _, _: &card::Changed, window, cx| {
+                                            view.provider_changed(window, cx)
+                                        },
+                                    ),
+                                ]
+                            })
                             .collect();
                         State::Ready {
                             cards,
@@ -98,6 +130,12 @@ impl View {
     }
 
     pub(super) fn has_unsaved_work(&self, cx: &App) -> bool {
+        if self
+            .defaults
+            .has_unsaved_work(self.app.read(cx).defaults(), cx)
+        {
+            return true;
+        }
         match &self.state {
             State::Ready { cards, .. } => {
                 cards.iter().any(|card| card.read(cx).has_unsaved_work(cx))
@@ -113,7 +151,7 @@ impl Render for View {
         let stacked = window.viewport_size().width < STACK_BELOW;
         let page = v_flex().gap_5().child(page_heading(
             "Providers",
-            "Choose how each provider connects on this server.",
+            "Choose which providers bots use and how each connects on this server.",
             vec![],
             cx,
         ));
@@ -161,6 +199,9 @@ impl Render for View {
                             .child("No providers are configured."),
                     )
                 })
+                .when(!cards.is_empty(), |page| {
+                    page.child(self.default_section(cx))
+                })
                 .when_some(cards.get(*selected).cloned(), |page, detail| {
                     let frame = if stacked {
                         v_flex()
@@ -174,7 +215,7 @@ impl Render for View {
                             .border_1()
                             .border_color(theme.border)
                             .overflow_hidden()
-                            .child(Self::provider_list(cards, *selected, stacked, cx))
+                            .child(self.provider_list(cards, *selected, stacked, cx))
                             .child(detail),
                     )
                 }),
@@ -188,12 +229,18 @@ const STACK_BELOW: Pixels = px(1000.);
 
 impl View {
     fn provider_list(
+        &self,
         cards: &[Entity<card::Card>],
         selected: usize,
         stacked: bool,
         cx: &mut Context<Self>,
     ) -> Div {
         let theme = cx.theme().clone();
+        let default = self
+            .app
+            .read(cx)
+            .defaults()
+            .map(|choice| choice.provider_id.clone());
         let list = if stacked {
             h_flex().flex_wrap().border_b_1()
         } else {
@@ -206,11 +253,8 @@ impl View {
             .children(cards.iter().enumerate().map(|(index, card)| {
                 let summary = card.read(cx).summary(cx);
                 let current = index == selected;
-                let (dot, availability) = if summary.available {
-                    (theme.success, "available")
-                } else {
-                    (theme.danger, "unavailable")
-                };
+                let dot = summary.health.color(cx);
+                let is_default = default.as_ref() == Some(&summary.provider);
                 Button::new(("provider-row", index))
                     .focus_ring(false)
                     .ghost()
@@ -224,9 +268,11 @@ impl View {
                     .py_2()
                     .rounded(theme.radius)
                     .accessibility_label(format!(
-                        "{}, {}, {availability}{}",
+                        "{}, {}, {}{}{}",
                         summary.label,
                         summary.route,
+                        summary.health.label(),
+                        if is_default { ", default" } else { "" },
                         if summary.dirty {
                             ", unsaved changes"
                         } else {
@@ -251,10 +297,21 @@ impl View {
                                     .min_w_0()
                                     .text_left()
                                     .child(
-                                        div()
+                                        h_flex()
+                                            .gap_1p5()
+                                            .items_center()
                                             .text_sm()
                                             .font_weight(FontWeight::MEDIUM)
-                                            .child(summary.label.clone()),
+                                            .child(summary.label.clone())
+                                            .when(is_default, |name| {
+                                                name.child(
+                                                    div()
+                                                        .text_xs()
+                                                        .font_weight(FontWeight::NORMAL)
+                                                        .text_color(theme.muted_foreground)
+                                                        .child("Default"),
+                                                )
+                                            }),
                                     )
                                     .child(
                                         h_flex()
@@ -269,7 +326,13 @@ impl View {
                                                     .rounded_full()
                                                     .bg(dot),
                                             )
-                                            .child(div().min_w_0().truncate().child(summary.route)),
+                                            .child(div().min_w_0().truncate().child(
+                                                if summary.health == card::Health::Off {
+                                                    "Off".into()
+                                                } else {
+                                                    summary.route
+                                                },
+                                            )),
                                     ),
                             )
                             .when(summary.dirty, |row| {

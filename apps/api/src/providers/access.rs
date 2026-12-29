@@ -13,7 +13,7 @@ use zeroize::Zeroizing;
 use super::definitions::{Definition, ProxySupport};
 use super::models::{Listed, Shown};
 use crate::credentials::SecretKey;
-use crate::db::provider_access::{self, Access, Gateway as Stored};
+use crate::db::provider_access::{self, Access, Gateway as Stored, Switch};
 use crate::db::task_secrets;
 
 /// The environment variable that carries the gateway key to a CLI.
@@ -249,10 +249,16 @@ impl Source {
         Self { pool, key }
     }
 
+    /// Where `provider`'s launches go; an error when the owner turned it off,
+    /// which makes it unavailable to every turn.
     pub async fn route(&self, provider: &str) -> Result<Route, String> {
         let stored = provider_access::get(&self.pool, provider)
             .await
             .map_err(|e| format!("The provider access settings could not be read: {e}"))?;
+        if stored.switch == Switch::Off {
+            let label = super::definitions::find(provider).map_or(provider, |d| d.label);
+            return Err(format!("{label} is turned off in Settings → Providers."));
+        }
         match stored.access {
             Access::Direct { .. } => Ok(Route::Direct),
             Access::Proxy(gateway) => Ok(Route::Proxy(Arc::new(self.gateway(&gateway).await?))),

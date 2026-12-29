@@ -1,7 +1,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use else_wire::provider_access::{List, ProviderAccess, Save, Test, Tested};
+use else_wire::provider_access::{List, ProviderAccess, Save, SetSwitch, Test, Tested};
+use else_wire::settings::{DefaultsEnvelope, ProfileChoice};
 use reqwest::Method;
 
 use super::{Client, ClientError};
@@ -28,6 +29,33 @@ impl Client {
             Some(serde_json::json!(save)),
         )
         .await
+    }
+
+    pub async fn switch_provider(
+        self: Arc<Self>,
+        provider: String,
+        switch: SetSwitch,
+    ) -> Result<ProviderAccess, ClientError> {
+        self.call(
+            Method::PUT,
+            format!("/v1/settings/provider-access/{provider}/switch"),
+            Some(serde_json::json!(switch)),
+        )
+        .await
+    }
+
+    /// Make `choice` the provider and model of bots without their own.
+    pub async fn set_defaults(
+        self: Arc<Self>,
+        choice: ProfileChoice,
+    ) -> Result<Option<ProfileChoice>, ClientError> {
+        self.call::<DefaultsEnvelope>(
+            Method::PUT,
+            "/v1/settings/defaults".into(),
+            Some(serde_json::json!(choice)),
+        )
+        .await
+        .map(|saved| saved.defaults)
     }
 
     pub async fn test_provider_access(
