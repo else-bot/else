@@ -647,6 +647,11 @@ pub trait TurnSink: Send + Sync {
     /// Count a tool call the provider started in this turn. Bookkeeping
     /// only.
     async fn tool_called(&self) {}
+    /// Publish or clear this turn's currently visible slow tool step.
+    /// Ephemeral and in-memory only.
+    async fn active_step(&self, step: Option<else_wire::turns::ActiveStep>) {
+        let _ = step;
+    }
     /// Add the tokens a provider reported for this turn. Bookkeeping only.
     async fn usage(&self, usage: Usage) {
         let _ = usage;

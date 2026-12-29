@@ -1,6 +1,6 @@
 pub(super) mod state;
 
-use self::state::{Earlier, ReplyState, TaskReply};
+use self::state::{Earlier, ReplyState, TaskReply, WorkingLine};
 use super::message_row::CardPlacement;
 use super::reply::Author;
 use super::{ElseApp, RowKey};
@@ -34,17 +34,19 @@ impl ConversationView {
         let expanded = self.expanded_tasks.contains(&task.turn);
         let working = task.state == ReplyState::Working;
         let complete = task.state == ReplyState::Complete;
+        let now = Utc::now();
         let (status, error) = super::message_row::turn_label(turn);
         let title = bot.map_or_else(|| "Task".to_owned(), |bot| bot.name.clone());
+        let (working_detail, show_turn_elapsed) = match task.working_line(now) {
+            WorkingLine::Step(step) => (step, false),
+            WorkingLine::Summary(summary) => (summary, true),
+        };
         let summary = match task.state {
             ReplyState::Complete => "Task complete".to_owned(),
-            ReplyState::Working => task
-                .summary
-                .clone()
-                .unwrap_or_else(|| "Working on your task".to_owned()),
+            ReplyState::Working => working_detail,
             _ => status,
         };
-        let elapsed = task.elapsed(Utc::now());
+        let elapsed = task.elapsed(now);
         // Parked on other bots' tasks: their faces show who has the work.
         let delegates: Vec<Uuid> =
             if task.state == ReplyState::Waiting && !error && turn.waits_on_bots() {
@@ -220,7 +222,7 @@ impl ConversationView {
                             .child(div().min_w_0().truncate().child(detail))
                             .children(
                                 elapsed
-                                    .filter(|_| working)
+                                    .filter(|_| working && show_turn_elapsed)
                                     .map(|elapsed| format!("· {elapsed}")),
                             ),
                     )),

@@ -2,10 +2,12 @@
 
 use std::collections::{HashMap, HashSet};
 
+use else_wire::turns::StepKind;
 use serde_json::Value;
 
 use crate::app::providers::{FailureCode, LimitWindow, Steer, TurnOutcome, Usage};
 use crate::app::tools::SERVER_NAME;
+use crate::live_steps::step_kind_for_elsebot;
 use crate::providers::cli::attempt::{Event, Protocol, StopCause, Violation};
 use crate::providers::cli::json::Fields;
 use crate::providers::cli::stream_json;
@@ -201,12 +203,14 @@ impl Tracker {
             }
             let id = FIELDS.required(&block["tool_use_id"], "tool result")?;
             match self.calls.get(id) {
-                Some(Call::Offered(name))
+                Some(Call::Offered(name)) => {
+                    events.push(Event::ToolFinished { id: id.to_owned() });
                     if name
                         .strip_prefix(&prefix)
-                        .is_some_and(|t| crate::app::tools::parks(t, &block["content"])) =>
-                {
-                    events.push(Event::Parked);
+                        .is_some_and(|t| crate::app::tools::parks(t, &block["content"]))
+                    {
+                        events.push(Event::Parked);
+                    }
                 }
                 Some(Call::Unoffered(name)) if block["is_error"].as_bool() != Some(true) => {
                     return Err(Violation::policy(format!(
@@ -339,12 +343,37 @@ impl Tracker {
             } else {
                 Call::Unoffered(name)
             };
-            let offered = matches!(call, Call::Offered(_));
-            if self.calls.insert(id.to_owned(), call).is_none() && offered {
-                events.push(Event::ToolCalled);
+            let kind = match &call {
+                Call::Offered(name) => Some(claude_step_kind(name)),
+                Call::Unoffered(_) => None,
+            };
+            if self.calls.insert(id.to_owned(), call).is_none()
+                && let Some(kind) = kind
+            {
+                events.push(Event::ToolStarted {
+                    id: id.to_owned(),
+                    kind,
+                });
             }
         }
         Ok(())
+    }
+}
+
+fn claude_step_kind(name: &str) -> StepKind {
+    if let Some(tool) = name
+        .strip_prefix("mcp__")
+        .and_then(|rest| rest.strip_prefix(SERVER_NAME))
+        .and_then(|rest| rest.strip_prefix("__"))
+    {
+        return step_kind_for_elsebot(tool);
+    }
+    match name {
+        "Bash" => StepKind::Command,
+        "Read" => StepKind::ReadFiles,
+        "Write" | "Edit" | "NotebookEdit" => StepKind::EditFiles,
+        "Glob" | "Grep" => StepKind::SearchFiles,
+        _ => StepKind::Tool,
     }
 }
 
@@ -405,7 +434,9 @@ impl Protocol for Tracker {
     fn on(&mut self, event: &Value) -> Result<Vec<Event<ResultInfo>>, Violation> {
         if let Some(parent) = stream_json::parent_tool_use(FIELDS, event)? {
             if self.is_heartbeat(event, parent)? {
-                return Ok(Vec::new());
+                return Ok(vec![Event::ToolProgress {
+                    id: parent.to_owned(),
+                }]);
             }
             return Err(self.sub_agent(Some(parent)));
         }
@@ -471,6 +502,12 @@ impl Protocol for Tracker {
         if let Some(id) = input["uuid"].as_str().and_then(|id| id.parse().ok()) {
             self.notices.insert(id);
         }
+    }
+
+    /// Claude Code sends `tool_progress` every 30 s while a slow call runs,
+    /// so 90 s allows two missed heartbeats before reporting silence.
+    fn tool_quiet_after(&self) -> Option<std::time::Duration> {
+        Some(std::time::Duration::from_secs(90))
     }
 
     /// A result before a written steer's echo means the CLI will answer it

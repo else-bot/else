@@ -1640,3 +1640,61 @@ fn a_revised_document_folds_the_replies_carrying_its_earlier_revisions() {
         "each folded revision keeps its own link"
     );
 }
+
+#[test]
+fn a_multi_minute_tool_call_names_the_step_and_clears_while_keeping_updates() {
+    let mut c = conversation(
+        vec![
+            item(1, 10, "user"),
+            json!({"id": id(2), "seq": 2, "turn_id": id(10), "kind": "assistant", "text": "Step 1: checking config."}),
+            json!({"id": id(3), "seq": 3, "turn_id": id(10), "kind": "assistant", "text": "Step 2: searching files."}),
+            json!({"id": id(4), "seq": 4, "turn_id": id(10), "kind": "assistant", "text": "Step 3: running the build."}),
+        ],
+        vec![turn(10, "running")],
+    );
+    let replies = task_replies(&c);
+    let task = &replies[&id(10)];
+    let hidden = task.history.len() + usize::from(task.latest.is_some());
+    assert_eq!(task.fold_label(&c, hidden), "3 updates");
+    let now: DateTime<Utc> = "2026-11-05T10:05:10Z".parse().unwrap();
+    assert_eq!(
+        task.working_line(now),
+        WorkingLine::Summary("Step 3: running the build.".into())
+    );
+
+    let step_start: DateTime<Utc> = "2026-11-05T10:01:00Z".parse().unwrap();
+    c.apply_step(Some(else_wire::turns::TurnStep {
+        turn_id: id(10),
+        step: ActiveStep {
+            kind: else_wire::turns::StepKind::Command,
+            started_at: step_start,
+            quiet_since: None,
+        },
+    }));
+    let task = &task_replies(&c)[&id(10)];
+    assert_eq!(
+        task.working_line(now),
+        WorkingLine::Step("Running a command · 4m 10s".into())
+    );
+
+    c.apply_step(Some(else_wire::turns::TurnStep {
+        turn_id: id(10),
+        step: ActiveStep {
+            kind: else_wire::turns::StepKind::Command,
+            started_at: step_start,
+            quiet_since: Some("2026-11-05T10:03:35Z".parse().unwrap()),
+        },
+    }));
+    let task = &task_replies(&c)[&id(10)];
+    assert_eq!(
+        task.working_line(now),
+        WorkingLine::Step("Running a command · 4m 10s · no update for 1m 35s".into())
+    );
+
+    c.apply_step(None);
+    let task = &task_replies(&c)[&id(10)];
+    assert_eq!(
+        task.working_line(now),
+        WorkingLine::Summary("Step 3: running the build.".into())
+    );
+}

@@ -43,7 +43,7 @@ use axum::routing::get;
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -373,28 +373,51 @@ async fn guarded<T>(
     }
 }
 
-async fn wait(
+enum BotWake {
+    Cancelled,
+    Journal,
+    Step,
+}
+
+async fn wait_bot(
     wake: &mut broadcast::Receiver<Uuid>,
-    bot: Option<Uuid>,
+    step_rx: &mut watch::Receiver<Option<else_wire::turns::TurnStep>>,
+    bot: Uuid,
     token: &CancellationToken,
-) -> bool {
+) -> BotWake {
     let deadline = tokio::time::sleep(POLL_FALLBACK);
     tokio::pin!(deadline);
     loop {
         tokio::select! {
-            _ = token.cancelled() => return false,
-            _ = &mut deadline => return true,
+            _ = token.cancelled() => return BotWake::Cancelled,
+            _ = &mut deadline => return BotWake::Journal,
+            changed = step_rx.changed() => match changed {
+                Ok(()) => return BotWake::Step,
+                Err(_) => {
+                    (&mut deadline).await;
+                    return BotWake::Journal;
+                }
+            },
             received = wake.recv() => match received {
-                Ok(id) if bot.is_none() || Some(id) == bot || id.is_nil() => return true,
+                Ok(id) if id == bot || id.is_nil() => return BotWake::Journal,
                 Ok(_) => continue,
-                Err(broadcast::error::RecvError::Lagged(_)) => return true,
+                Err(broadcast::error::RecvError::Lagged(_)) => return BotWake::Journal,
                 Err(broadcast::error::RecvError::Closed) => {
                     (&mut deadline).await;
-                    return true;
+                    return BotWake::Journal;
                 }
             },
         }
     }
+}
+
+async fn send_step(sub: &Sub, step: Option<else_wire::turns::TurnStep>) -> bool {
+    let body = json!({
+        "channel": sub.channel,
+        "event": "turn.step",
+        "data": step,
+    });
+    sub.send(body).await
 }
 
 async fn bots_channel(state: Arc<AppState>, sub: Sub) {
@@ -531,6 +554,11 @@ async fn bot_channel(state: Arc<AppState>, bot_id: Uuid, cursor: Option<String>,
             }
         }
     }
+    let mut step_rx = state.live_steps.subscribe(bot_id).await;
+    let initial_step = step_rx.borrow_and_update().clone();
+    if !send_step(&sub, initial_step).await {
+        return;
+    }
     loop {
         let rows = match guarded(&sub.token, events::after(&state.db, bot_id, after, BATCH)).await {
             Read::Done(rows) => rows,
@@ -581,8 +609,24 @@ async fn bot_channel(state: Arc<AppState>, bot_id: Uuid, cursor: Option<String>,
         if full {
             continue;
         }
-        if !wait(&mut wake, Some(bot_id), &sub.token).await {
-            return;
+        loop {
+            if step_rx.has_changed().unwrap_or(false) {
+                let current = step_rx.borrow_and_update().clone();
+                if !send_step(&sub, current).await {
+                    return;
+                }
+                continue;
+            }
+            match wait_bot(&mut wake, &mut step_rx, bot_id, &sub.token).await {
+                BotWake::Cancelled => return,
+                BotWake::Step => {
+                    let current = step_rx.borrow_and_update().clone();
+                    if !send_step(&sub, current).await {
+                        return;
+                    }
+                }
+                BotWake::Journal => break,
+            }
         }
     }
 }

@@ -268,9 +268,15 @@ fn a_tool_step_counts_once_though_it_reports_again_with_its_result() {
     let call = |state: &str| json!({"state": state, "step_type": "tool", "tool_name": "run_command", "tool_info": {}});
     assert_eq!(
         t.on(&step(&conversation, call("RUNNING"))),
-        Ok(vec![Event::ToolCalled])
+        Ok(vec![Event::ToolStarted {
+            id: "5".into(),
+            kind: else_wire::turns::StepKind::Command,
+        }])
     );
-    assert_eq!(t.on(&step(&conversation, call("DONE"))), Ok(vec![]));
+    assert_eq!(
+        t.on(&step(&conversation, call("DONE"))),
+        Ok(vec![Event::ToolFinished { id: "5".into() }])
+    );
 }
 
 #[test]

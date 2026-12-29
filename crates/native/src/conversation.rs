@@ -12,7 +12,7 @@ use else_wire::questions::{Question, QuestionStatus};
 use else_wire::secrets::{SecretRequest, SecretRequestStatus};
 use else_wire::skills::{SkillInstall, SkillInstallStatus, SkillScope};
 use else_wire::socials::{SetupStatus, SocialSetup};
-use else_wire::turns::{Turn, TurnStatus};
+use else_wire::turns::{ActiveStep, Turn, TurnStatus};
 use uuid::Uuid;
 
 /// An owner message's text and its files. A message with files keeps its
@@ -219,6 +219,13 @@ fn active_turn(conversation: &Conversation) -> Option<&Turn> {
 /// The request of the turn Stop stops.
 pub fn active_request(conversation: &Conversation) -> Option<Uuid> {
     active_turn(conversation).map(|turn| turn.request_id)
+}
+
+/// The slow tool step the active working turn is currently executing, if any.
+pub fn active_step(conversation: &Conversation) -> Option<&ActiveStep> {
+    active_turn(conversation)
+        .filter(|turn| turn.status.is_working())
+        .and_then(|turn| turn.active_step.as_ref())
 }
 
 /// The transcript, oldest first.

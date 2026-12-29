@@ -234,6 +234,7 @@ pub async fn start(
 
     let gate = Arc::new(crate::maintenance::Gate::default());
     let grants = Arc::new(crate::grants::Grants::default());
+    let live_steps = crate::live_steps::LiveSteps::default();
     let scheduler = Scheduler::new(
         crate::scheduler::Services {
             pool: pool.clone(),
@@ -242,6 +243,7 @@ pub async fn start(
             grants: grants.clone(),
             mcp_root: mcp_root.clone(),
             computers: computers.manager().cloned(),
+            live_steps: live_steps.clone(),
         },
         config.max_active_turns,
         cancel_grace,
@@ -357,6 +359,7 @@ pub async fn start(
         grants,
         events,
         bots_feed,
+        live_steps,
         server_instance_id: Uuid::new_v4(),
         auth_failures: Default::default(),
         computers,

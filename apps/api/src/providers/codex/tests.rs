@@ -1373,3 +1373,124 @@ fn a_steered_message_names_the_turn_and_its_echo_is_taken_once() {
         "its completion is the same echo"
     );
 }
+
+#[test]
+fn codex_tool_events_report_start_progress_finish_and_step_kinds() {
+    use crate::providers::cli::attempt::{Event, Protocol};
+    use else_wire::turns::StepKind;
+
+    let profile = Profile {
+        model: "gpt-6.1-sol".into(),
+        reasoning_effort: "medium".into(),
+        service_tier: "priority".into(),
+    };
+    let mut events = super::policy::TurnEvents {
+        thread: super::policy::Thread {
+            id: "th",
+            native_turn: "tu",
+            profile: &profile,
+        },
+        tools: ToolSet::HostAndElsebot,
+        current_message: None,
+        project: std::path::Path::new("/p"),
+        steers: Default::default(),
+    };
+    let notify =
+        |method: &str, params: Value| crate::providers::codex_rpc::Incoming::Notification {
+            method: method.into(),
+            params,
+        };
+
+    for (item, expected_kind) in [
+        (
+            json!({ "type": "commandExecution", "id": "cmd-1", "command": "secret --token=abc" }),
+            StepKind::Command,
+        ),
+        (
+            json!({ "type": "fileChange", "id": "edit-1", "path": "/private/key" }),
+            StepKind::EditFiles,
+        ),
+        (
+            json!({ "type": "mcpToolCall", "id": "mcp-1", "server": "elsebot", "tool": "computer_browser" }),
+            StepKind::Browser,
+        ),
+        (
+            json!({ "type": "mcpToolCall", "id": "mcp-2", "server": "elsebot", "tool": "memory_search" }),
+            StepKind::Tool,
+        ),
+    ] {
+        let id = item["id"].as_str().unwrap().to_owned();
+        let started = events
+            .on(&notify(
+                "item/started",
+                json!({ "threadId": "th", "turnId": "tu", "item": item }),
+            ))
+            .unwrap();
+        assert!(matches!(
+            started.as_slice(),
+            [Event::ToolStarted { id: got_id, kind }] if *got_id == id && *kind == expected_kind
+        ));
+    }
+
+    assert!(matches!(
+        events
+            .on(&notify(
+                "item/commandExecution/outputDelta",
+                json!({ "threadId": "th", "turnId": "tu", "itemId": "cmd-1", "delta": "ok\n" }),
+            ))
+            .unwrap()
+            .as_slice(),
+        [Event::ToolProgress { id }] if id == "cmd-1"
+    ));
+    assert!(matches!(
+        events
+            .on(&notify(
+                "item/mcpToolCall/progress",
+                json!({ "threadId": "th", "turnId": "tu", "itemId": "mcp-1", "message": "working" }),
+            ))
+            .unwrap()
+            .as_slice(),
+        [Event::ToolProgress { id }] if id == "mcp-1"
+    ));
+    assert!(matches!(
+        events
+            .on(&notify(
+                "item/completed",
+                json!({ "threadId": "th", "turnId": "tu", "item": { "type": "commandExecution", "id": "cmd-1" } }),
+            ))
+            .unwrap()
+            .as_slice(),
+        [Event::ToolFinished { id }] if id == "cmd-1"
+    ));
+    assert!(matches!(
+        events
+            .on(&notify(
+                "item/completed",
+                json!({
+                    "threadId": "th",
+                    "turnId": "tu",
+                    "item": {
+                        "type": "mcpToolCall",
+                        "id": "mcp-2",
+                        "server": "elsebot",
+                        "tool": "delegate",
+                        "result": { "content": [{ "type": "text", "text": "{\"parked\":true}" }] }
+                    }
+                }),
+            ))
+            .unwrap()
+            .as_slice(),
+        [Event::ToolFinished { id }, Event::Parked] if id == "mcp-2"
+    ));
+    assert!(matches!(
+        events
+            .on(&notify(
+                "item/started",
+                json!({ "threadId": "th", "turnId": "tu", "item": { "type": "commandExecution" } }),
+            ))
+            .unwrap()
+            .as_slice(),
+        [Event::ToolCalled]
+    ));
+    assert_eq!(events.tool_quiet_after(), None);
+}

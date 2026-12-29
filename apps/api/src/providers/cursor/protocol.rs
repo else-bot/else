@@ -13,10 +13,12 @@
 
 use std::collections::HashMap;
 
+use else_wire::turns::StepKind;
 use serde_json::{Value, json};
 
 use crate::app::providers::{FailureCode, TurnOutcome, Usage};
 use crate::app::tools::{SERVER_NAME, TOOL_NAMES};
+use crate::live_steps::step_kind_for_elsebot;
 use crate::providers::cli::attempt::{Event, Protocol, StopCause, Violation};
 use crate::providers::cli::json::Fields;
 use crate::providers::cli::process::last_lines;
@@ -219,20 +221,37 @@ impl Tracker {
                         "Cursor called a tool this turn does not allow: {kind}"
                     )));
                 }
-                Ok(vec![Event::ToolCalled])
+                Ok(vec![Event::ToolStarted {
+                    id: id.to_owned(),
+                    kind: cursor_step_kind(kind, call),
+                }])
             }
             "completed" => {
                 let parked = self.calls.get(id).is_some_and(|tool| {
                     crate::app::tools::parks(tool, &mcp_result(&call["result"]))
                 });
-                Ok(if parked {
-                    vec![Event::Parked]
-                } else {
-                    Vec::new()
-                })
+                let mut events = vec![Event::ToolFinished { id: id.to_owned() }];
+                if parked {
+                    events.push(Event::Parked);
+                }
+                Ok(events)
             }
             _ => Ok(Vec::new()),
         }
+    }
+}
+
+fn cursor_step_kind(kind: &str, call: &Value) -> StepKind {
+    match kind {
+        "shellToolCall" => StepKind::Command,
+        "readToolCall" | "lsToolCall" | "readLintsToolCall" => StepKind::ReadFiles,
+        "editToolCall" | "deleteToolCall" => StepKind::EditFiles,
+        "grepToolCall" | "globToolCall" | "semSearchToolCall" => StepKind::SearchFiles,
+        "mcpToolCall" => call["args"]["toolName"]
+            .as_str()
+            .map(step_kind_for_elsebot)
+            .unwrap_or(StepKind::Tool),
+        _ => StepKind::Tool,
     }
 }
 

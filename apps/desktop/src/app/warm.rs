@@ -350,6 +350,13 @@ impl ElseApp {
                     Err(_) => true,
                 }
             }
+            StreamMessage::Step(step) => {
+                let changed = view.update(cx, |view, cx| view.apply_step(step, cx));
+                if changed && shown {
+                    self.sync_rows(window, cx);
+                }
+                false
+            }
             StreamMessage::Reset => true,
             StreamMessage::Deleted => {
                 self.refresh_now(window, cx);

@@ -140,6 +140,7 @@ impl TestDb {
                 grants: Default::default(),
                 mcp_root: self.dir().join("mcp"),
                 computers: None,
+                live_steps: Default::default(),
             },
             1,
             else_api::scheduler::DEFAULT_CANCEL_GRACE,

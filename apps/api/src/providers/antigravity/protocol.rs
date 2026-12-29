@@ -5,11 +5,13 @@
 
 use std::collections::{HashMap, HashSet};
 
+use else_wire::turns::StepKind;
 use serde_json::{Value, json};
 
 use super::antigravity_home::{self, AGENT, ALWAYS_STEPS, HOST_STEPS};
 use crate::app::providers::{FailureCode, TurnOutcome, Usage};
 use crate::app::tools::{SERVER_NAME, TOOL_NAMES};
+use crate::live_steps::step_kind_for_elsebot;
 use crate::providers::cli::attempt::{Event, Protocol, StopCause, Violation};
 use crate::providers::cli::json::Fields;
 use crate::providers::cli::turn::ToolSet;
@@ -203,9 +205,22 @@ impl Tracker {
         let name = FIELDS.required(&step["tool_name"], "tool step")?;
         let info = &step["tool_info"];
         let tool = self.tool(name, &info["parameters"])?;
+        let settled = matches!(state, "DONE" | "ERROR");
+        let first = self.tool_steps.insert(index);
+        let kind = antigravity_step_kind(name, tool.as_deref());
         let mut events = Vec::new();
-        if self.tool_steps.insert(index) {
-            events.push(Event::ToolCalled);
+        match (first, settled) {
+            (true, false) => events.push(Event::ToolStarted {
+                id: index.to_string(),
+                kind,
+            }),
+            (true, true) => events.push(Event::ToolCalled),
+            (false, false) => events.push(Event::ToolProgress {
+                id: index.to_string(),
+            }),
+            (false, true) => events.push(Event::ToolFinished {
+                id: index.to_string(),
+            }),
         }
         if let Some(tool) = tool {
             self.calls.insert(index, tool);
@@ -221,6 +236,18 @@ impl Tracker {
             events.push(Event::Parked);
         }
         Ok(events)
+    }
+}
+
+fn antigravity_step_kind(name: &str, elsebot: Option<&str>) -> StepKind {
+    if let Some(tool) = elsebot {
+        return step_kind_for_elsebot(tool);
+    }
+    match name {
+        "run_command" | "manage_task" => StepKind::Command,
+        "read_file" | "view_file" => StepKind::ReadFiles,
+        "write_file" | "edit_file" => StepKind::EditFiles,
+        _ => StepKind::Tool,
     }
 }
 

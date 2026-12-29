@@ -120,6 +120,9 @@ impl Model {
 
     fn apply(&mut self, message: &Value) {
         assert!(message.get("error").is_none(), "unexpected error {message}");
+        if message["event"] == "turn.step" {
+            return;
+        }
         let (prefix, seq) = message["id"].as_str().unwrap().rsplit_once(':').unwrap();
         assert_eq!(prefix, self.prefix);
         let seq: i64 = seq.parse().unwrap();
@@ -285,6 +288,12 @@ async fn one_socket_carries_several_channels_and_unsubscribe_stops_one() {
             .unwrap()
             .to_owned();
         subscribe_bot(&mut socket, bot, &cursor).await;
+    }
+    for _ in 0..2 {
+        let sync = common::until("the initial turn.step sync", next_text(&mut socket))
+            .await
+            .unwrap();
+        assert_eq!(sync["event"], "turn.step");
     }
     op(
         &mut socket,
@@ -807,4 +816,76 @@ async fn bots_channel_carries_categories_to_every_client() {
         .await
         .unwrap();
     assert_eq!(fresh["data"], after);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn live_steps_stream_ephemerally_without_writing_bot_events() {
+    let app = TestApp::installed().await;
+    let server = Server::start(&app).await;
+    let bot = server.app.create_bot("StepBot").await;
+    let bot_id: Uuid = bot.parse().unwrap();
+    let turn_id = Uuid::new_v4();
+    let snapshot = server.snapshot(&bot).await;
+    let cursor = snapshot["event_cursor"].as_str().unwrap().to_owned();
+    let events_before: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM bot_events WHERE bot_id = ?1")
+            .bind(bot_id)
+            .fetch_one(&app.db.pool)
+            .await
+            .unwrap();
+
+    let mut socket = server.connect(Some(TOKEN), None).await.unwrap();
+    subscribe_bot(&mut socket, &bot, &cursor).await;
+    let initial = common::until("the initial empty turn.step", next_text(&mut socket))
+        .await
+        .unwrap();
+    assert_eq!(initial["event"], "turn.step");
+    assert!(initial.get("id").is_none(), "ephemeral event has no cursor");
+    assert!(
+        initial["data"].is_null(),
+        "subscribing while idle clears any stale client step"
+    );
+
+    let started_at = chrono::DateTime::parse_from_rfc3339("2026-12-29T10:00:00Z")
+        .unwrap()
+        .to_utc();
+    let active = else_wire::turns::TurnStep {
+        turn_id,
+        step: else_wire::turns::ActiveStep {
+            kind: else_wire::turns::StepKind::Command,
+            started_at,
+            quiet_since: None,
+        },
+    };
+    app.state
+        .live_steps
+        .publish(bot_id, Some(active.clone()))
+        .await;
+
+    let shown = common::until("the live turn.step update", next_text(&mut socket))
+        .await
+        .unwrap();
+    assert_eq!(shown["event"], "turn.step");
+    assert!(shown.get("id").is_none(), "ephemeral event has no cursor");
+    assert_eq!(shown["data"]["turn_id"], turn_id.to_string());
+    assert_eq!(shown["data"]["step"]["kind"], "command");
+
+    app.state.live_steps.publish(bot_id, Some(active)).await;
+
+    app.state.live_steps.publish(bot_id, None).await;
+    let cleared = common::until("the turn.step clear", next_text(&mut socket))
+        .await
+        .unwrap();
+    assert_eq!(cleared["event"], "turn.step");
+    assert!(cleared["data"].is_null());
+
+    let events_after: i64 = sqlx::query_scalar("SELECT count(*) FROM bot_events WHERE bot_id = ?1")
+        .bind(bot_id)
+        .fetch_one(&app.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        events_after, events_before,
+        "live step changes must not write bot_events"
+    );
 }

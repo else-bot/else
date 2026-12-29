@@ -446,6 +446,13 @@ fn handle(server: &Rc<Server>, event: LiveEvent) {
                         recover(server, bot, chat);
                     }
                 }
+                StreamMessage::Step(step) => {
+                    chat.update(|chat| {
+                        if let Chat::Ready(conversation) = chat {
+                            conversation.apply_step(step);
+                        }
+                    });
+                }
                 StreamMessage::Reset => recover(server, bot, chat),
                 StreamMessage::Deleted => {
                     server.follow(bot, None);

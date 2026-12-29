@@ -771,19 +771,31 @@ fn a_tool_call_outside_the_turns_policy_violates_it() {
     };
     assert_eq!(
         tracker(false).on_event(&mcp("elsebot", "find_tool")),
-        Ok(vec![Event::ToolCalled])
+        Ok(vec![Event::ToolStarted {
+            id: "c".into(),
+            kind: else_wire::turns::StepKind::Tool,
+        }])
     );
     assert_eq!(
         tracker(false).on_event(&call("updateTodosToolCall", json!({}))),
-        Ok(vec![Event::ToolCalled])
+        Ok(vec![Event::ToolStarted {
+            id: "c".into(),
+            kind: else_wire::turns::StepKind::Tool,
+        }])
     );
     assert_eq!(
         tracker(true).on_event(&call("shellToolCall", json!({}))),
-        Ok(vec![Event::ToolCalled])
+        Ok(vec![Event::ToolStarted {
+            id: "c".into(),
+            kind: else_wire::turns::StepKind::Command,
+        }])
     );
     assert_eq!(
         tracker(false).on_event(&call("getMcpToolsToolCall", json!({"server": "elsebot"}))),
-        Ok(vec![Event::ToolCalled])
+        Ok(vec![Event::ToolStarted {
+            id: "c".into(),
+            kind: else_wire::turns::StepKind::Tool,
+        }])
     );
     for (host, event) in [
         (
@@ -829,10 +841,13 @@ fn a_parked_elsebot_result_parks_the_turn() {
         json!({"type":"tool_call","subtype":"completed","call_id":"c","session_id":"chat",
             "tool_call":{"mcpToolCall":{"args":{},"result":{"success":{"content":[{"text":{"text":payload}}]}}}}})
     };
-    assert_eq!(t.on_event(&completed(r#"{"status":"done"}"#)), Ok(vec![]));
+    assert_eq!(
+        t.on_event(&completed(r#"{"status":"done"}"#)),
+        Ok(vec![Event::ToolFinished { id: "c".into() }])
+    );
     assert_eq!(
         t.on_event(&completed(r#"{"status":"pending","parked":true}"#)),
-        Ok(vec![Event::Parked])
+        Ok(vec![Event::ToolFinished { id: "c".into() }, Event::Parked])
     );
 }
 

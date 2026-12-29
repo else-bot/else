@@ -81,6 +81,40 @@ pub struct LimitContinued {
     pub minutes: i64,
 }
 
+wire_state! {
+    /// What kind of tool step a running turn is executing now. Never carries
+    /// raw command text, file paths, or tool arguments.
+    pub enum StepKind {
+        Command = "command",
+        ReadFiles = "read_files",
+        EditFiles = "edit_files",
+        SearchFiles = "search_files",
+        Browser = "browser",
+        Tool = "tool",
+    }
+    _ => Unknown
+}
+
+/// A slow tool call currently running inside an active turn. Ephemeral
+/// runtime state, never persisted to SQLite.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ActiveStep {
+    pub kind: StepKind,
+    pub started_at: DateTime<Utc>,
+    /// Set once no progress or heartbeat has been heard for a while: the
+    /// time the provider was last heard from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_since: Option<DateTime<Utc>>,
+}
+
+/// Ephemeral WebSocket payload naming a bot's currently visible slow tool step.
+/// A `null` payload on `turn.step` clears any active step for the bot.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TurnStep {
+    pub turn_id: Uuid,
+    pub step: ActiveStep,
+}
+
 /// One owner request and the bot's work on it.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Turn {
@@ -153,6 +187,10 @@ pub struct Turn {
     /// servers.
     #[serde(default)]
     pub retryable: bool,
+    /// A slow tool call running in this turn right now. Ephemeral and
+    /// absent from older servers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_step: Option<ActiveStep>,
 }
 
 impl Turn {

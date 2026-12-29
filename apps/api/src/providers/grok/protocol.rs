@@ -4,11 +4,13 @@
 
 use std::collections::{HashMap, HashSet};
 
+use else_wire::turns::StepKind;
 use serde_json::Value;
 
 use super::grok_home;
 use crate::app::providers::{FailureCode, TurnOutcome, Usage};
 use crate::app::tools::{SERVER_NAME, TOOL_NAMES};
+use crate::live_steps::step_kind_for_elsebot;
 use crate::providers::cli::attempt::{Event, Protocol, StopCause, Violation};
 use crate::providers::cli::json::Fields;
 use crate::providers::cli::stream_json;
@@ -208,7 +210,14 @@ impl Tracker {
                 )));
             };
             if !matches!(call, Some(Call::Refused(_))) && self.tool_uses.insert(id.to_owned()) {
-                events.push(Event::ToolCalled);
+                let elsebot = match &call {
+                    Some(Call::Elsebot(tool)) => Some(tool.as_str()),
+                    _ => None,
+                };
+                events.push(Event::ToolStarted {
+                    id: id.to_owned(),
+                    kind: grok_step_kind(name, elsebot),
+                });
             }
             if let Some(call) = call {
                 self.calls.insert(id.to_owned(), call);
@@ -217,10 +226,15 @@ impl Tracker {
         Ok(())
     }
 
-    /// Whether the results park the turn. A refused use_tool target that
-    /// came back without an error ran something outside else.bot, so it
-    /// breaks the policy even though Grok was expected to refuse it.
-    fn on_results(&self, event: &Value) -> Result<bool, Violation> {
+    /// Record finished tool calls and whether any result parked the turn. A
+    /// refused use_tool target that came back without an error ran something
+    /// outside else.bot, so it breaks the policy even though Grok was expected
+    /// to refuse it.
+    fn on_results(
+        &self,
+        event: &Value,
+        events: &mut Vec<Event<Terminal>>,
+    ) -> Result<(), Violation> {
         let mut parked = false;
         let blocks = match &event["message"]["content"] {
             Value::String(_) => &[],
@@ -230,6 +244,9 @@ impl Tracker {
             let Some(id) = FIELDS.text(&block["tool_use_id"], "tool result")? else {
                 continue;
             };
+            if self.tool_uses.contains(id) {
+                events.push(Event::ToolFinished { id: id.to_owned() });
+            }
             match self.calls.get(id) {
                 Some(Call::Elsebot(tool)) => {
                     parked |= crate::app::tools::parks(tool, &block["content"]);
@@ -242,7 +259,25 @@ impl Tracker {
                 _ => {}
             }
         }
-        Ok(parked)
+        if parked {
+            events.push(Event::Parked);
+        }
+        Ok(())
+    }
+}
+
+fn grok_step_kind(name: &str, elsebot: Option<&str>) -> StepKind {
+    if let Some(tool) = elsebot {
+        return step_kind_for_elsebot(tool);
+    }
+    match name {
+        "run_terminal_command" | "get_command_or_subagent_output" | "kill_command_or_subagent" => {
+            StepKind::Command
+        }
+        "read_file" | "list_dir" => StepKind::ReadFiles,
+        "write" | "search_replace" => StepKind::EditFiles,
+        "grep" => StepKind::SearchFiles,
+        _ => StepKind::Tool,
     }
 }
 
@@ -305,11 +340,7 @@ impl Protocol for Tracker {
                 }
             }
             "assistant" => self.on_assistant(event, &mut events)?,
-            "user" => {
-                if self.on_results(event)? {
-                    events.push(Event::Parked);
-                }
-            }
+            "user" => self.on_results(event, &mut events)?,
             "control_request" => {
                 return Err(Violation::policy("Grok requested interactive permission"));
             }

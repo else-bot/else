@@ -22,7 +22,7 @@ use else_wire::routines::Routine;
 use else_wire::secrets::SecretRequest;
 use else_wire::skills::{SkillInstall, SkillInstallStatus};
 use else_wire::socials::SocialSetup;
-use else_wire::turns::Turn;
+use else_wire::turns::{ActiveStep, Turn, TurnStep};
 use else_wire::waits::{ComputerJobWait, McpWait};
 use serde::Deserialize;
 use uuid::Uuid;
@@ -141,6 +141,8 @@ pub struct Conversation {
     items: BTreeMap<i64, Item>,
     seq_of: HashMap<Uuid, i64>,
     turns: HashMap<Uuid, Turn>,
+    /// Live tool steps received before their turn row arrived.
+    pending_steps: HashMap<Uuid, ActiveStep>,
     pub older_before_seq: Option<i64>,
     /// Unloaded stretches between loaded items, keyed by the seq of the
     /// loaded item just above each.
@@ -169,6 +171,7 @@ impl Conversation {
             items: BTreeMap::new(),
             seq_of: HashMap::new(),
             turns: HashMap::new(),
+            pending_steps: HashMap::new(),
             older_before_seq: snapshot.older_before_seq,
             gaps: BTreeMap::new(),
             selected_provider_id: snapshot.selected_provider_id,
@@ -254,7 +257,24 @@ impl Conversation {
                 item.text.push_str(&delta.text);
             }
             Event::TurnUpdated(update) => {
-                self.turns.insert(update.turn.id, update.turn);
+                let mut turn = update.turn;
+                if turn.status.is_working() {
+                    if turn.active_step.is_none() {
+                        let carried = self.pending_steps.remove(&turn.id).or_else(|| {
+                            self.turns
+                                .get(&turn.id)
+                                .filter(|prior| prior.attempt == turn.attempt)
+                                .and_then(|prior| prior.active_step.clone())
+                        });
+                        turn.active_step = carried;
+                    } else {
+                        self.pending_steps.remove(&turn.id);
+                    }
+                } else {
+                    turn.active_step = None;
+                    self.pending_steps.remove(&turn.id);
+                }
+                self.turns.insert(turn.id, turn);
             }
             Event::BotUpdated(update) => {
                 let BotUpdated { bot, extras, .. } = *update;
@@ -377,8 +397,44 @@ impl Conversation {
     }
 
     /// Record a turn from a send response; a later event replaces it.
-    pub fn insert_turn(&mut self, turn: Turn) {
+    pub fn insert_turn(&mut self, mut turn: Turn) {
+        if turn.status.is_working() && turn.active_step.is_none() {
+            turn.active_step = self.pending_steps.remove(&turn.id);
+        }
         self.turns.entry(turn.id).or_insert(turn);
+    }
+
+    /// Apply an ephemeral live-step update. Returns whether any shown turn's
+    /// active step changed.
+    pub fn apply_step(&mut self, update: Option<TurnStep>) -> bool {
+        let Some(TurnStep { turn_id, step }) = update else {
+            self.pending_steps.clear();
+            let mut changed = false;
+            for turn in self.turns.values_mut() {
+                if turn.active_step.take().is_some() {
+                    changed = true;
+                }
+            }
+            return changed;
+        };
+        let mut changed = false;
+        for (id, turn) in &mut self.turns {
+            if *id != turn_id && turn.active_step.take().is_some() {
+                changed = true;
+            }
+        }
+        self.pending_steps.retain(|id, _| *id == turn_id);
+        if let Some(turn) = self.turns.get_mut(&turn_id) {
+            let next = turn.status.is_working().then_some(step);
+            if turn.active_step != next {
+                turn.active_step = next;
+                changed = true;
+            }
+            self.pending_steps.remove(&turn_id);
+        } else {
+            self.pending_steps.insert(turn_id, step);
+        }
+        changed
     }
 
     pub fn items(&self) -> impl DoubleEndedIterator<Item = &Item> {
@@ -2172,6 +2228,55 @@ mod tests {
         .unwrap();
         assert!(!c.question(question).unwrap().is_pending());
         assert!(c.question(question).unwrap().answer.is_none());
+    }
+
+    #[test]
+    fn active_step_survives_working_turn_updates_and_clears_on_end() {
+        let turn_id = Uuid::from_u128(9);
+        let mut c = Conversation::from_snapshot(snapshot(1, vec![], None)).unwrap();
+        let turn = |status: &str| {
+            json!({
+                "id": turn_id, "request_id": Uuid::from_u128(8), "turn_no": 1,
+                "attempt": 1, "provider_id": "claude", "status": status,
+                "error": null, "effect_uncertain": false,
+            })
+        };
+        c.apply(&frame(2, "turn.updated", json!({"turn": turn("running")})))
+            .unwrap();
+        let started_at = DateTime::parse_from_rfc3339("2026-12-29T10:00:00Z")
+            .unwrap()
+            .to_utc();
+        let step = ActiveStep {
+            kind: else_wire::turns::StepKind::Command,
+            started_at,
+            quiet_since: None,
+        };
+        assert!(c.apply_step(Some(TurnStep {
+            turn_id,
+            step: step.clone(),
+        })));
+        assert_eq!(c.turn(turn_id).unwrap().active_step, Some(step.clone()));
+        assert!(
+            !c.apply_step(Some(TurnStep {
+                turn_id,
+                step: step.clone(),
+            })),
+            "reapplying the same step reports no change"
+        );
+        c.apply(&frame(3, "turn.updated", json!({"turn": turn("running")})))
+            .unwrap();
+        assert_eq!(c.turn(turn_id).unwrap().active_step, Some(step.clone()));
+        assert!(c.apply_step(None));
+        assert_eq!(c.turn(turn_id).unwrap().active_step, None);
+        assert!(c.apply_step(Some(TurnStep { turn_id, step })));
+        c.apply(&frame(
+            4,
+            "turn.updated",
+            json!({"turn": turn("completed")}),
+        ))
+        .unwrap();
+        assert_eq!(c.turn(turn_id).unwrap().active_step, None);
+        assert!(c.cursor().ends_with(":4"), "cursor: {}", c.cursor());
     }
 }
 

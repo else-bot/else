@@ -3,8 +3,48 @@
 //! turn continued after the attempt limit. Shared by the desktop and the
 //! phone.
 
+use chrono::{DateTime, Utc};
 use else_wire::outgoing::DraftStatus;
-use else_wire::turns::TurnStatus;
+use else_wire::turns::{ActiveStep, StepKind, TurnStatus};
+
+/// Format a non-negative duration for task rows and running steps.
+pub fn format_elapsed(seconds: i64) -> String {
+    let seconds = seconds.max(0);
+    match seconds {
+        0..60 => format!("{seconds}s"),
+        60..3600 => format!("{}m {:02}s", seconds / 60, seconds % 60),
+        _ => format!("{}h {:02}m", seconds / 3600, seconds / 60 % 60),
+    }
+}
+
+/// What a running tool step says in the chat, with its duration and whether
+/// nothing has been heard from the provider for a while.
+pub fn step_label(step: &ActiveStep, now: DateTime<Utc>) -> String {
+    let what = match step.kind {
+        StepKind::Command => "Running a command",
+        StepKind::ReadFiles => "Reading files",
+        StepKind::EditFiles => "Editing files",
+        StepKind::SearchFiles => "Searching files",
+        StepKind::Browser => "Using the browser",
+        StepKind::Tool | StepKind::Unknown => "Running a tool",
+    };
+    let step_secs = (now - step.started_at).num_seconds().max(0);
+    let elapsed = format_elapsed(step_secs);
+    match step.quiet_since {
+        Some(since) => {
+            let quiet_secs = (now - since).num_seconds().max(0);
+            if (step_secs - quiet_secs).abs() < 5 {
+                format!("{what} · {elapsed} · no update")
+            } else {
+                format!(
+                    "{what} · {elapsed} · no update for {}",
+                    format_elapsed(quiet_secs)
+                )
+            }
+        }
+        None => format!("{what} · {elapsed}"),
+    }
+}
 
 /// "Waiting for Scout and 2 jobs": what a bot waits on, by the bots its
 /// open tasks went to, how many tasks, and how many jobs.
@@ -257,5 +297,59 @@ mod tests {
         ] {
             assert_eq!(turn_label(&failed(used)), (label, true));
         }
+    }
+
+    #[test]
+    fn a_running_tool_step_names_its_kind_duration_and_silence() {
+        use super::step_label;
+        use chrono::DateTime;
+        use else_wire::turns::{ActiveStep, StepKind};
+
+        let start = DateTime::parse_from_rfc3339("2026-12-29T10:00:00Z")
+            .unwrap()
+            .to_utc();
+        let now = DateTime::parse_from_rfc3339("2026-12-29T10:04:10Z")
+            .unwrap()
+            .to_utc();
+        for (kind, expected) in [
+            (StepKind::Command, "Running a command · 4m 10s"),
+            (StepKind::ReadFiles, "Reading files · 4m 10s"),
+            (StepKind::EditFiles, "Editing files · 4m 10s"),
+            (StepKind::SearchFiles, "Searching files · 4m 10s"),
+            (StepKind::Browser, "Using the browser · 4m 10s"),
+            (StepKind::Tool, "Running a tool · 4m 10s"),
+            (StepKind::Unknown, "Running a tool · 4m 10s"),
+        ] {
+            let step = ActiveStep {
+                kind,
+                started_at: start,
+                quiet_since: None,
+            };
+            assert_eq!(step_label(&step, now), expected);
+        }
+
+        let quiet_after_heartbeats = ActiveStep {
+            kind: StepKind::Command,
+            started_at: start,
+            quiet_since: Some(
+                DateTime::parse_from_rfc3339("2026-12-29T10:02:35Z")
+                    .unwrap()
+                    .to_utc(),
+            ),
+        };
+        assert_eq!(
+            step_label(&quiet_after_heartbeats, now),
+            "Running a command · 4m 10s · no update for 1m 35s"
+        );
+
+        let quiet_from_start = ActiveStep {
+            kind: StepKind::Command,
+            started_at: start,
+            quiet_since: Some(start),
+        };
+        assert_eq!(
+            step_label(&quiet_from_start, now),
+            "Running a command · 4m 10s · no update"
+        );
     }
 }

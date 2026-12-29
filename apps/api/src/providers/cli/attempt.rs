@@ -4,12 +4,15 @@ use std::path::Path;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use chrono::Utc;
+use else_wire::turns::StepKind;
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use super::process::{Finish, Scope, Stderr, last_lines};
 use super::session::PreparedTurn;
 use crate::app::providers::{FailureCode, Steer, Stop, TurnOutcome, TurnSink};
+use crate::live_steps::StepTracker;
 
 mod steer;
 
@@ -276,8 +279,23 @@ pub enum Event<T> {
     EndMessage,
     /// An else.bot tool parked the turn.
     Parked,
-    /// The provider started a tool call, counted in the turn's totals.
+    /// The provider ran an atomic tool call, counted in the turn's totals.
     ToolCalled,
+    /// The provider started a tool call, counted in the turn's totals and
+    /// tracked until it finishes so slow calls can be shown in the chat.
+    ToolStarted {
+        id: String,
+        kind: StepKind,
+    },
+    /// Liveness progress (such as a heartbeat or output chunk) for a running
+    /// tool call.
+    ToolProgress {
+        id: String,
+    },
+    /// A running tool call returned its result.
+    ToolFinished {
+        id: String,
+    },
     /// Tokens the provider reported, added to the turn's totals.
     Usage(crate::app::providers::Usage),
     /// Subscription windows the provider reported for the owner's account.
@@ -341,6 +359,12 @@ pub trait Protocol {
     /// The input from [`Protocol::notice_input`] reached the provider.
     fn notice_sent(&mut self, input: &Value) {
         let _ = input;
+    }
+
+    /// How long without tool progress before a running tool call is marked
+    /// quiet. `None` for providers that do not send periodic heartbeats.
+    fn tool_quiet_after(&self) -> Option<Duration> {
+        None
     }
 
     /// Whether the provider still owes an answer to a steered message after
@@ -445,6 +469,27 @@ where
     C: Channel,
     P: Protocol<Message = C::Message>,
 {
+    let mut steps = StepTracker::new(protocol.tool_quiet_after());
+    let ended = drive_inner(channel, protocol, turn, sink, stop, label, &mut steps).await;
+    if let Some(cleared) = steps.clear() {
+        sink.active_step(cleared).await;
+    }
+    ended
+}
+
+async fn drive_inner<C, P>(
+    channel: &mut C,
+    protocol: &mut P,
+    turn: &mut PreparedTurn<'_>,
+    sink: &dyn TurnSink,
+    stop: &Stop,
+    label: &str,
+    steps: &mut StepTracker,
+) -> Ended
+where
+    C: Channel,
+    P: Protocol<Message = C::Message>,
+{
     let not_stopped = || format!("{label} did not stop after being interrupted.");
     let mut life = Lifecycle::start();
     let mut steering = Steering::Open;
@@ -453,6 +498,9 @@ where
         steering.give(channel, protocol, sink, stop).await;
     }
     loop {
+        let wake_at = steps
+            .wake_at()
+            .map_or_else(|| life.wake_at(), |step| life.wake_at().min(step));
         let read = tokio::select! {
             () = stop.escalated() => return Ended::Abandoned(life.abandoned(not_stopped())),
             () = stop.requested(), if life.running() => {
@@ -465,7 +513,10 @@ where
                 steering.give(channel, protocol, sink, stop).await;
                 continue;
             }
-            () = tokio::time::sleep_until(life.wake_at()) => {
+            () = tokio::time::sleep_until(wake_at) => {
+                if let Some(change) = steps.on_timer(Instant::now()) {
+                    sink.active_step(change).await;
+                }
                 match life.on_timer() {
                     Tick::Interrupt if !interrupt(channel, stop).await => {
                         return Ended::Abandoned(life.abandoned(not_stopped()));
@@ -511,6 +562,25 @@ where
                 }
                 Event::ToolCalled => {
                     sink.tool_called().await;
+                    Ok(())
+                }
+                Event::ToolStarted { id, kind } => {
+                    sink.tool_called().await;
+                    if let Some(change) = steps.start(id, kind, Instant::now(), Utc::now()) {
+                        sink.active_step(change).await;
+                    }
+                    Ok(())
+                }
+                Event::ToolProgress { id } => {
+                    if let Some(change) = steps.progress(&id, Instant::now(), Utc::now()) {
+                        sink.active_step(change).await;
+                    }
+                    Ok(())
+                }
+                Event::ToolFinished { id } => {
+                    if let Some(change) = steps.finish(&id, Instant::now()) {
+                        sink.active_step(change).await;
+                    }
                     Ok(())
                 }
                 Event::Usage(usage) => {

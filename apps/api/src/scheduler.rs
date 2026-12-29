@@ -40,6 +40,7 @@ pub struct Scheduler {
     gate: Arc<crate::maintenance::Gate>,
     mcp_root: std::path::PathBuf,
     computers: Option<Arc<crate::computers::ComputerManager>>,
+    live_steps: crate::live_steps::LiveSteps,
 }
 
 /// What the scheduler runs turns with, built before it.
@@ -52,6 +53,8 @@ pub struct Services {
     pub mcp_root: std::path::PathBuf,
     /// Where routine and watcher checks run, when bot computers started.
     pub computers: Option<Arc<crate::computers::ComputerManager>>,
+    /// Ephemeral live tool-step feed shared with HTTP and WebSockets.
+    pub live_steps: crate::live_steps::LiveSteps,
 }
 
 /// A provider slot held by one memory summary. Released on drop.
@@ -81,6 +84,7 @@ impl Scheduler {
             grants,
             mcp_root,
             computers,
+            live_steps,
         } = services;
         Arc::new(Self {
             pool,
@@ -96,6 +100,7 @@ impl Scheduler {
             gate,
             mcp_root,
             computers,
+            live_steps,
         })
     }
 
@@ -332,8 +337,11 @@ impl Scheduler {
                     .host_tools()
                     .then(|| provider.project_dir(input.bot_id))
                     .flatten();
-                let sink = SqliteSink::new(self.pool.clone(), &input, &provider_id, project);
+                let bot_id = input.bot_id;
+                let sink = SqliteSink::new(self.pool.clone(), &input, &provider_id, project)
+                    .with_live_steps(self.live_steps.clone());
                 let outcome = self.run_provider(provider, input, &sink, stop).await;
+                self.live_steps.publish(bot_id, None).await;
                 (sink, provider_id, outcome)
             }
             Err(PrepareError::ProviderMissing { input, provider_id }) => {

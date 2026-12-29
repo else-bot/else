@@ -1,8 +1,11 @@
 //! What TSX reads of an open chat: its transcript, cards and composer, as
 //! one `ChatState` computed from the room.
 
+use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Duration;
 
+use chrono::Utc;
 use else_client::request::Request;
 use else_wire::items::ReactionKind;
 use nsh_core::prelude::*;
@@ -331,6 +334,33 @@ impl Room {
     pub fn state(self: &Rc<Self>, page: Owner) -> Memo<ChatState> {
         let room = Rc::clone(self);
         page.run(move || {
+            let tick = signal(Utc::now());
+            let generation = Rc::new(Cell::new(0u64));
+            let room_for_step = Rc::clone(&room);
+            let has_step = computed(move || {
+                room_for_step.chat.with(|chat| {
+                    chat.conversation()
+                        .and_then(conversation::active_step)
+                        .is_some()
+                })
+            });
+            effect(move || {
+                let next = generation.get().wrapping_add(1);
+                generation.set(next);
+                if !has_step.get() {
+                    return;
+                }
+                tick.try_set(Utc::now());
+                let generation = Rc::clone(&generation);
+                spawn(async move {
+                    loop {
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                        if generation.get() != next || !tick.try_set(Utc::now()) {
+                            break;
+                        }
+                    }
+                });
+            });
             computed(move || {
                 let registry = registry();
                 room.chat.with(|chat| {
@@ -342,6 +372,12 @@ impl Room {
                     let mut lines = Vec::new();
                     let mut busy = false;
                     if let Some(conversation) = chat.conversation() {
+                        let active_step = conversation::active_step(conversation);
+                        let now = if active_step.is_some() {
+                            tick.get()
+                        } else {
+                            Utc::now()
+                        };
                         lines.extend(
                             conversation::rows(conversation)
                                 .iter()
@@ -355,10 +391,16 @@ impl Room {
                             ask: Some(room.card_item(ask)),
                             ..ChatLine::default()
                         }));
-                        if conversation::thinking(conversation) && !waiting {
+                        if (conversation::thinking(conversation) || active_step.is_some())
+                            && !waiting
+                        {
+                            let text = active_step
+                                .map(|step| else_client::turn_status::step_label(step, now))
+                                .unwrap_or_default();
                             lines.push(ChatLine {
                                 key: "typing".into(),
                                 kind: "typing".into(),
+                                text,
                                 ..ChatLine::default()
                             });
                         }

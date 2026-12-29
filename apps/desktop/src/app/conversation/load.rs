@@ -119,6 +119,22 @@ impl ConversationView {
         Some(applied.map(|applied| (applied, conversation.activity.clone())))
     }
 
+    /// Applies an ephemeral live-step update to the loaded conversation.
+    pub(in crate::app) fn apply_step(
+        &mut self,
+        step: Option<else_wire::turns::TurnStep>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(conversation) = self.conversation.as_mut() else {
+            return false;
+        };
+        let changed = conversation.apply_step(step);
+        if changed {
+            cx.notify();
+        }
+        changed
+    }
+
     /// Applies a routine from a change response.
     pub(in crate::app) fn apply_routine(&mut self, routine: Routine, cx: &mut Context<Self>) {
         if let Some(conversation) = self.conversation.as_mut() {
