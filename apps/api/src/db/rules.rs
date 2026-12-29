@@ -11,7 +11,9 @@ use sqlx::{SqliteConnection, SqlitePool};
 use uuid::Uuid;
 
 use super::events;
+use super::owner_questions::{self, RequestError};
 use crate::app::providers::Origin;
+use crate::app::questions::{PermissionTarget, RuleUpdateApproval, Spec, Status};
 use crate::app::rules::{
     Applied, ChangeKind, DiffLine, Edit, InvalidRules, MAX_OWNER_WORDS_CHARS, Rules,
 };
@@ -20,12 +22,18 @@ use crate::db::bots::{self, BotStatus};
 #[derive(Debug, thiserror::Error)]
 pub enum RulesError {
     #[error(
-        "only a turn answering the owner in this bot's own conversation, or a task delegated \
-         with the owner's answer, can change its rules"
+        "only a turn answering the owner in this bot's own conversation, a task delegated for \
+         an owner request, or a task delegated with the owner's answer, can change its rules"
     )]
     NotAllowed,
     #[error("this turn is no longer running")]
     NotRunning,
+    #[error("this attempt already asked or delegated; end it and wait for the answer")]
+    AttemptParked,
+    #[error("this request already asked the owner too many times")]
+    BudgetExhausted,
+    #[error("this request already asked that question with other choices")]
+    Conflict,
     #[error("bot not found")]
     NotFound,
     #[error("bot deleted")]
@@ -38,6 +46,19 @@ pub enum RulesError {
     Invalid(#[from] InvalidRules),
     #[error(transparent)]
     Db(#[from] sqlx::Error),
+}
+
+impl From<RequestError> for RulesError {
+    fn from(err: RequestError) -> Self {
+        match err {
+            RequestError::NotAllowed => Self::NotAllowed,
+            RequestError::AttemptParked => Self::AttemptParked,
+            RequestError::BudgetExhausted => Self::BudgetExhausted,
+            RequestError::Conflict => Self::Conflict,
+            RequestError::NotRunning => Self::NotRunning,
+            RequestError::Db => Self::Db(sqlx::Error::Protocol("owner question failed".into())),
+        }
+    }
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -165,6 +186,32 @@ enum Authority {
     OwnerRequest,
     /// The owner's pick on a card another bot asked, verified by else.bot.
     OwnerAnswer(String),
+    /// A task delegated from an owner request without a verified owner answer.
+    /// Needs a standing rule grant for `from_bot_id` or an approval card.
+    Delegated {
+        from_bot_id: Uuid,
+        from_bot_name: String,
+    },
+}
+
+pub(crate) fn clip_owner_words(text: &str) -> String {
+    text.chars().take(MAX_OWNER_WORDS_CHARS).collect()
+}
+
+pub(crate) fn format_attributed_words(prefix: &str, relayed: &str, suffix: &str) -> String {
+    let overhead = prefix.chars().count() + suffix.chars().count();
+    let max_relayed = MAX_OWNER_WORDS_CHARS.saturating_sub(overhead);
+    let body: String = if relayed.chars().count() <= max_relayed {
+        relayed.to_owned()
+    } else {
+        let mut clipped: String = relayed
+            .chars()
+            .take(max_relayed.saturating_sub(1))
+            .collect();
+        clipped.push('…');
+        clipped
+    };
+    clip_owner_words(&format!("{prefix}{body}{suffix}"))
 }
 
 async fn authorize_turn(
@@ -178,22 +225,25 @@ async fn authorize_turn(
     if turn.bot_id != caller.bot_id {
         return Err(RulesError::NotAllowed);
     }
-    let question: Option<Uuid> = if turn.owner_conversation {
+    let delegation: Option<(Uuid, String, Option<Uuid>)> = if turn.owner_conversation {
         None
     } else {
-        sqlx::query_scalar("SELECT owner_question_id FROM delegations WHERE child_turn_id = ?1")
-            .bind(caller.turn_id)
-            .fetch_optional(&mut *conn)
-            .await?
-            .flatten()
+        sqlx::query_as(
+            "SELECT d.parent_bot_id, b.name, d.owner_question_id
+             FROM delegations d JOIN bots b ON b.id = d.parent_bot_id
+             WHERE d.child_turn_id = ?1",
+        )
+        .bind(caller.turn_id)
+        .fetch_optional(&mut *conn)
+        .await?
     };
-    let authority = match (turn.owner_conversation, question) {
+    let authority = match (turn.owner_conversation, delegation) {
         (true, _)
             if super::delegations::origin(conn, caller.turn_id).await? == Origin::OwnerRequest =>
         {
             Authority::OwnerRequest
         }
-        (false, Some(question)) => {
+        (false, Some((_, _, Some(question)))) => {
             let chosen: Vec<String> = super::owner_questions::get(conn, question)
                 .await?
                 .map(|question| question.selected().into_iter().map(|c| c.label).collect())
@@ -201,13 +251,15 @@ async fn authorize_turn(
             if chosen.is_empty() {
                 return Err(RulesError::NotAllowed);
             }
-            Authority::OwnerAnswer(
-                chosen
-                    .join("; ")
-                    .chars()
-                    .take(MAX_OWNER_WORDS_CHARS)
-                    .collect(),
-            )
+            Authority::OwnerAnswer(clip_owner_words(&chosen.join("; ")))
+        }
+        (false, Some((from_bot_id, from_bot_name, None)))
+            if super::delegations::origin(conn, caller.turn_id).await? == Origin::OwnerRequest =>
+        {
+            Authority::Delegated {
+                from_bot_id,
+                from_bot_name,
+            }
         }
         _ => return Err(RulesError::NotAllowed),
     };
@@ -250,51 +302,54 @@ async fn append(conn: &mut SqliteConnection, new: NewVersion<'_>) -> Result<i64,
     .await
 }
 
-/// What a bot's edit saved.
+/// What a bot's `rules_update` call did.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Saved {
+pub enum UpdateOutcome {
     Unchanged { version: i64 },
-    Saved(RulesUpdate),
+    Saved { update: RulesUpdate, standing: bool },
+    PendingApproval { question_id: Uuid },
+    Denied { question_id: Uuid },
 }
 
-/// Set one section of the calling bot's rules and show the owner a card in
-/// the turn that asked for it. Repeating an edit saves nothing.
-pub async fn update_for_turn(
-    pool: &SqlitePool,
-    caller: Caller,
-    edit: &Edit,
-    owner_words: &str,
-) -> Result<Saved, RulesError> {
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    let owner_words = match authorize_turn(&mut tx, caller).await? {
-        Authority::OwnerRequest => owner_words.to_owned(),
-        Authority::OwnerAnswer(chosen) => chosen,
-    };
-    let current = current(&mut tx, caller.bot_id).await?;
-    let (current_version, markdown) = current.unwrap_or_default();
-    let Applied::Changed {
+pub(crate) struct AppliedSave<'a> {
+    pub bot_id: Uuid,
+    pub turn_id: Uuid,
+    pub rules: &'a Rules,
+    pub section: String,
+    pub change: ChangeKind,
+    pub diff: Vec<DiffLine>,
+    pub owner_words: String,
+    pub author: &'static str,
+}
+
+/// Append one validated rule change, emit the owner chat's rule-updated row,
+/// and publish both events inside the caller's immediate transaction.
+pub(crate) async fn save_applied_in(
+    tx: &mut SqliteConnection,
+    save: AppliedSave<'_>,
+) -> Result<RulesUpdate, sqlx::Error> {
+    let AppliedSave {
+        bot_id,
+        turn_id,
         rules,
         section,
         change,
         diff,
-    } = Rules::parse(&markdown).apply(edit)?
-    else {
-        return Ok(Saved::Unchanged {
-            version: current_version,
-        });
-    };
+        owner_words,
+        author,
+    } = save;
     let version = append(
-        &mut tx,
+        tx,
         NewVersion {
-            bot_id: caller.bot_id,
+            bot_id,
             markdown: &rules.render(),
             section: &section,
             change,
             owner_words: &owner_words,
-            author: "bot",
+            author,
             restored_from: None,
             diff: &diff,
-            turn_id: Some(caller.turn_id),
+            turn_id: Some(turn_id),
         },
     )
     .await?;
@@ -312,7 +367,7 @@ pub async fn update_for_turn(
         "UPDATE conversations SET last_item_seq = last_item_seq + 1
          WHERE bot_id = ?1 AND kind = 'owner' RETURNING id, last_item_seq",
     )
-    .bind(caller.bot_id)
+    .bind(bot_id)
     .fetch_one(&mut *tx)
     .await?;
     let item_id = Uuid::new_v4();
@@ -328,15 +383,159 @@ pub async fn update_for_turn(
     .bind(item_id)
     .bind(conversation)
     .bind(seq)
-    .bind(caller.turn_id)
+    .bind(turn_id)
     .bind(format!("{verb} rule: {}", update.section))
     .bind(Json(&update))
     .execute(&mut *tx)
     .await?;
-    events::item_upsert(&mut tx, caller.bot_id, item_id).await?;
-    events::bot_updated(&mut tx, caller.bot_id).await?;
-    tx.commit().await?;
-    Ok(Saved::Saved((&update).into()))
+    events::item_upsert(tx, bot_id, item_id).await?;
+    events::bot_updated(tx, bot_id).await?;
+    Ok((&update).into())
+}
+
+/// Set one section of the calling bot's rules and show the owner a card in
+/// the turn that asked for it, or open an approval card when called from a
+/// delegated task without a verified owner answer or standing permission.
+/// Repeating an edit saves nothing.
+pub async fn update_for_turn(
+    pool: &SqlitePool,
+    caller: Caller,
+    edit: &Edit,
+    owner_words: &str,
+) -> Result<UpdateOutcome, RulesError> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let authority = authorize_turn(&mut tx, caller).await?;
+    let current = current(&mut tx, caller.bot_id).await?;
+    let (current_version, markdown) = current.unwrap_or_default();
+    let parsed_rules = Rules::parse(&markdown);
+    let Applied::Changed {
+        rules,
+        section,
+        change,
+        diff,
+    } = parsed_rules.apply(edit)?
+    else {
+        return Ok(UpdateOutcome::Unchanged {
+            version: current_version,
+        });
+    };
+    match authority {
+        Authority::OwnerRequest => {
+            let update = save_applied_in(
+                &mut tx,
+                AppliedSave {
+                    bot_id: caller.bot_id,
+                    turn_id: caller.turn_id,
+                    rules: &rules,
+                    section,
+                    change,
+                    diff,
+                    owner_words: owner_words.to_owned(),
+                    author: "bot",
+                },
+            )
+            .await?;
+            tx.commit().await?;
+            Ok(UpdateOutcome::Saved {
+                update,
+                standing: false,
+            })
+        }
+        Authority::OwnerAnswer(chosen) => {
+            let update = save_applied_in(
+                &mut tx,
+                AppliedSave {
+                    bot_id: caller.bot_id,
+                    turn_id: caller.turn_id,
+                    rules: &rules,
+                    section,
+                    change,
+                    diff,
+                    owner_words: chosen,
+                    author: "bot",
+                },
+            )
+            .await?;
+            tx.commit().await?;
+            Ok(UpdateOutcome::Saved {
+                update,
+                standing: false,
+            })
+        }
+        Authority::Delegated {
+            from_bot_id,
+            from_bot_name,
+        } => {
+            let scope = PermissionTarget::DelegatedRules { from_bot_id }
+                .bot_scope()
+                .expect("delegated rules target always has a bot scope");
+            if owner_questions::has_permission(&mut tx, caller.bot_id, &scope).await? {
+                let words = format_attributed_words(
+                    &format!("Allowed automatically from {from_bot_name}: "),
+                    owner_words,
+                    "",
+                );
+                let update = save_applied_in(
+                    &mut tx,
+                    AppliedSave {
+                        bot_id: caller.bot_id,
+                        turn_id: caller.turn_id,
+                        rules: &rules,
+                        section,
+                        change,
+                        diff,
+                        owner_words: words,
+                        author: "bot",
+                    },
+                )
+                .await?;
+                tx.commit().await?;
+                return Ok(UpdateOutcome::Saved {
+                    update,
+                    standing: true,
+                });
+            }
+            let bot_name: String = sqlx::query_scalar("SELECT name FROM bots WHERE id = ?1")
+                .bind(caller.bot_id)
+                .fetch_one(&mut *tx)
+                .await?;
+            let base_section_sha256 = parsed_rules.section_sha256(&section);
+            let spec = Spec::rule_update(RuleUpdateApproval {
+                bot_id: caller.bot_id,
+                bot_name,
+                from_bot_id,
+                from_bot_name,
+                section,
+                content: edit.body().to_owned(),
+                change,
+                diff,
+                relayed_words: owner_words.to_owned(),
+                base_section_sha256,
+                saved_version: None,
+            });
+            if let Some(found) = owner_questions::find_same(&mut tx, caller.turn_id, &spec).await? {
+                match found.status {
+                    Status::Pending => {
+                        return Ok(UpdateOutcome::PendingApproval {
+                            question_id: found.id,
+                        });
+                    }
+                    Status::Answered if !found.approved() => {
+                        return Ok(UpdateOutcome::Denied {
+                            question_id: found.id,
+                        });
+                    }
+                    Status::Answered | Status::Skipped | Status::Cancelled => {}
+                }
+            }
+            let question = owner_questions::insert_for_turn(&mut tx, caller.turn_id, &spec).await?;
+            events::turn_changed(&mut tx, caller.bot_id, caller.turn_id).await?;
+            tx.commit().await?;
+            Ok(UpdateOutcome::PendingApproval {
+                question_id: question.id,
+            })
+        }
+    }
 }
 
 /// The owner restores an earlier version as a new one; version 0 is the

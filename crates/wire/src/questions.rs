@@ -138,6 +138,9 @@ pub enum QuestionAction {
     MailAttachments {
         mail_attachments: MailAttachments,
     },
+    RuleUpdate {
+        rule_update: Box<RuleUpdate>,
+    },
     Unknown(UnknownAction),
 }
 
@@ -158,6 +161,7 @@ impl<'de> Deserialize<'de> for UnknownAction {
             "bot_deletion",
             "email_removal",
             "mail_attachments",
+            "rule_update",
         ];
         if known
             .iter()
@@ -243,6 +247,25 @@ pub struct MailFile {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleUpdate {
+    #[serde(default)]
+    pub bot_id: Option<Uuid>,
+    pub bot_name: String,
+    #[serde(default)]
+    pub from_bot_id: Option<Uuid>,
+    pub from_bot_name: String,
+    pub section: String,
+    pub content: String,
+    pub change: crate::rules::RuleChange,
+    pub diff: Vec<crate::rules::DiffLine>,
+    pub relayed_words: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_section_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_version: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskScope {
     pub task: String,
     pub target: String,
@@ -284,6 +307,9 @@ pub enum QuestionPermission {
         kind: Option<QuestionKind>,
         #[serde(default)]
         covers: Option<TaskCoverage>,
+    },
+    DelegatedRules {
+        from_bot_id: Uuid,
     },
     #[serde(other)]
     Unknown,
@@ -386,6 +412,13 @@ impl Question {
     pub fn email_connection(&self) -> Option<&EmailConsent> {
         match self.action.as_ref()? {
             QuestionAction::EmailConnection { email_connection } => Some(email_connection),
+            _ => None,
+        }
+    }
+
+    pub fn rule_update(&self) -> Option<&RuleUpdate> {
+        match self.action.as_ref()? {
+            QuestionAction::RuleUpdate { rule_update } => Some(rule_update.as_ref()),
             _ => None,
         }
     }

@@ -7,8 +7,8 @@
 use super::file_reference;
 use crate::app::providers::TurnInput;
 use crate::app::questions::{
-    APPROVE, APPROVE_FOREVER, APPROVE_ROUTINE, APPROVE_TASK, APPROVE_TOOL, Action, DENY, Kind,
-    PermissionTarget, Status,
+    APPROVE, APPROVE_FOREVER, APPROVE_ROUTINE, APPROVE_RULES, APPROVE_TASK, APPROVE_TOOL, Action,
+    DENY, Kind, PermissionTarget, Status,
 };
 use crate::grants::policy::GrantReach;
 
@@ -442,6 +442,10 @@ fn questions_block(input: &TurnInput) -> String {
                             .map(|file| file.part)
                             .collect::<Vec<_>>()
                     ),
+                    Action::RuleUpdate { rule_update } => format!(
+                        "{}\nSection: {}\nAsked by: {}",
+                        question.title, rule_update.section, rule_update.from_bot_name
+                    ),
                 };
                 let standing = match answer.as_str() {
                     APPROVE_FOREVER => {
@@ -470,6 +474,10 @@ fn questions_block(input: &TurnInput) -> String {
                          on the same kind of call this card approved: a host action or a computer \
                          tool call. Other kinds of call, work, targets, effects and bots are not covered. Check ask_permission before each \
                          sensitive host action."
+                    }
+                    APPROVE_RULES => {
+                        " The owner also allowed future rule changes passed on by that bot to save \
+                         without a card."
                     }
                     _ => "",
                 };
@@ -526,6 +534,25 @@ fn questions_block(input: &TurnInput) -> String {
                     (DENY, Action::MailAttachments { .. }) => {
                         "Denied: do not open these attachments. The email's body and the rest \
                          of the inbox stay readable; answer from them or ask the owner."
+                            .to_owned()
+                    }
+                    (APPROVE | APPROVE_RULES, Action::RuleUpdate { rule_update }) => {
+                        let version = rule_update
+                            .saved_version
+                            .map_or_else(String::new, |v| format!(" as version {v}"));
+                        format!(
+                            "Approved and saved{version}: do not call rules_update again for this \
+                             change; continue the task and report that it was saved.{standing}"
+                        )
+                    }
+                    (DENY, Action::RuleUpdate { .. }) => {
+                        "Denied: the owner declined this rule change. Nothing was saved. Do not \
+                         call rules_update again for it; report the decline in your result."
+                            .to_owned()
+                    }
+                    (_, Action::RuleUpdate { .. }) => {
+                        "Not approved: this rule change was not saved (skipped, withdrawn, or the \
+                         section changed while the card was open). Do not assume it was saved."
                             .to_owned()
                     }
                     (DENY, _) => format!(

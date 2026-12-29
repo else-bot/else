@@ -1,10 +1,10 @@
 use serde_json::Value;
 
 use super::{
-    APPROVE, APPROVE_FOREVER, APPROVE_ROUTINE, APPROVE_TASK, APPROVE_TOOL, Action, ApprovalKind,
-    BotDeletion, Choice, Covers, DENY, EmailConnection, EmailRemoval, Kind, MAX_CHOICE_LABEL,
-    MAX_CHOICES, MAX_CONTEXT, MAX_TITLE, MIN_CHOICES, MailAttachments, McpConnection,
-    PermissionTarget, Standing, TaskScope, hash,
+    APPROVE, APPROVE_FOREVER, APPROVE_ROUTINE, APPROVE_RULES, APPROVE_TASK, APPROVE_TOOL, Action,
+    ApprovalKind, BotDeletion, Choice, Covers, DENY, EmailConnection, EmailRemoval, Kind,
+    MAX_CHOICE_LABEL, MAX_CHOICES, MAX_CONTEXT, MAX_TITLE, MIN_CHOICES, MailAttachments,
+    McpConnection, PermissionTarget, RuleUpdateApproval, Standing, TaskScope, hash,
 };
 use crate::app::tools::ToolDef;
 
@@ -37,7 +37,7 @@ fn approval_choices(kind: ApprovalKind, offer: Option<Standing>) -> Vec<Choice> 
             id: APPROVE_TASK.into(),
             label: "Always allow".into(),
         }),
-        (ApprovalKind::External, Some(Standing::Bot)) | (_, None) => {}
+        (_, Some(Standing::Rules)) | (ApprovalKind::External, Some(Standing::Bot)) | (_, None) => {}
     }
     choices
 }
@@ -111,7 +111,36 @@ impl Spec {
     pub fn choices(&self) -> Vec<Choice> {
         match &self.ask {
             Ask::Choice { choices, .. } => choices.clone(),
-            Ask::Approval { kind, offer, .. } => approval_choices(*kind, *offer),
+            Ask::Approval {
+                kind,
+                offer,
+                approval,
+            } => {
+                if let Action::RuleUpdate { rule_update } = &approval.action {
+                    let mut choices = vec![
+                        Choice {
+                            id: APPROVE.into(),
+                            label: "Approve once".into(),
+                        },
+                        Choice {
+                            id: DENY.into(),
+                            label: "Decline".into(),
+                        },
+                    ];
+                    if *offer == Some(Standing::Rules) {
+                        choices.push(Choice {
+                            id: APPROVE_RULES.into(),
+                            label: clip(
+                                &format!("Always allow rules from {}", rule_update.from_bot_name),
+                                MAX_CHOICE_LABEL,
+                            ),
+                        });
+                    }
+                    choices
+                } else {
+                    approval_choices(*kind, *offer)
+                }
+            }
         }
     }
 
@@ -249,6 +278,78 @@ impl Spec {
         )
     }
 
+    /// A card approving one delegated rule update passed on by another bot.
+    pub fn rule_update(approval: RuleUpdateApproval) -> Self {
+        let (verb, lower) = match approval.change {
+            crate::app::rules::ChangeKind::Added => ("Add", "add"),
+            crate::app::rules::ChangeKind::Removed => ("Remove", "remove"),
+            crate::app::rules::ChangeKind::Changed | crate::app::rules::ChangeKind::Restored => {
+                ("Update", "update")
+            }
+        };
+        let title = format!(
+            "{verb} rule \"{}\" for {} (asked by {})",
+            approval.section, approval.bot_name, approval.from_bot_name
+        );
+        let diff_text = approval
+            .diff
+            .iter()
+            .map(|line| {
+                let prefix = match line.op {
+                    crate::app::rules::DiffOp::Add => "+",
+                    crate::app::rules::DiffOp::Remove => "-",
+                    crate::app::rules::DiffOp::Same | crate::app::rules::DiffOp::Unknown => " ",
+                };
+                format!("{prefix}{}", line.text)
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let relayed_preview = if approval.relayed_words.len() <= 240 {
+            approval.relayed_words.clone()
+        } else {
+            format!("{}…", clip(&approval.relayed_words, 240 - "…".len()))
+        };
+        let header = format!(
+            "{from} asked {bot} to {lower} rule \"{section}\".\n\
+             Passed on by {from} (not verified as your words): \"{words}\"\n\n",
+            from = approval.from_bot_name,
+            bot = approval.bot_name,
+            section = approval.section,
+            words = relayed_preview,
+        );
+        let open = "```diff\n";
+        let close = "\n```";
+        let room = MAX_CONTEXT.saturating_sub(header.len() + open.len() + close.len());
+        let diff_shown = if diff_text.len() <= room {
+            diff_text
+        } else {
+            let cut = room.saturating_sub("…".len());
+            format!("{}…", clip(&diff_text, cut))
+        };
+        let context = clip(&format!("{header}{open}{diff_shown}{close}"), MAX_CONTEXT);
+        let action_hash = hash(&[
+            b"rule_update",
+            approval.from_bot_id.as_bytes(),
+            approval.section.to_lowercase().as_bytes(),
+            approval.content.as_bytes(),
+            approval
+                .base_section_sha256
+                .as_deref()
+                .unwrap_or("")
+                .as_bytes(),
+        ]);
+        Self::approving(
+            ApprovalKind::External,
+            Some(Standing::Rules),
+            clip(&title, MAX_TITLE),
+            context,
+            Action::RuleUpdate {
+                rule_update: Box::new(approval),
+            },
+            action_hash,
+        )
+    }
+
     /// A card saving `target` as a standing grant, or `None` for a target
     /// that [`PermissionTarget::canonical`] refuses: one of kind `choice`,
     /// or a task target whose scope is not normalized.
@@ -307,6 +408,7 @@ impl Spec {
                     scoped(&target)?,
                 )
             }
+            PermissionTarget::DelegatedRules { .. } => return None,
         };
         let offer = Some(target.standing());
         Some(Self::approving(

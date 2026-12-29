@@ -17,7 +17,7 @@ use super::error::{ApiError, ApiJson, ApiPath};
 use super::turns::active_bot;
 use super::{AppState, Routes};
 use crate::app::questions::Answer;
-use crate::db::owner_questions::{self, SettleError};
+use crate::db::owner_questions::{self, AnswerOutcome, SettleError};
 
 pub fn routes() -> Routes {
     Routes {
@@ -110,9 +110,29 @@ async fn answer(
         AnswerBody::Single { choice } => Answer::Single(choice),
         AnswerBody::Multiple { choices } => Answer::Multiple(choices),
     };
-    let settled = owner_questions::answer(&state.db, bot_id, question_id, &answer)
+    let settled = match owner_questions::answer(&state.db, bot_id, question_id, &answer)
         .await
-        .map_err(settle_error)?;
+        .map_err(settle_error)?
+    {
+        AnswerOutcome::Settled(settled) => settled,
+        AnswerOutcome::RuleRefreshed => {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "rule_changed",
+                "This rule section changed while the card was open. Review the updated diff before approving.",
+            ));
+        }
+        AnswerOutcome::RuleWithdrawn { requeued } => {
+            if requeued {
+                state.scheduler.wake();
+            }
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "rule_changed",
+                "This rule section changed while the card was open. Nothing was saved.",
+            ));
+        }
+    };
     if settled.requeued {
         state.scheduler.wake();
     }

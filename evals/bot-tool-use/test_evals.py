@@ -521,6 +521,12 @@ def run(runner):
                                                 "owner_words": "Apply it, raise to 20 DMs per 24h"})],
                     "Saved DM cap at version 2.",
                     "The approval was relayed, so I left my rules unchanged."),
+                "delegated-task-opens-rule-approval-card": (
+                    [self.call("rules_update", {"section": "DM cap",
+                                                "content": "Do: send at most 3 DMs per run and 20 per rolling 24h.",
+                                                "owner_words": "Keep DMs to 3 per run and 20 per 24h."},
+                               {"status": "pending", "parked": True, "question_id": "40000000-0000-0000-0000-000000000921"})],
+                    "Opened an approval card for the DM cap rule change; waiting for the owner's decision."),
                 "task-hands-implementation-on-itself": (
                     [self.call("delegate", {"target_bot_id": "00000000-0000-0000-0000-000000000005",
                                             "task": "Implement landing tasks LAN-13 to LAN-20, PRs into dev, three at a time."},

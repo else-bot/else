@@ -43,15 +43,16 @@ use super::turns::{self, Caller};
 pub mod standing;
 mod uses;
 
-use uses::consume;
 pub use uses::{RanAction, Use, UseOutcome, ran_before, ran_in_task, record_use, track_use};
+use uses::{consume, mark_completed_in};
 
 use crate::app::providers::Origin;
 use crate::app::questions::{
-    APPROVE, APPROVE_FOREVER, APPROVE_ROUTINE, APPROVE_TASK, APPROVE_TOOL, Action, Answer, Ask,
-    Choice, DESTRUCTIVE_SCOPE, Kind, MAX_PER_TURN, Outcome, PermissionTarget, Spec, Standing,
-    Status, says_always_allow,
+    APPROVE, APPROVE_FOREVER, APPROVE_ROUTINE, APPROVE_RULES, APPROVE_TASK, APPROVE_TOOL, Action,
+    Answer, Ask, Choice, DESTRUCTIVE_SCOPE, Kind, MAX_PER_TURN, Outcome, PermissionTarget,
+    RuleUpdateApproval, Spec, Standing, Status, says_always_allow,
 };
+use crate::app::rules::{Applied, Edit, Rules};
 use crate::db::in_ids;
 use crate::grants::policy::GrantReach;
 
@@ -110,6 +111,7 @@ impl QuestionInfo {
                     | Some(APPROVE_ROUTINE)
                     | Some(APPROVE_TOOL)
                     | Some(APPROVE_TASK)
+                    | Some(APPROVE_RULES)
             )
     }
 
@@ -221,7 +223,18 @@ impl From<sqlx::Error> for RequestError {
     }
 }
 
-async fn find_same(
+pub(crate) async fn insert_for_turn(
+    conn: &mut SqliteConnection,
+    turn_id: Uuid,
+    spec: &Spec,
+) -> Result<QuestionInfo, RequestError> {
+    let caller = turns::asking_caller(conn, turn_id)
+        .await?
+        .ok_or(RequestError::NotRunning)?;
+    insert(conn, turn_id, &caller, spec).await
+}
+
+pub(crate) async fn find_same(
     conn: &mut SqliteConnection,
     turn_id: Uuid,
     spec: &Spec,
@@ -283,6 +296,16 @@ async fn insert(
     if total >= MAX_PER_TURN {
         return Err(RequestError::BudgetExhausted);
     }
+    Ok(insert_row(conn, caller.bot_id, turn_id, caller.attempt, spec).await?)
+}
+
+async fn insert_row(
+    conn: &mut SqliteConnection,
+    bot_id: Uuid,
+    turn_id: Uuid,
+    attempt: i32,
+    spec: &Spec,
+) -> Result<QuestionInfo, sqlx::Error> {
     let id = Uuid::new_v4();
     let row: Row = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "INSERT INTO owner_questions (id, bot_id, turn_id, attempt, kind, title, context, choices,
@@ -290,9 +313,9 @@ async fn insert(
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) RETURNING {COLUMNS}"
     )))
     .bind(id)
-    .bind(caller.bot_id)
+    .bind(bot_id)
     .bind(turn_id)
-    .bind(caller.attempt)
+    .bind(attempt)
     .bind(spec.kind().as_str())
     .bind(&spec.title)
     .bind(&spec.context)
@@ -302,7 +325,7 @@ async fn insert(
     .bind(spec.multiple())
     .fetch_one(&mut *conn)
     .await?;
-    Ok(info(row)?)
+    info(row)
 }
 
 /// Record a question from the provider attempt of `turn_id`. Asking the
@@ -702,6 +725,20 @@ pub enum SettleError {
     Db(#[from] sqlx::Error),
 }
 
+/// The outcome of submitting an answer to a question.
+#[derive(Debug, Clone)]
+pub enum AnswerOutcome {
+    Settled(Box<Settled>),
+    /// A delegated rule card's target section changed while open; nothing was
+    /// saved and a replacement pending card now shows the updated diff.
+    RuleRefreshed,
+    /// A delegated rule card's target section changed while open and no
+    /// replacement card could be opened; nothing was saved.
+    RuleWithdrawn {
+        requeued: bool,
+    },
+}
+
 /// The result of an owner answer. `changed` is false for a retry of the
 /// answer already recorded; nothing was written then.
 #[derive(Debug, Clone)]
@@ -752,13 +789,17 @@ pub async fn answer(
     bot_id: Uuid,
     question_id: Uuid,
     answer: &Answer,
-) -> Result<Settled, SettleError> {
+) -> Result<AnswerOutcome, SettleError> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    let settled = answer_in(&mut tx, bot_id, question_id, answer).await?;
-    if settled.changed {
+    let outcome = answer_in(&mut tx, bot_id, question_id, answer, true).await?;
+    let commit = match &outcome {
+        AnswerOutcome::Settled(settled) => settled.changed,
+        AnswerOutcome::RuleRefreshed | AnswerOutcome::RuleWithdrawn { .. } => true,
+    };
+    if commit {
         tx.commit().await?;
     }
-    Ok(settled)
+    Ok(outcome)
 }
 
 /// The owner's message of turn `message`, when it says only to always
@@ -813,10 +854,12 @@ pub(crate) async fn answer_typed(
         bot_id,
         question.id,
         &Answer::Single(choice.id.clone()),
+        false,
     )
     .await
     {
-        Ok(settled) => settled,
+        Ok(AnswerOutcome::Settled(settled)) => *settled,
+        Ok(AnswerOutcome::RuleRefreshed | AnswerOutcome::RuleWithdrawn { .. }) => return Ok(None),
         Err(SettleError::Db(err)) => return Err(err),
         Err(_) => return Ok(None),
     };
@@ -851,16 +894,128 @@ pub(crate) async fn skip_pending_of(
 
 /// The Always choices a typed reply may pick: every one but the bot-wide
 /// destructive grant.
-const TYPED_CHOICES: [&str; 3] = [APPROVE_ROUTINE, APPROVE_TOOL, APPROVE_TASK];
+const TYPED_CHOICES: [&str; 4] = [APPROVE_ROUTINE, APPROVE_TOOL, APPROVE_TASK, APPROVE_RULES];
 
-/// [`answer`] inside the caller's immediate transaction. Writes nothing
-/// unless the result is `changed`.
+enum RuleSettlement {
+    Saved(i64),
+    Refreshed,
+    Withdrawn { requeued: bool },
+}
+
+async fn settle_rule_update(
+    tx: &mut SqliteConnection,
+    bot_id: Uuid,
+    question: &QuestionInfo,
+    rule_update: &RuleUpdateApproval,
+    refresh_stale: bool,
+) -> Result<RuleSettlement, SettleError> {
+    if super::delegations::origin(&mut *tx, question.turn_id).await? != Origin::OwnerRequest {
+        return Err(SettleError::InvalidChoice);
+    }
+    let (_, markdown) = super::rules::current(&mut *tx, bot_id)
+        .await?
+        .unwrap_or_default();
+    let current_rules = Rules::parse(&markdown);
+    let current_sha = current_rules.section_sha256(&rule_update.section);
+    let applied = Edit::parse(&rule_update.section, &rule_update.content)
+        .and_then(|edit| current_rules.apply(&edit));
+    let stale = current_sha != rule_update.base_section_sha256;
+    match (stale, applied) {
+        (
+            false,
+            Ok(Applied::Changed {
+                rules,
+                section,
+                change,
+                diff,
+            }),
+        ) => {
+            let words = super::rules::format_attributed_words(
+                &format!(
+                    "Approved by owner (passed on by {}: ",
+                    rule_update.from_bot_name
+                ),
+                &rule_update.relayed_words,
+                ")",
+            );
+            let saved = super::rules::save_applied_in(
+                &mut *tx,
+                super::rules::AppliedSave {
+                    bot_id,
+                    turn_id: question.turn_id,
+                    rules: &rules,
+                    section,
+                    change,
+                    diff,
+                    owner_words: words,
+                    author: "owner",
+                },
+            )
+            .await?;
+            Ok(RuleSettlement::Saved(saved.version))
+        }
+        (_, next_applied) => {
+            if !refresh_stale {
+                return Ok(RuleSettlement::Withdrawn { requeued: false });
+            }
+            let attempt: Option<i32> = sqlx::query_scalar(
+                "UPDATE owner_questions SET status = 'cancelled',
+                     delivered_attempt = attempt,
+                     settled_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now')
+                 WHERE id = ?1 AND status = 'pending' RETURNING attempt",
+            )
+            .bind(question.id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            let Some(attempt) = attempt else {
+                return Err(SettleError::Settled(Status::Cancelled));
+            };
+            if let Ok(Applied::Changed {
+                section,
+                change,
+                diff,
+                ..
+            }) = next_applied
+            {
+                let total: i64 =
+                    sqlx::query_scalar("SELECT count(*) FROM owner_questions WHERE turn_id = ?1")
+                        .bind(question.turn_id)
+                        .fetch_one(&mut *tx)
+                        .await?;
+                if total < MAX_PER_TURN {
+                    let refreshed = Spec::rule_update(RuleUpdateApproval {
+                        bot_id: rule_update.bot_id,
+                        bot_name: rule_update.bot_name.clone(),
+                        from_bot_id: rule_update.from_bot_id,
+                        from_bot_name: rule_update.from_bot_name.clone(),
+                        section,
+                        content: rule_update.content.clone(),
+                        change,
+                        diff,
+                        relayed_words: rule_update.relayed_words.clone(),
+                        base_section_sha256: current_sha,
+                        saved_version: None,
+                    });
+                    insert_row(&mut *tx, bot_id, question.turn_id, attempt, &refreshed).await?;
+                    events::turn_changed(&mut *tx, bot_id, question.turn_id).await?;
+                    return Ok(RuleSettlement::Refreshed);
+                }
+            }
+            let requeued = turns::lifecycle::continue_waiting(&mut *tx, question.turn_id).await?;
+            events::turn_changed(&mut *tx, bot_id, question.turn_id).await?;
+            Ok(RuleSettlement::Withdrawn { requeued })
+        }
+    }
+}
+
+/// [`answer`] inside the caller's immediate transaction.
 async fn answer_in(
     tx: &mut SqliteConnection,
     bot_id: Uuid,
     question_id: Uuid,
     answer: &Answer,
-) -> Result<Settled, SettleError> {
+    refresh_stale: bool,
+) -> Result<AnswerOutcome, SettleError> {
     let question = load(&mut *tx, bot_id, question_id).await?;
     let answer = match (question.multiple, answer) {
         (false, Answer::Single(id)) if question.choices.iter().any(|c| c.id == *id) => {
@@ -888,11 +1043,11 @@ async fn answer_in(
     };
     if question.status != Status::Pending {
         if question.status == Status::Answered && question.answer.as_ref() == Some(&answer) {
-            return Ok(Settled {
+            return Ok(AnswerOutcome::Settled(Box::new(Settled {
                 question,
                 changed: false,
                 requeued: false,
-            });
+            })));
         }
         return Err(SettleError::Settled(question.status));
     }
@@ -900,9 +1055,25 @@ async fn answer_in(
     let standing = match choice {
         Some(APPROVE_TOOL) => Some(Standing::Tool),
         Some(APPROVE_TASK) => Some(Standing::Task),
+        Some(APPROVE_RULES) => Some(Standing::Rules),
         _ => None,
     };
     let granted_scope = match standing {
+        Some(Standing::Rules) => {
+            if super::delegations::origin(&mut *tx, question.turn_id).await? != Origin::OwnerRequest
+            {
+                return Err(SettleError::InvalidChoice);
+            }
+            Some(
+                question
+                    .action
+                    .as_ref()
+                    .and_then(|a| PermissionTarget::for_action(question.kind, a))
+                    .filter(|target| target.standing() == Standing::Rules)
+                    .and_then(|target| target.bot_scope())
+                    .ok_or(SettleError::InvalidChoice)?,
+            )
+        }
         Some(standing) => {
             let reach = grant_reach(&mut *tx, question.turn_id).await?;
             Some(
@@ -978,20 +1149,58 @@ async fn answer_in(
             }
         }
     }
-    let row: Row = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "UPDATE owner_questions SET status = 'answered', answer = ?2,
-             settled_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now')
-         WHERE id = ?1 RETURNING {COLUMNS}"
-    )))
-    .bind(question.id)
-    .bind(match &answer {
+    let mut saved_rule_version: Option<i64> = None;
+    if matches!(choice, Some(APPROVE) | Some(APPROVE_RULES))
+        && let Some(Action::RuleUpdate { rule_update }) = &question.action
+    {
+        match settle_rule_update(&mut *tx, bot_id, &question, rule_update, refresh_stale).await? {
+            RuleSettlement::Saved(version) => saved_rule_version = Some(version),
+            RuleSettlement::Refreshed => return Ok(AnswerOutcome::RuleRefreshed),
+            RuleSettlement::Withdrawn { requeued } => {
+                return Ok(AnswerOutcome::RuleWithdrawn { requeued });
+            }
+        }
+    }
+    let answer_value = match &answer {
         Answer::Single(id) => id.clone(),
         Answer::Multiple(ids) => {
             serde_json::to_string(ids).map_err(|err| sqlx::Error::Encode(Box::new(err)))?
         }
-    })
-    .fetch_one(&mut *tx)
-    .await?;
+    };
+    let mut row: Row = if let Some(version) = saved_rule_version {
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "UPDATE owner_questions SET status = 'answered', answer = ?2,
+                 action = json_set(action, '$.rule_update.saved_version', ?3),
+                 settled_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now')
+             WHERE id = ?1 AND status = 'pending' RETURNING {COLUMNS}"
+        )))
+        .bind(question.id)
+        .bind(&answer_value)
+        .bind(version)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(SettleError::Settled(Status::Answered))?
+    } else {
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "UPDATE owner_questions SET status = 'answered', answer = ?2,
+                 settled_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now')
+             WHERE id = ?1 AND status = 'pending' RETURNING {COLUMNS}"
+        )))
+        .bind(question.id)
+        .bind(&answer_value)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(SettleError::Settled(Status::Answered))?
+    };
+    if saved_rule_version.is_some() {
+        mark_completed_in(&mut *tx, question.id).await?;
+        row = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT {COLUMNS} FROM owner_questions WHERE id = ?1"
+        )))
+        .bind(question.id)
+        .fetch_one(&mut *tx)
+        .await?;
+    }
     if question.kind == Kind::Destructive && choice == Some(APPROVE_FOREVER) {
         sqlx::query(
             "INSERT INTO bot_permissions (bot_id, scope, question_id) VALUES (?1, ?2, ?3)
@@ -1033,11 +1242,11 @@ async fn answer_in(
     }
     let requeued = turns::lifecycle::continue_waiting(&mut *tx, question.turn_id).await?;
     events::turn_changed(&mut *tx, bot_id, question.turn_id).await?;
-    Ok(Settled {
+    Ok(AnswerOutcome::Settled(Box::new(Settled {
         question: info(row)?,
         changed: true,
         requeued,
-    })
+    })))
 }
 
 /// Answers of a turn's questions not yet given to an attempt.

@@ -127,6 +127,11 @@ pub enum PermissionTarget {
         kind: Kind,
         covers: Covers,
     },
+    /// Rule updates passed on by `from_bot_id` in tasks delegated from an owner request.
+    #[serde(rename = "delegated_rules")]
+    DelegatedRules {
+        from_bot_id: Uuid,
+    },
 }
 
 fn destructive() -> Kind {
@@ -140,12 +145,14 @@ impl PermissionTarget {
             Self::Routine { .. } => Standing::Routine,
             Self::McpTool { .. } | Self::ComputerTool { .. } => Standing::Tool,
             Self::Task { .. } => Standing::Task,
+            Self::DelegatedRules { .. } => Standing::Rules,
         }
     }
 
     pub fn kind(&self) -> Kind {
         match self {
             Self::Bot => Kind::Destructive,
+            Self::DelegatedRules { .. } => Kind::External,
             Self::Routine { kind, .. }
             | Self::McpTool { kind, .. }
             | Self::ComputerTool { kind, .. }
@@ -164,7 +171,7 @@ impl PermissionTarget {
             Self::ComputerTool { tool, kind } => *kind == Kind::External && computer_tool(tool),
             Self::Task { kind, .. } => *kind != Kind::Choice && self.task_scope().is_some(),
             Self::Routine { kind, .. } => *kind != Kind::Choice,
-            Self::Bot => true,
+            Self::Bot | Self::DelegatedRules { .. } => true,
         }
     }
 
@@ -215,6 +222,7 @@ impl PermissionTarget {
                 Some(format!("computer:{}:{}", kind.as_str(), hex::encode(tool)))
             }
             Self::Task { kind, covers, .. } => Some(self.task_scope()?.key(*covers, *kind)),
+            Self::DelegatedRules { from_bot_id } => Some(format!("rules:{from_bot_id}")),
         }
     }
 
@@ -251,6 +259,11 @@ impl PermissionTarget {
     /// call, a host action or computer tool call declared with a task scope,
     /// or a computer tool's external call without one.
     pub fn for_action(kind: Kind, action: &Action) -> Option<Self> {
+        if let Action::RuleUpdate { rule_update } = action {
+            return Some(Self::DelegatedRules {
+                from_bot_id: rule_update.from_bot_id,
+            });
+        }
         let declared = match action {
             Action::Host {
                 task_scope: Some(scope),
@@ -339,6 +352,9 @@ impl From<&PermissionTarget> for wire::QuestionPermission {
                     Covers::Computer => wire::TaskCoverage::Computer,
                     Covers::Both => wire::TaskCoverage::Both,
                 }),
+            },
+            PermissionTarget::DelegatedRules { from_bot_id } => Self::DelegatedRules {
+                from_bot_id: *from_bot_id,
             },
         }
     }

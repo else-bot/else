@@ -210,10 +210,16 @@ impl DelegationContext {
         self.origin == Origin::OwnerRequest || self.owner_answer.is_some()
     }
 
-    /// A bot edits its rules while answering the owner directly in its own
-    /// conversation, or in a task delegated with the owner's answer on a
-    /// card; never for a routine, event, or other delegated task.
+    /// A bot may call `rules_update` while answering the owner directly, in a
+    /// task delegated for an owner request (gated by an approval card or
+    /// standing rule grant), or in a task carrying a verified owner answer;
+    /// never for a routine, event, webhook, or tasks delegated from them.
     pub fn can_edit_rules(&self) -> bool {
+        self.origin == Origin::OwnerRequest || self.owner_answer.is_some()
+    }
+
+    /// Whether `rules_update` saves directly without an approval card.
+    pub fn can_edit_rules_directly(&self) -> bool {
         (self.origin == Origin::OwnerRequest && !self.delegated_task())
             || self.owner_answer.is_some()
     }
@@ -251,7 +257,7 @@ impl GrantReach {
 
     pub fn covers(self, target: &PermissionTarget) -> bool {
         match self {
-            Self::OwnerChat => true,
+            Self::OwnerChat => !matches!(target, PermissionTarget::DelegatedRules { .. }),
             Self::Tasks => matches!(
                 target,
                 PermissionTarget::Task { .. }
@@ -324,7 +330,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_turn_answering_the_owner_directly_can_edit_rules() {
+    fn only_owner_requests_and_their_tasks_can_edit_rules() {
         let direct = turn_tools(&DelegationContext {
             origin: Origin::OwnerRequest,
             ..DelegationContext::default()
@@ -335,9 +341,14 @@ mod tests {
             Origin::RoutineRun,
             Origin::SocialEvent,
             Origin::ConnectorEvent,
+            Origin::WebhookWake,
             Origin::Other,
         ] {
-            assert!(!task(origin).contains(&Tool::Rules), "delegated {origin:?}");
+            assert_eq!(
+                task(origin).contains(&Tool::Rules),
+                origin == Origin::OwnerRequest,
+                "delegated {origin:?}"
+            );
             let own = turn_tools(&DelegationContext {
                 origin,
                 ..DelegationContext::default()

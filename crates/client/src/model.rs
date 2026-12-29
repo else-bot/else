@@ -57,6 +57,7 @@ pub const APPROVE_FOREVER: &str = "approve_forever";
 pub const APPROVE_ROUTINE: &str = "approve_routine";
 pub const APPROVE_TOOL: &str = "approve_tool";
 pub const APPROVE_TASK: &str = "approve_task";
+pub const APPROVE_RULES: &str = "approve_rules";
 
 /// One thing a bot waits on, as the owner sees it above the composer.
 #[derive(Debug, Clone, Copy, PartialEq)]

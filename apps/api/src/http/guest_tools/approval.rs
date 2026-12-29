@@ -359,6 +359,7 @@ pub(crate) async fn approve_card(
             Some(Standing::Routine) => "standing permission for this routine",
             Some(Standing::Tool) => "standing permission for this tool and effect",
             Some(Standing::Task) => "standing permission for this task and target",
+            Some(Standing::Rules) => "standing permission for delegated rules",
             None => "approved by the owner",
         },
     ))

@@ -19,7 +19,7 @@ use uuid::Uuid;
 mod dialog;
 mod row;
 
-pub(super) use dialog::{RulesDialog, RulesTab};
+pub(super) use dialog::{RulesDialog, RulesTab, diff_block};
 
 #[derive(Default)]
 pub(super) struct RulesCache {
