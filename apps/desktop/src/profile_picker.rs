@@ -892,6 +892,7 @@ mod tests {
                 requires_profile: true,
                 profile_configured: Some(true),
                 unavailable_reason: None,
+                switch: else_wire::provider_access::Switch::On,
             },
             catalog: Catalog {
                 models: vec![model("first", true, fast), model("second", false, fast)],

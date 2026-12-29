@@ -56,6 +56,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router, middleware};
+use else_wire::provider_access::Switch;
 use else_wire::settings::{Capabilities, Limits, ProviderInfo, ProviderState, ServerInfo, Shared};
 use serde_json::json;
 use sqlx::SqlitePool;
@@ -345,8 +346,9 @@ async fn readiness(
 }
 
 async fn capabilities(State(state): State<Arc<AppState>>) -> Json<Capabilities> {
-    let (configured, defaults, onboarding_required, server_name, server_icon) = tokio::join!(
+    let (configured, off, defaults, onboarding_required, server_name, server_icon) = tokio::join!(
         configured_profiles(&state.db),
+        switched_off(&state.db),
         settings::defaults(&state),
         onboarding::required(&state),
         crate::db::installation::server_name(&state.db),
@@ -356,7 +358,7 @@ async fn capabilities(State(state): State<Arc<AppState>>) -> Json<Capabilities> 
         .registry
         .all()
         .iter()
-        .map(|provider| provider_info(provider.as_ref(), configured.as_deref()))
+        .map(|provider| provider_info(provider.as_ref(), configured.as_deref(), &off))
         .collect();
     let default_provider_id = providers
         .iter()
@@ -385,13 +387,14 @@ async fn capabilities(State(state): State<Arc<AppState>>) -> Json<Capabilities> 
 }
 
 /// A provider as capabilities list it, given the providers with a saved
-/// profile.
+/// profile and those turned off.
 fn provider_info(
     provider: &dyn crate::app::providers::Provider,
     configured: Option<&[String]>,
+    off: &[String],
 ) -> ProviderInfo {
     ProviderInfo {
-        state: provider_view(provider, configured, false),
+        state: provider_view(provider, configured, false, off),
         catalog: provider.catalog().as_ref().clone(),
     }
 }
@@ -427,8 +430,21 @@ async fn provider_capabilities(
     state: &AppState,
     provider: &Arc<dyn crate::app::providers::Provider>,
 ) -> ProviderInfo {
-    let configured = configured_profiles(&state.db).await;
-    provider_info(provider.as_ref(), configured.as_deref())
+    let (configured, off) = tokio::join!(configured_profiles(&state.db), switched_off(&state.db));
+    provider_info(provider.as_ref(), configured.as_deref(), &off)
+}
+
+/// Provider IDs the owner turned off; none when they cannot be read in
+/// time. Their availability already says why they run nothing.
+async fn switched_off(db: &SqlitePool) -> Vec<String> {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        crate::db::provider_access::off(db),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .unwrap_or_default()
 }
 
 /// Provider IDs with a saved execution profile; `None` when they cannot be
@@ -476,6 +492,7 @@ fn provider_view(
     provider: &dyn crate::app::providers::Provider,
     configured: Option<&[String]>,
     has_own_models: bool,
+    off: &[String],
 ) -> ProviderState {
     let has_profile = configured.map(|ids| ids.iter().any(|id| id == provider.id()));
     let cli = provider.availability();
@@ -505,6 +522,11 @@ fn provider_view(
         },
         requires_profile: provider.uses_profile(),
         profile_configured: has_profile,
+        switch: if off.iter().any(|id| id == provider.id()) {
+            Switch::Off
+        } else {
+            Switch::On
+        },
     }
 }
 
@@ -523,14 +545,15 @@ fn status_schema() -> serde_json::Value {
 /// What a bot reports when else.bot itself seems broken: the version and
 /// each part's state with the reason it gives.
 pub(crate) async fn status(state: &AppState) -> serde_json::Value {
-    let (saved, backups) = tokio::join!(saved_models(&state.db), async {
-        let backups = state.backups.as_ref().ok()?;
-        let read = tokio::time::timeout(std::time::Duration::from_secs(2), backups.snapshot());
-        Some(
-            read.await
-                .map_err(|_| "backup status did not answer in 2 seconds".to_owned()),
-        )
-    });
+    let (saved, off, backups) =
+        tokio::join!(saved_models(&state.db), switched_off(&state.db), async {
+            let backups = state.backups.as_ref().ok()?;
+            let read = tokio::time::timeout(std::time::Duration::from_secs(2), backups.snapshot());
+            Some(
+                read.await
+                    .map_err(|_| "backup status did not answer in 2 seconds".to_owned()),
+            )
+        });
     let defaults: Option<Vec<String>> = saved.as_ref().map(|rows| {
         rows.iter()
             .filter(|row| row.1)
@@ -550,7 +573,8 @@ pub(crate) async fn status(state: &AppState) -> serde_json::Value {
             let mut view = json!(provider_view(
                 provider.as_ref(),
                 defaults.as_deref(),
-                bots + routines > 0
+                bots + routines > 0,
+                &off
             ));
             if saved.is_some() {
                 view["bots_with_own_model"] = json!(bots);

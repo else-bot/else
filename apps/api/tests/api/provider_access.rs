@@ -35,6 +35,16 @@ auth) echo '{"loggedIn":false}'; exit 1 ;;
 esac
 "#;
 
+/// Signed in and able to list one model.
+const FAKE_OPENCODE: &str = r#"#!/bin/sh
+case "$1" in
+--version) echo "opencode v2.5.1" ;;
+auth) echo '[]' ;;
+models) echo "opencode/big-pickle" ;;
+*) exit 1 ;;
+esac
+"#;
+
 struct Env(BTreeMap<String, String>);
 impl Source for Env {
     fn get(&self, name: &str) -> Option<String> {
@@ -80,6 +90,11 @@ struct Fixture {
 }
 
 async fn fixture() -> Fixture {
+    fixture_with(None).await
+}
+
+/// [`fixture`] with an `opencode` that runs `script`.
+async fn fixture_with(opencode: Option<&str>) -> Fixture {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
@@ -88,6 +103,11 @@ async fn fixture() -> Fixture {
     let program = fake.join("claude");
     std::fs::write(&program, FAKE_CLAUDE).unwrap();
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    if let Some(script) = opencode {
+        let program = fake.join("opencode");
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
     let db = common::TestDb::migrated().await;
     else_api::db::installation::setup(&db.pool).await.unwrap();
     let path = |name: &str| root.join(name).display().to_string();
@@ -101,7 +121,7 @@ async fn fixture() -> Fixture {
         ("ELSE_GROK_BIN".into(), path("missing/grok")),
         ("ELSE_CURSOR_BIN".into(), path("missing/cursor-agent")),
         ("ELSE_ANTIGRAVITY_BIN".into(), path("missing/agy")),
-        ("ELSE_OPENCODE_BIN".into(), path("missing/opencode")),
+        ("ELSE_OPENCODE_BIN".into(), path("fake/opencode")),
     ])))
     .unwrap();
     let key = Arc::new(SecretKey::parse(common::SECRET_KEY).unwrap());
@@ -500,4 +520,152 @@ async fn a_connection_test_tries_the_operators_cross_family_model() {
     let fallback = tested(&f, &f.gateway, "gpt").await;
     assert_eq!(fallback["outcome"], "connected", "{fallback}");
     assert!(launched(&f.fake).contains(&"ARG=gpt-routed-1".to_owned()));
+}
+
+/// Claude through the gateway, as the server's default with a bot of its own.
+async fn claude_is_the_default(f: &Fixture) {
+    let saved = f
+        .app
+        .owner(
+            "PUT",
+            "/v1/settings/provider-access/claude",
+            Some(json!({ "expected_revision": 0, "mode": "proxy",
+                         "proxy": proxy(&f.gateway, "proxy") })),
+        )
+        .await;
+    assert_eq!(saved.body["available"], true, "{}", saved.body);
+    assert_eq!(saved.body["switch"], "on");
+    let chosen = make_default(f, "claude", "claude-opus-5-5").await;
+    assert_eq!(chosen.status, StatusCode::OK, "{}", chosen.body);
+}
+
+async fn make_default(f: &Fixture, provider: &str, model: &str) -> common::Reply {
+    f.app
+        .owner(
+            "PUT",
+            "/v1/settings/defaults",
+            Some(json!({ "provider_id": provider, "model": model,
+                         "reasoning_effort": "medium", "service_tier": "default" })),
+        )
+        .await
+}
+
+async fn switch(f: &Fixture, provider: &str, revision: i64, to: &str) -> common::Reply {
+    f.app
+        .owner(
+            "PUT",
+            &format!("/v1/settings/provider-access/{provider}/switch"),
+            Some(json!({ "expected_revision": revision, "switch": to })),
+        )
+        .await
+}
+
+async fn default_provider(f: &Fixture) -> Value {
+    f.app.owner("GET", "/v1/settings/defaults", None).await.body["defaults"]["provider_id"].clone()
+}
+
+/// Turning off the default provider moves the default to one that runs,
+/// stops new work on it, and keeps its gateway for when it is on again.
+#[tokio::test]
+async fn turning_off_the_default_provider_moves_the_default() {
+    let f = fixture_with(Some(FAKE_OPENCODE)).await;
+    claude_is_the_default(&f).await;
+    let bot = f.app.main_bot().await;
+
+    let stale = switch(&f, "claude", 0, "off").await;
+    assert_eq!(stale.status, StatusCode::CONFLICT, "{}", stale.body);
+    assert_eq!(stale.body["error"]["code"], "revision_conflict");
+    assert_eq!(
+        default_provider(&f).await,
+        "claude",
+        "a refusal moves nothing"
+    );
+
+    let off = switch(&f, "claude", 1, "off").await;
+    assert_eq!(off.status, StatusCode::OK, "{}", off.body);
+    assert_eq!(off.body["switch"], "off");
+    assert_eq!(off.body["revision"], 2);
+    assert_eq!(off.body["mode"], "proxy");
+    assert_eq!(off.body["proxy"]["base_url"], f.gateway);
+    assert_eq!(off.body["available"], false);
+    assert_eq!(
+        off.body["unavailable_reason"],
+        "Claude is turned off in Settings → Providers."
+    );
+    let defaults = f.app.owner("GET", "/v1/settings/defaults", None).await;
+    assert_eq!(
+        defaults.body["defaults"],
+        json!({ "provider_id": "opencode", "model": "opencode/big-pickle",
+                "reasoning_effort": "medium", "service_tier": "default" })
+    );
+    let caps = f.app.owner("GET", "/v1/capabilities", None).await;
+    let claude = caps.body["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "claude")
+        .unwrap();
+    assert_eq!(claude["switch"], "off");
+
+    let refused = f
+        .app
+        .send(&bot, uuid::Uuid::new_v4(), "hello", Some("claude"))
+        .await;
+    assert_eq!(
+        refused.status,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "{}",
+        refused.body
+    );
+    let refused = make_default(&f, "claude", "claude-opus-5-5").await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    assert_eq!(refused.body["error"]["code"], "provider_off");
+    assert_eq!(default_provider(&f).await, "opencode");
+
+    let retried = switch(&f, "claude", 1, "off").await;
+    assert_eq!(retried.status, StatusCode::OK, "{}", retried.body);
+    assert_eq!(retried.body["revision"], 2, "a retry changes nothing");
+    let kept = f
+        .app
+        .owner(
+            "PUT",
+            "/v1/settings/provider-access/claude",
+            Some(json!({ "expected_revision": 2, "mode": "proxy",
+                         "proxy": proxy(&f.gateway, "gpt") })),
+        )
+        .await;
+    assert_eq!(kept.body["switch"], "off", "{}", kept.body);
+    assert_eq!(kept.body["available"], false);
+
+    let on = switch(&f, "claude", 3, "on").await;
+    assert_eq!(on.status, StatusCode::OK, "{}", on.body);
+    assert_eq!(on.body["switch"], "on");
+    assert_eq!(on.body["available"], true, "{}", on.body);
+    assert_eq!(default_provider(&f).await, "opencode", "the default stays");
+}
+
+/// The default provider stays on while nothing can replace it; another
+/// provider turns off without touching the default.
+#[tokio::test]
+async fn the_only_available_default_provider_stays_on() {
+    let f = fixture().await;
+    claude_is_the_default(&f).await;
+
+    let refused = switch(&f, "claude", 1, "off").await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    assert_eq!(refused.body["error"]["code"], "no_replacement");
+    let list = f
+        .app
+        .owner("GET", "/v1/settings/provider-access", None)
+        .await;
+    let claude = card(&list.body, "claude");
+    assert_eq!(claude["switch"], "on");
+    assert_eq!(claude["revision"], 1);
+    assert_eq!(claude["available"], true);
+
+    let other = switch(&f, "codex", 0, "off").await;
+    assert_eq!(other.status, StatusCode::OK, "{}", other.body);
+    assert_eq!(other.body["switch"], "off");
+    assert_eq!(other.body["mode"], "direct");
+    assert_eq!(default_provider(&f).await, "claude");
 }

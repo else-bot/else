@@ -3,7 +3,9 @@ mod view;
 pub(super) use view::monogram;
 
 use super::{models::Overrides, *};
-use else_wire::provider_access::{Mode, ProviderAccess, Proxy, Save, Test, Tested};
+use else_wire::provider_access::{
+    Mode, ProviderAccess, Proxy, Save, SetSwitch, Switch, Test, Tested,
+};
 use gpui_kit::component::IndexPath;
 use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
 use gpui_kit::component::select::{SelectEvent, SelectState};
@@ -185,6 +187,8 @@ enum Status {
     Idle,
     Testing { _task: Task<()> },
     Saving { _task: Task<()> },
+    Switching { to: Switch, _task: Task<()> },
+    SwitchFailed(String),
     Reloading { _task: Task<()> },
     Tested(Tested),
     TestFailed(String),
@@ -195,10 +199,52 @@ enum Status {
     ReloadFailed(String),
 }
 
+/// What a provider's row and badge say about it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Health {
+    Off,
+    Available,
+    Unavailable,
+}
+
+impl Health {
+    fn of(saved: &ProviderAccess) -> Self {
+        match (saved.switch, saved.available) {
+            (Some(Switch::Off), _) => Self::Off,
+            (_, true) => Self::Available,
+            (_, false) => Self::Unavailable,
+        }
+    }
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Available => "Available",
+            Self::Unavailable => "Unavailable",
+        }
+    }
+
+    pub(super) fn color(self, cx: &App) -> Hsla {
+        let theme = cx.theme();
+        match self {
+            Self::Off => theme.muted_foreground,
+            Self::Available => theme.success,
+            Self::Unavailable => theme.danger,
+        }
+    }
+}
+
+/// The server saved a change to this provider, which may have changed its
+/// models or the server's default.
+pub(super) struct Changed;
+
+impl EventEmitter<Changed> for Card {}
+
 pub(super) struct Summary {
+    pub provider: String,
     pub label: SharedString,
     pub route: SharedString,
-    pub available: bool,
+    pub health: Health,
     pub dirty: bool,
 }
 
@@ -252,7 +298,8 @@ impl Card {
         Summary {
             label: self.saved.label.clone().into(),
             route: route.into(),
-            available: self.saved.available,
+            provider: self.saved.provider.clone(),
+            health: Health::of(&self.saved),
             dirty: self
                 .form
                 .as_ref()
@@ -277,7 +324,10 @@ impl Card {
     fn busy(&self) -> bool {
         matches!(
             self.status,
-            Status::Saving { .. } | Status::Testing { .. } | Status::Reloading { .. }
+            Status::Saving { .. }
+                | Status::Switching { .. }
+                | Status::Testing { .. }
+                | Status::Reloading { .. }
         )
     }
 
@@ -288,7 +338,7 @@ impl Card {
     fn edited(&mut self, connection_changed: bool, cx: &mut Context<Self>) {
         if matches!(
             self.status,
-            Status::Saved | Status::SaveFailed(_) | Status::Reloaded
+            Status::Saved | Status::SaveFailed(_) | Status::SwitchFailed(_) | Status::Reloaded
         ) || (connection_changed
             && matches!(self.status, Status::Tested(_) | Status::TestFailed(_)))
         {
@@ -389,7 +439,10 @@ impl Card {
             let result = client.save_provider_access(provider, request).await;
             let _ = this.update_in(cx, |card, window, cx| {
                 match result {
-                    Ok(saved) => card.replace(saved, Status::Saved, window, cx),
+                    Ok(saved) => {
+                        card.replace(saved, Status::Saved, window, cx);
+                        cx.emit(Changed);
+                    }
                     Err(error) if error.code() == Some("revision_conflict") => {
                         card.reload(window, cx)
                     }
@@ -402,6 +455,48 @@ impl Card {
             });
         });
         self.status = Status::Saving { _task: task };
+        cx.notify();
+    }
+
+    /// Turns the provider on or off at once, keeping an unsaved draft. A
+    /// repeat after an unconfirmed switch is safe: the server answers it
+    /// with the switch that landed.
+    fn set_switch(&mut self, to: Switch, window: &mut Window, cx: &mut Context<Self>) {
+        if self.locked() {
+            return;
+        }
+        let client = self.client.clone();
+        let provider = self.saved.provider.clone();
+        let request = SetSwitch {
+            expected_revision: self.saved.revision,
+            switch: to,
+        };
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let result = client.switch_provider(provider, request).await;
+            let _ = this.update_in(cx, |card, window, cx| {
+                match result {
+                    Ok(saved) => {
+                        let draft = card
+                            .form
+                            .as_ref()
+                            .is_some_and(|form| form.dirty(&card.saved, cx));
+                        if draft {
+                            card.saved = saved;
+                            card.status = Status::Idle;
+                        } else {
+                            card.replace(saved, Status::Idle, window, cx);
+                        }
+                        cx.emit(Changed);
+                    }
+                    Err(error) if error.code() == Some("revision_conflict") => {
+                        card.reload(window, cx)
+                    }
+                    Err(error) => card.status = Status::SwitchFailed(error.to_string()),
+                }
+                cx.notify();
+            });
+        });
+        self.status = Status::Switching { to, _task: task };
         cx.notify();
     }
 

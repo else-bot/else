@@ -1,5 +1,5 @@
 use super::*;
-use crate::controls::{field_style, text_field};
+use crate::controls::{field_style, text_field, toggle};
 use crate::panel_kit::group_title;
 use else_wire::provider_access::Outcome;
 use gpui_kit::assets::IconName;
@@ -72,12 +72,8 @@ fn section(title: &'static str) -> Div {
     )
 }
 
-fn status_badge(available: bool, theme: &Theme) -> Div {
-    let color = if available {
-        theme.success
-    } else {
-        theme.danger
-    };
+fn status_badge(health: Health, cx: &App) -> Div {
+    let color = health.color(cx);
     h_flex()
         .flex_none()
         .gap_1p5()
@@ -91,11 +87,21 @@ fn status_badge(available: bool, theme: &Theme) -> Div {
         .text_xs()
         .text_color(color)
         .child(div().size(px(6.)).rounded_full().bg(color))
-        .child(if available {
-            "Available"
-        } else {
-            "Unavailable"
-        })
+        .child(health.label())
+}
+
+/// What stops while a provider is off.
+fn off_note(saved: &ProviderAccess) -> String {
+    let label = &saved.label;
+    let bots = format!(
+        "Bots and routines with their own {label} model can't run until you turn {label} on or \
+         choose another model for them."
+    );
+    if saved.provider == "codex" {
+        format!("{bots} Codex also summarizes bot memory, which waits while it is off.")
+    } else {
+        bots
+    }
 }
 
 fn mode_description(mode: Mode) -> &'static str {
@@ -108,6 +114,7 @@ fn mode_description(mode: Mode) -> &'static str {
 impl Render for Card {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        let health = Health::of(&self.saved);
         let header = h_flex()
             .gap_3()
             .items_center()
@@ -122,7 +129,19 @@ impl Render for Card {
                         theme.muted_foreground,
                     )),
             )
-            .child(status_badge(self.saved.available, &theme));
+            .child(status_badge(health, cx))
+            .children(self.saved.switch.map(|saved| {
+                let shown = match &self.status {
+                    Status::Switching { to, .. } => *to,
+                    _ => saved,
+                };
+                toggle("provider-switch", shown == Switch::On, self.locked(), cx)
+                    .accessibility_label(format!("Use {}", self.saved.label))
+                    .on_click(cx.listener(|card, on: &bool, window, cx| {
+                        let to = if *on { Switch::On } else { Switch::Off };
+                        card.set_switch(to, window, cx);
+                    }))
+            }));
         let mut pane = v_flex()
             .id(SharedString::from(format!(
                 "provider-access-{}",
@@ -138,9 +157,18 @@ impl Render for Card {
                 self.saved
                     .unavailable_reason
                     .clone()
-                    .filter(|_| !self.saved.available),
+                    .filter(|_| health == Health::Unavailable),
                 |pane, reason| pane.child(note(reason, theme.warning)),
-            );
+            )
+            .when(health == Health::Off, |pane| {
+                pane.child(note(off_note(&self.saved), theme.muted_foreground))
+            });
+        if let Status::SwitchFailed(error) = &self.status {
+            pane = pane.child(note(
+                format!("Couldn't change {}. {error}", self.saved.label),
+                theme.warning,
+            ));
+        }
         let Some(form) = &self.form else {
             return pane.child(
                 section("Connection")

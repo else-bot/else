@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
 use else_wire::settings::{ProfileChoice, ProviderProfile};
-use sqlx::SqlitePool;
+use sqlx::{SqliteConnection, SqlitePool};
 
 use crate::app::providers::Profile;
 
@@ -155,4 +155,31 @@ pub async fn create(
     .fetch_optional(pool)
     .await?;
     Ok(record)
+}
+
+/// Save `provider_id`'s (validated) profile, whether or not it has one. An
+/// unchanged profile keeps its revision.
+pub(super) async fn put_in(
+    conn: &mut SqliteConnection,
+    provider_id: &str,
+    profile: &Profile,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO provider_profiles (provider_id, model, reasoning_effort, service_tier)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (provider_id) DO UPDATE SET
+             model = excluded.model, reasoning_effort = excluded.reasoning_effort,
+             service_tier = excluded.service_tier, revision = provider_profiles.revision + 1,
+             updated_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now')
+         WHERE provider_profiles.model <> excluded.model
+             OR provider_profiles.reasoning_effort <> excluded.reasoning_effort
+             OR provider_profiles.service_tier <> excluded.service_tier",
+    )
+    .bind(provider_id)
+    .bind(&profile.model)
+    .bind(&profile.reasoning_effort)
+    .bind(&profile.service_tier)
+    .execute(conn)
+    .await?;
+    Ok(())
 }

@@ -663,6 +663,17 @@ impl ElseApp {
         cx.notify();
     }
 
+    /// Reads the providers and the server's defaults again, such as after
+    /// Settings changed them, so every picker shows them.
+    pub(crate) fn reload_caps(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let client = self.client.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let caps = client.capabilities().await;
+            let _ = this.update_in(cx, |app, window, cx| app.apply_caps(caps, window, cx));
+        })
+        .detach();
+    }
+
     /// On a rejected owner token, marks the connection invalid; the views
     /// clear their credential forms and re-sync their cards when they see
     /// it. Returns whether `err` was that rejection, so the caller stops

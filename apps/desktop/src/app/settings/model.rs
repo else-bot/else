@@ -12,6 +12,7 @@ use crate::app::panel::{alert, item_name, meta, muted, note, section};
 use crate::controls::{Control as _, Scale, Tier};
 use crate::profile_picker::ProfilePicker;
 use else_client::request::Request;
+use else_wire::settings::FAST_TIER;
 use else_wire::settings::ModelInfo;
 use else_wire::settings::ProfileChoice;
 use else_wire::settings::effort_label;
@@ -381,6 +382,48 @@ impl ElseApp {
         ProfilePicker::new(caps, initial)
             .with_new(new)
             .with_recheck(recheck)
+    }
+
+    /// The provider and model of bots without their own, if there is one.
+    pub(crate) fn defaults(&self) -> Option<&ProfileChoice> {
+        self.caps.as_ref()?.defaults.as_ref()
+    }
+
+    /// [`Self::defaults`] as people read it.
+    pub(crate) fn defaults_label(&self) -> Option<String> {
+        let caps = self.caps.as_deref();
+        let choice = self.defaults()?;
+        let fast = if choice.service_tier == FAST_TIER {
+            " · Fast"
+        } else {
+            ""
+        };
+        Some(format!(
+            "{} · {} · {}{fast}",
+            provider_label(caps, &choice.provider_id),
+            model_name(caps, choice),
+            effort_label(&choice.reasoning_effort)
+        ))
+    }
+
+    /// A picker that opens on the server's defaults, once the providers
+    /// are loaded.
+    pub(crate) fn defaults_picker(&mut self, cx: &mut Context<Self>) -> Option<ProfilePicker> {
+        let caps = self.caps.clone()?;
+        Some(self.profile_picker(&caps, caps.defaults.as_ref(), cx))
+    }
+
+    /// Shows defaults the server just saved until the providers are read
+    /// again.
+    pub(crate) fn saved_defaults(
+        &mut self,
+        defaults: Option<ProfileChoice>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(caps) = &mut self.caps {
+            Arc::make_mut(caps).defaults = defaults;
+            cx.notify();
+        }
     }
 
     /// Check provider `id`'s CLI again on the server, such as after the
