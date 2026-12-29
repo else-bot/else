@@ -18,8 +18,25 @@ fn scope(choice: &QuestionChoice, question: &Question, bot: &str) -> (String, St
     match choice.id.as_str() {
         APPROVE => (
             "Just this once".into(),
-            "Covers exactly this action.".into(),
+            if question.rule_update().is_some() {
+                "Saves this exact rule change once.".into()
+            } else {
+                "Covers exactly this action.".into()
+            },
         ),
+        APPROVE_RULES => match question.rule_update() {
+            Some(rule) => (
+                format!("Always allow rules from {}", rule.from_bot_name),
+                format!(
+                    "Later rule changes {} passes to {} save without a card. You still see each change with Undo.",
+                    rule.from_bot_name, rule.bot_name
+                ),
+            ),
+            None => (
+                choice.label.clone(),
+                format!("Later rule changes passed on by that bot save without a card for {bot}."),
+            ),
+        },
         APPROVE_TASK
             if question.action.as_ref().and_then(QuestionAction::tool)
                 == Some("computer_resize") =>
@@ -134,6 +151,7 @@ impl ConversationView {
                     .as_ref()
                     .and_then(QuestionAnswer::single)
                     .is_some_and(|answer| answer != DENY);
+            let rule = question.rule_update();
             let mut card = v_flex()
                 .w_full()
                 .rounded(theme.radius_lg)
@@ -147,44 +165,68 @@ impl ConversationView {
                         expanded,
                         &theme,
                     )
-                    .when(expanded && question.context.is_some(), |button| {
-                        button.rounded_b(px(0.))
-                    })
+                    .when(
+                        expanded && (rule.is_some() || question.context.is_some()),
+                        |button| button.rounded_b(px(0.)),
+                    )
                     .on_click(cx.listener(move |app, _, _, cx| {
                         app.toggle_question_details(id, cx);
                     })),
                 );
-            if expanded && let Some(context) = &question.context {
-                card = card.child(
-                    div().w_full().px_4().pb_4().child(
-                        self.formatted_context(
-                            id,
-                            Extent::Whole,
-                            theme.foreground,
-                            theme.background,
-                            cx,
-                        )
-                        .unwrap_or_else(|| {
-                            super::super::action_card::body_text(context.clone()).into_any_element()
-                        }),
-                    ),
-                );
+            if expanded {
+                if let Some(rule) = rule {
+                    card = card.child(
+                        v_flex()
+                            .w_full()
+                            .px_4()
+                            .pb_4()
+                            .gap_2()
+                            .child(note(format!(
+                                "Passed on by {} (not verified as your words): \u{201c}{}\u{201d}",
+                                rule.from_bot_name, rule.relayed_words
+                            )))
+                            .child(super::super::rules::diff_block(&rule.diff, cx)),
+                    );
+                } else if let Some(context) = &question.context {
+                    card = card.child(
+                        div().w_full().px_4().pb_4().child(
+                            self.formatted_context(
+                                id,
+                                Extent::Whole,
+                                theme.foreground,
+                                theme.background,
+                                cx,
+                            )
+                            .unwrap_or_else(|| {
+                                super::super::action_card::body_text(context.clone())
+                                    .into_any_element()
+                            }),
+                        ),
+                    );
+                }
             }
             return card.into_any_element();
         }
         let locked = submit.is_some_and(QuestionForm::locks) || !self.inputs.connected;
         let destructive = question.kind == QuestionKind::Destructive;
         let attachments = question.mail_attachments();
+        let rule = question.rule_update();
         let icon = if destructive {
             IconName::TriangleAlert
-        } else if attachments.is_some() {
+        } else if attachments.is_some() || rule.is_some() {
             IconName::FileText
         } else {
             IconName::Send
         };
         let deletion = question.bot_deletion();
         let mut source = Vec::new();
-        if let Some(scope) = question.task_scope() {
+        if let Some(rule) = rule {
+            source.extend([
+                rule.bot_name.clone(),
+                format!("asked by {}", rule.from_bot_name),
+                rule.section.clone(),
+            ]);
+        } else if let Some(scope) = question.task_scope() {
             source.extend([scope.task.clone(), scope.target.clone()]);
         } else if let Some((integration, tool)) = question.mcp_tool_scope() {
             source.extend([integration.to_owned(), tool.to_owned()]);
@@ -270,7 +312,23 @@ impl ConversationView {
             }
             card = card.child(files);
         }
-        if let Some(context) = question.context.as_ref().filter(|_| attachments.is_none()) {
+        if let Some(rule) = rule {
+            card = card.child(
+                v_flex()
+                    .w_full()
+                    .gap_2()
+                    .child(note(format!(
+                        "Passed on by {} (not verified as your words): \u{201c}{}\u{201d}",
+                        rule.from_bot_name, rule.relayed_words
+                    )))
+                    .child(super::super::rules::diff_block(&rule.diff, cx)),
+            );
+        }
+        if let Some(context) = question
+            .context
+            .as_ref()
+            .filter(|_| attachments.is_none() && rule.is_none())
+        {
             let short = preview(context);
             let (shown, extent) = match (&short, expanded) {
                 (Some(short), false) => (short.clone(), Extent::Preview),
@@ -394,8 +452,14 @@ impl ConversationView {
                 _ if attachments.is_some() => {
                     "Lets the bot read and search only these files. Sending a new message skips this."
                 }
+                Some(APPROVE) | None if rule.is_some() => {
+                    "Saves this exact rule change once. Sending a new message skips this."
+                }
                 Some(APPROVE) | None => {
                     "Covers exactly this action, once. Sending a new message skips this."
+                }
+                Some(APPROVE_RULES) => {
+                    "Saves this rule and skips future cards for rule changes from this bot. Replying \"Always allow\" also chooses this."
                 }
                 Some(APPROVE_ROUTINE) => {
                     "Covers this routine until its task changes. Replying \"Always allow\" also chooses this."
@@ -409,10 +473,11 @@ impl ConversationView {
             },
         );
         if question.choices.iter().any(|c| c.id == DENY) {
+            let deny_label = if rule.is_some() { "Decline" } else { "Deny" };
             footer = footer.child(
                 Button::new(SharedString::from(format!("question-{id}-{DENY}")))
                     .control(Tier::Secondary, Scale::Compact, locked, cx)
-                    .label(sending(DENY).unwrap_or("Deny"))
+                    .label(sending(DENY).unwrap_or(deny_label))
                     .on_click(cx.listener(move |app, _, window, cx| {
                         app.answer_question(id, QuestionAnswer::Single(DENY.into()), window, cx)
                     })),
@@ -423,6 +488,7 @@ impl ConversationView {
                 (Some(state), _) => state.into(),
                 (None, Some(deletion)) => format!("Delete {}", deletion.name).into(),
                 (None, None) if choice.id == APPROVE => "Approve once".into(),
+                (None, None) if choice.id == APPROVE_RULES => "Always approve".into(),
                 (None, None) => "Always allow".into(),
             };
             let choice_id = choice.id.clone();

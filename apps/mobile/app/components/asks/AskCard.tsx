@@ -94,6 +94,30 @@ function QuestionCard(props: { bot: string; ask: AskItem }) {
     <Frame>
       <Eyebrow label={ask().eyebrow} />
       <Title text={ask().title} />
+      <If when={question().ruleUpdate}>
+        {(rule) => (
+          <View class="gap-2">
+            <Text class="text-[13px] leading-[18px] text-muted-foreground">
+              {`Passed on by ${rule().fromBotName} (not verified as your words): "${rule().relayedWords}"`}
+            </Text>
+            <View class="rounded-[10px] bg-muted p-3">
+              {rule().diff.map((line) => (
+                <Text
+                  class={`font-mono text-[13px] leading-[18px] ${
+                    line.op === "add"
+                      ? "text-success"
+                      : line.op === "remove"
+                        ? "text-destructive"
+                        : "text-muted-foreground"
+                  }`}
+                >
+                  {`${line.op === "add" ? "+" : line.op === "remove" ? "-" : " "} ${line.text}`}
+                </Text>
+              ))}
+            </View>
+          </View>
+        )}
+      </If>
       <If when={question().context}>
         {(context) => <Text class="text-[15px] leading-5 text-muted-foreground">{context()}</Text>}
       </If>

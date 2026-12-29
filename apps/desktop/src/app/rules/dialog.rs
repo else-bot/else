@@ -81,7 +81,7 @@ fn rule_line(line: &str, cx: &App) -> StyledText {
     StyledText::new(text).with_highlights(highlights)
 }
 
-fn diff_block(diff: &[DiffLine], cx: &App) -> Div {
+pub(in crate::app) fn diff_block(diff: &[DiffLine], cx: &App) -> Div {
     let theme = cx.theme();
     // The same surface and radius as a code block in the transcript, with
     // 12 px of padding on every side and 12.5 px mono at 1.6 line height.
@@ -149,13 +149,22 @@ const BODY_MAX: f32 = 380.;
 /// diff leaves no dead space under it.
 const BODY_MIN: f32 = 120.;
 
-fn quote(words: &str, cx: &App) -> Div {
+fn quote(version: &RulesVersion, cx: &App) -> Div {
     let theme = cx.theme();
+    let text = if version.author == RuleAuthor::Owner
+        || version
+            .owner_words
+            .starts_with("Allowed automatically from ")
+    {
+        version.owner_words.clone()
+    } else {
+        format!("From your message: \u{201c}{}\u{201d}", version.owner_words)
+    };
     div()
         .w_full()
         .text_sm()
         .text_color(theme.muted_foreground)
-        .child(format!("From your message: \u{201c}{words}\u{201d}"))
+        .child(text)
 }
 
 impl ElseApp {
@@ -653,7 +662,7 @@ impl ElseApp {
                 )
             })
             .when(!picked.owner_words.is_empty(), |col| {
-                col.child(quote(&picked.owner_words, cx))
+                col.child(quote(picked, cx))
             })
             .child(diff_block(&picked.diff, cx));
         // The divider runs the body's full height, however short the diff.

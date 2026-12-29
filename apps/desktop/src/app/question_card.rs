@@ -26,7 +26,9 @@ use super::card_markdown::{self, CardText};
 use super::message_row::CardPlacement;
 use super::{ElseApp, RowKey};
 use crate::api::ClientError;
-use crate::model::{APPROVE, APPROVE_FOREVER, APPROVE_ROUTINE, APPROVE_TASK, APPROVE_TOOL, DENY};
+use crate::model::{
+    APPROVE, APPROVE_FOREVER, APPROVE_ROUTINE, APPROVE_RULES, APPROVE_TASK, APPROVE_TOOL, DENY,
+};
 use else_client::request::{Request, Settle};
 
 mod approval;
@@ -104,6 +106,13 @@ fn decision(question: &Question, bot_name: &str) -> String {
                 || "Approved. This task and action type are allowed in future chats and scheduled routine runs of this bot.".into(),
                 |scope| format!("Always allowed for this bot: {} on {}.", scope.task, scope.target),
             ),
+            (true, Some(APPROVE_RULES)) => question.rule_update().map_or_else(
+                || format!("Approved, and rule changes passed on by that bot are always allowed for {bot_name}."),
+                |rule| format!(
+                    "Approved, and rule changes passed on by {} are always allowed for {}.",
+                    rule.from_bot_name, rule.bot_name
+                ),
+            ),
             (true, Some(DENY)) => "Denied.".into(),
             _ => format!(
                 "You chose {}.",
@@ -162,6 +171,9 @@ impl ConversationView {
     pub(super) fn sync_card_contexts(&mut self, cx: &mut Context<Self>) {
         let mut wanted = Vec::new();
         for question in self.conversation.iter().flat_map(|c| c.questions()) {
+            if question.rule_update().is_some() {
+                continue;
+            }
             let Some(context) = &question.context else {
                 continue;
             };
@@ -270,7 +282,9 @@ impl ConversationView {
             .and_then(|card| card.submit.as_mut())
             .map_or(Settle::Stale, |submit| {
                 submit.state.settle_as(attempt, &result, |err| match err {
-                    ClientError::Api { code, message, .. } if code == "routine_changed" => {
+                    ClientError::Api { code, message, .. }
+                        if code == "routine_changed" || code == "rule_changed" =>
+                    {
                         message.clone()
                     }
                     ClientError::Api { status: 409, .. } => {
@@ -808,5 +822,38 @@ mod tests {
                 "Always allowed for this bot: tickets · create_ticket for this action type."
             );
         }
+    }
+
+    #[test]
+    fn rule_approval_names_both_bots_and_its_standing_scope() {
+        let mut card = question(
+            QuestionKind::External,
+            QuestionStatus::Answered,
+            Some(crate::model::APPROVE_RULES),
+        );
+        card.action = Some(
+            serde_json::from_value(serde_json::json!({
+                "rule_update": {
+                    "bot_id": Uuid::nil(),
+                    "bot_name": "Scout",
+                    "from_bot_id": Uuid::from_u128(2),
+                    "from_bot_name": "Main",
+                    "section": "DM cap",
+                    "content": "Do: at most 3 per run.",
+                    "change": "added",
+                    "diff": [
+                        { "op": "add", "text": "## DM cap" },
+                        { "op": "add", "text": "Do: at most 3 per run." }
+                    ],
+                    "relayed_words": "Owner said cap DMs at 3 per run."
+                }
+            }))
+            .unwrap(),
+        );
+        assert_eq!(card.rule_update().unwrap().from_bot_name, "Main");
+        assert_eq!(
+            outcome(&card, "Scout"),
+            "Approved, and rule changes passed on by Main are always allowed for Scout."
+        );
     }
 }
