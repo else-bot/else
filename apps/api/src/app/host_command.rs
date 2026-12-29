@@ -116,6 +116,34 @@ const MAX_DEPTH: u8 = 8;
 const FOREGROUND_SLEEP_LIMIT_SECS: f64 = 30.0;
 const FOR_LOOP_SLEEP_LIMIT_SECS: f64 = 5.0;
 
+const SUDO_WITH_ARG: &[&str] = &[
+    "-u",
+    "-g",
+    "-h",
+    "-p",
+    "-C",
+    "-D",
+    "-r",
+    "-t",
+    "-U",
+    "-T",
+    "--user",
+    "--group",
+    "--host",
+    "--prompt",
+    "--close-from",
+    "--chdir",
+    "--role",
+    "--type",
+    "--other-user",
+    "--command-timeout",
+];
+
+const SSH_WITH_ARG: &[&str] = &[
+    "-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-J", "-L", "-l", "-m", "-O", "-o", "-p", "-Q",
+    "-R", "-S", "-W", "-w", "-B",
+];
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LoopFrame {
     Unbounded,
@@ -124,12 +152,34 @@ enum LoopFrame {
     Read,
 }
 
+struct Heredoc {
+    body: String,
+    quoted: bool,
+}
+
+#[derive(Default)]
+struct WaitSimple {
+    words: Vec<String>,
+    substitutions: Vec<String>,
+    heredocs: Vec<Heredoc>,
+    background: bool,
+    piped: bool,
+}
+
+struct PendingHeredoc {
+    cmd_idx: usize,
+    delim: String,
+    quoted: bool,
+    strip_tabs: bool,
+}
+
 fn scan_wait(text: &str, depth: u8) -> Option<BlockingWait> {
     if depth > MAX_DEPTH {
         return None;
     }
     let mut loops: Vec<LoopFrame> = Vec::new();
-    for simple in lex(text) {
+    let commands = lex_for_wait(text);
+    for (idx, simple) in commands.iter().enumerate() {
         if simple.background {
             continue;
         }
@@ -170,15 +220,615 @@ fn scan_wait(text: &str, depth: u8) -> Option<BlockingWait> {
         if let Some(found) = check_wait(&simple.words, depth, in_loop) {
             return Some(found);
         }
-        for word in &simple.words {
-            if (word.contains("$(") || word.contains('`'))
-                && let Some(found) = scan_wait(word, depth + 1)
-            {
+        for sub in &simple.substitutions {
+            if let Some(found) = scan_wait(sub, depth + 1) {
                 return Some(found);
+            }
+        }
+        if !simple.heredocs.is_empty() {
+            let feeds_shell = executes_stdin(&simple.words, depth)
+                || (simple.piped
+                    && commands
+                        .get(idx + 1)
+                        .is_some_and(|next| executes_stdin(&next.words, depth)));
+            for heredoc in &simple.heredocs {
+                if feeds_shell {
+                    if let Some(found) = scan_wait(&heredoc.body, depth + 1) {
+                        return Some(found);
+                    }
+                } else if !heredoc.quoted {
+                    for sub in extract_unquoted_heredoc_subs(&heredoc.body) {
+                        if let Some(found) = scan_wait(&sub, depth + 1) {
+                            return Some(found);
+                        }
+                    }
+                }
             }
         }
     }
     None
+}
+
+fn executes_stdin(words: &[String], depth: u8) -> bool {
+    if depth >= MAX_DEPTH {
+        return false;
+    }
+    let Some(words) = command_words(words) else {
+        return false;
+    };
+    let name = program(&words[0]);
+    let args = &words[1..];
+    if leading_help_or_version(args) {
+        return false;
+    }
+    match name {
+        "sudo" => executes_stdin(after_options(args, SUDO_WITH_ARG), depth + 1),
+        "doas" => executes_stdin(after_options(args, &["-u", "-C"]), depth + 1),
+        "command" if args.first().is_some_and(|a| a == "-v" || a == "-V") => false,
+        "nohup" | "time" | "command" | "exec" | "builtin" | "setsid" | "unbuffer"
+        | "caffeinate" => executes_stdin(after_options(args, &[]), depth + 1),
+        "nice" | "chrt" | "taskset" => {
+            executes_stdin(after_options(args, &["-n", "-p"]), depth + 1)
+        }
+        "ionice" => executes_stdin(
+            after_options(args, &["-c", "-n", "-p", "-P", "-u"]),
+            depth + 1,
+        ),
+        "stdbuf" => executes_stdin(after_options(args, &["-i", "-o", "-e"]), depth + 1),
+        "timeout" => {
+            let rest = after_options(args, &["-s", "-k", "--signal", "--kill-after"]);
+            if rest
+                .first()
+                .and_then(|d| parse_sleep_seconds(d))
+                .is_some_and(|secs| secs < FOREGROUND_SLEEP_LIMIT_SECS)
+            {
+                return false;
+            }
+            executes_stdin(rest.get(1..).unwrap_or_default(), depth + 1)
+        }
+        "env" => {
+            let mut i = 0;
+            while i < args.len() {
+                let arg = &args[i];
+                if arg == "-S" || arg == "--split-string" {
+                    return false;
+                }
+                if matches!(arg.as_str(), "-u" | "-C" | "--unset" | "--chdir") {
+                    i += 2;
+                } else if is_option(arg) || assignment(arg) {
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            executes_stdin(args.get(i..).unwrap_or_default(), depth + 1)
+        }
+        "sh" | "bash" | "zsh" | "dash" | "ksh" | "ash" | "fish" => {
+            if has_flag(args, &['o'], &[], &['c'], &[]) {
+                return false;
+            }
+            if has_flag(args, &['o'], &[], &['s'], &[]) {
+                return true;
+            }
+            let pos = positionals(args, &['o'], &[], 1);
+            pos.is_empty() || pos == ["-"]
+        }
+        "busybox" => executes_stdin(args, depth + 1),
+        "su" => !args.iter().any(|a| a == "-c" || a == "--command"),
+        "ssh" => {
+            let rest = after_options(args, SSH_WITH_ARG);
+            let remote = rest.get(1..).unwrap_or_default();
+            if remote.is_empty() {
+                return true;
+            }
+            lex_for_wait(&remote.join(" "))
+                .iter()
+                .any(|cmd| executes_stdin(&cmd.words, depth + 1))
+        }
+        _ => false,
+    }
+}
+
+fn read_heredoc_delim(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+) -> Option<(String, bool, String)> {
+    let mut raw = String::new();
+    while chars.peek().is_some_and(|c| matches!(c, ' ' | '\t')) {
+        if let Some(c) = chars.next() {
+            raw.push(c);
+        }
+    }
+    let mut delim = String::new();
+    let mut was_quoted = false;
+    while let Some(&c) = chars.peek() {
+        if c.is_whitespace() || matches!(c, ';' | '|' | '&' | '(' | ')' | '<' | '>') {
+            break;
+        }
+        chars.next();
+        raw.push(c);
+        match c {
+            '\'' => {
+                was_quoted = true;
+                for c in chars.by_ref() {
+                    raw.push(c);
+                    if c == '\'' {
+                        break;
+                    }
+                    delim.push(c);
+                }
+            }
+            '"' => {
+                was_quoted = true;
+                while let Some(c) = chars.next() {
+                    raw.push(c);
+                    match c {
+                        '"' => break,
+                        '\\' => {
+                            if let Some(&escaped) = chars.peek()
+                                && matches!(escaped, '"' | '\\' | '$' | '`')
+                            {
+                                raw.push(escaped);
+                                delim.push(escaped);
+                                chars.next();
+                            } else {
+                                delim.push('\\');
+                            }
+                        }
+                        c => delim.push(c),
+                    }
+                }
+            }
+            '\\' => {
+                was_quoted = true;
+                if let Some(next) = chars.next() {
+                    raw.push(next);
+                    if next != '\n' {
+                        delim.push(next);
+                    }
+                }
+            }
+            c => delim.push(c),
+        }
+    }
+    (!delim.is_empty()).then_some((delim, was_quoted, raw))
+}
+
+fn read_heredoc_body(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    delim: &str,
+    strip_tabs: bool,
+) -> (String, String) {
+    let mut body = String::new();
+    let mut raw = String::new();
+    while chars.peek().is_some() {
+        let mut line = String::new();
+        let mut saw_newline = false;
+        for c in chars.by_ref() {
+            if c == '\n' {
+                saw_newline = true;
+                break;
+            }
+            line.push(c);
+        }
+        raw.push_str(&line);
+        if saw_newline {
+            raw.push('\n');
+        }
+        let trimmed = line.strip_suffix('\r').unwrap_or(&line);
+        let candidate = if strip_tabs {
+            trimmed.trim_start_matches('\t')
+        } else {
+            trimmed
+        };
+        if candidate == delim {
+            break;
+        }
+        body.push_str(&line);
+        if saw_newline {
+            body.push('\n');
+        }
+    }
+    (body, raw)
+}
+
+fn read_backtick_sub(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    in_double_quotes: bool,
+) -> String {
+    let mut out = String::new();
+    while let Some(c) = chars.next() {
+        match c {
+            '`' => break,
+            '\\' => {
+                if let Some(&next) = chars.peek()
+                    && (matches!(next, '$' | '`' | '\\') || (in_double_quotes && next == '"'))
+                {
+                    out.push(next);
+                    chars.next();
+                } else {
+                    out.push('\\');
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn read_dollar_sub(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> String {
+    let mut out = String::new();
+    let mut paren_depth: usize = 0;
+    let mut pending_heredocs: Vec<(String, bool)> = Vec::new();
+    let mut word_start = true;
+    while let Some(c) = chars.next() {
+        match c {
+            ')' if paren_depth == 0 => break,
+            ')' => {
+                paren_depth -= 1;
+                out.push(')');
+                word_start = false;
+            }
+            '(' => {
+                paren_depth += 1;
+                out.push('(');
+                word_start = true;
+            }
+            '\'' => {
+                out.push('\'');
+                for c in chars.by_ref() {
+                    out.push(c);
+                    if c == '\'' {
+                        break;
+                    }
+                }
+                word_start = false;
+            }
+            '"' => {
+                out.push('"');
+                while let Some(c) = chars.next() {
+                    out.push(c);
+                    match c {
+                        '"' => break,
+                        '\\' => {
+                            if let Some(next) = chars.next() {
+                                out.push(next);
+                            }
+                        }
+                        '$' if chars.peek() == Some(&'(') => {
+                            chars.next();
+                            out.push('(');
+                            let nested = read_dollar_sub(chars);
+                            out.push_str(&nested);
+                            out.push(')');
+                        }
+                        _ => {}
+                    }
+                }
+                word_start = false;
+            }
+            '\\' => {
+                out.push('\\');
+                if let Some(next) = chars.next() {
+                    out.push(next);
+                }
+                word_start = false;
+            }
+            '#' if word_start => {
+                out.push('#');
+                while chars.peek().is_some_and(|ch| *ch != '\n') {
+                    if let Some(ch) = chars.next() {
+                        out.push(ch);
+                    }
+                }
+            }
+            '<' if chars.peek() == Some(&'<') => {
+                chars.next();
+                out.push_str("<<");
+                if chars.peek() == Some(&'<') {
+                    chars.next();
+                    out.push('<');
+                } else {
+                    let strip_tabs = chars.peek() == Some(&'-');
+                    if strip_tabs {
+                        chars.next();
+                        out.push('-');
+                    }
+                    if let Some((delim, _, raw)) = read_heredoc_delim(chars) {
+                        out.push_str(&raw);
+                        pending_heredocs.push((delim, strip_tabs));
+                    }
+                }
+                word_start = true;
+            }
+            '\n' => {
+                out.push('\n');
+                for (delim, strip_tabs) in std::mem::take(&mut pending_heredocs) {
+                    let (_, raw) = read_heredoc_body(chars, &delim, strip_tabs);
+                    out.push_str(&raw);
+                }
+                word_start = true;
+            }
+            c => {
+                word_start = c.is_whitespace() || matches!(c, ';' | '|' | '&');
+                out.push(c);
+            }
+        }
+    }
+    out
+}
+
+fn extract_unquoted_heredoc_subs(body: &str) -> Vec<String> {
+    let mut subs = Vec::new();
+    let mut chars = body.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                if chars
+                    .peek()
+                    .is_some_and(|n| matches!(n, '$' | '`' | '\\' | '\n'))
+                {
+                    chars.next();
+                }
+            }
+            '$' if chars.peek() == Some(&'(') => {
+                let mut look = chars.clone();
+                look.next();
+                if look.peek() != Some(&'(') {
+                    chars.next();
+                    subs.push(read_dollar_sub(&mut chars));
+                }
+            }
+            '`' => {
+                subs.push(read_backtick_sub(&mut chars, false));
+            }
+            _ => {}
+        }
+    }
+    subs
+}
+
+/// Shell lexer for wait classification: respects single quotes (never
+/// scanning them for command substitutions), tracks double-quoted and
+/// unquoted `$(...)` / backtick substitutions, and attaches heredoc bodies
+/// to their owning commands instead of parsing them as shell lines.
+fn lex_for_wait(text: &str) -> Vec<WaitSimple> {
+    let mut commands: Vec<WaitSimple> = Vec::new();
+    let mut subshells: Vec<usize> = Vec::new();
+    let mut pending_heredocs: Vec<PendingHeredoc> = Vec::new();
+    let mut simple = WaitSimple::default();
+    let mut word = String::new();
+    let mut quoted = false;
+    let mut skip_next = false;
+    let mut chars = text.chars().peekable();
+
+    let finish_word =
+        |word: &mut String, quoted: &mut bool, skip_next: &mut bool, simple: &mut WaitSimple| {
+            if word.is_empty() && !*quoted {
+                return;
+            }
+            let taken = std::mem::take(word);
+            if !*skip_next {
+                simple.words.push(taken);
+            }
+            *skip_next = false;
+            *quoted = false;
+        };
+
+    let push_simple = |commands: &mut Vec<WaitSimple>,
+                       simple: &mut WaitSimple,
+                       pending_heredocs: &[PendingHeredoc]| {
+        let has_heredoc = pending_heredocs.iter().any(|h| h.cmd_idx == commands.len());
+        if !simple.words.is_empty() || !simple.substitutions.is_empty() || has_heredoc {
+            commands.push(std::mem::take(simple));
+        }
+    };
+
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => {
+                quoted = true;
+                for c in chars.by_ref() {
+                    if c == '\'' {
+                        break;
+                    }
+                    word.push(c);
+                }
+            }
+            '"' => {
+                quoted = true;
+                while let Some(c) = chars.next() {
+                    match c {
+                        '"' => break,
+                        '\\' => {
+                            if let Some(&escaped) = chars.peek()
+                                && matches!(escaped, '"' | '\\' | '$' | '`' | '\n')
+                            {
+                                chars.next();
+                                if escaped != '\n' {
+                                    word.push(escaped);
+                                }
+                            } else {
+                                word.push('\\');
+                            }
+                        }
+                        '$' if chars.peek() == Some(&'(') => {
+                            let mut look = chars.clone();
+                            look.next();
+                            if look.peek() == Some(&'(') {
+                                word.push('$');
+                            } else {
+                                chars.next();
+                                let sub = read_dollar_sub(&mut chars);
+                                word.push_str("$(");
+                                word.push_str(&sub);
+                                word.push(')');
+                                simple.substitutions.push(sub);
+                            }
+                        }
+                        '`' => {
+                            let sub = read_backtick_sub(&mut chars, true);
+                            word.push('`');
+                            word.push_str(&sub);
+                            word.push('`');
+                            simple.substitutions.push(sub);
+                        }
+                        c => word.push(c),
+                    }
+                }
+            }
+            '\\' => match chars.next() {
+                Some('\n') | None => {}
+                Some(c) => word.push(c),
+            },
+            '#' if word.is_empty() && !quoted => {
+                while chars.peek().is_some_and(|c| *c != '\n') {
+                    chars.next();
+                }
+            }
+            '>' => {
+                if !word.is_empty() && word.chars().all(|c| c.is_ascii_digit()) {
+                    word.clear();
+                }
+                finish_word(&mut word, &mut quoted, &mut skip_next, &mut simple);
+                while chars.peek().is_some_and(|c| matches!(c, '>' | '|')) {
+                    chars.next();
+                }
+                if chars.peek() == Some(&'&') {
+                    chars.next();
+                }
+                skip_next = true;
+            }
+            '<' => {
+                if !word.is_empty() && word.chars().all(|c| c.is_ascii_digit()) {
+                    word.clear();
+                }
+                finish_word(&mut word, &mut quoted, &mut skip_next, &mut simple);
+                if chars.peek() == Some(&'<') {
+                    chars.next();
+                    if chars.peek() == Some(&'<') {
+                        chars.next();
+                        skip_next = true;
+                    } else {
+                        let strip_tabs = chars.peek() == Some(&'-');
+                        if strip_tabs {
+                            chars.next();
+                        }
+                        if let Some((delim, was_quoted, _)) = read_heredoc_delim(&mut chars) {
+                            pending_heredocs.push(PendingHeredoc {
+                                cmd_idx: commands.len(),
+                                delim,
+                                quoted: was_quoted,
+                                strip_tabs,
+                            });
+                        }
+                        skip_next = false;
+                    }
+                } else {
+                    if chars.peek().is_some_and(|c| matches!(c, '&' | '>')) {
+                        chars.next();
+                    }
+                    skip_next = true;
+                }
+            }
+            '&' => {
+                finish_word(&mut word, &mut quoted, &mut skip_next, &mut simple);
+                if chars.peek() == Some(&'&') {
+                    chars.next();
+                } else {
+                    simple.background = true;
+                }
+                push_simple(&mut commands, &mut simple, &pending_heredocs);
+                skip_next = false;
+            }
+            '|' => {
+                finish_word(&mut word, &mut quoted, &mut skip_next, &mut simple);
+                if chars.peek() == Some(&'|') {
+                    chars.next();
+                } else {
+                    if chars.peek() == Some(&'&') {
+                        chars.next();
+                    }
+                    simple.piped = true;
+                }
+                push_simple(&mut commands, &mut simple, &pending_heredocs);
+                skip_next = false;
+            }
+            '(' => {
+                finish_word(&mut word, &mut quoted, &mut skip_next, &mut simple);
+                push_simple(&mut commands, &mut simple, &pending_heredocs);
+                subshells.push(commands.len());
+                skip_next = false;
+            }
+            ')' => {
+                finish_word(&mut word, &mut quoted, &mut skip_next, &mut simple);
+                push_simple(&mut commands, &mut simple, &pending_heredocs);
+                let start = subshells.pop();
+                while chars.peek().is_some_and(|ch| matches!(ch, ' ' | '\t')) {
+                    chars.next();
+                }
+                if chars.peek() == Some(&'&') {
+                    let mut look = chars.clone();
+                    look.next();
+                    if look.peek() != Some(&'&') {
+                        chars.next();
+                        if let Some(from) = start {
+                            for cmd in &mut commands[from..] {
+                                cmd.background = true;
+                            }
+                        }
+                    }
+                }
+                skip_next = false;
+            }
+            '\n' => {
+                finish_word(&mut word, &mut quoted, &mut skip_next, &mut simple);
+                push_simple(&mut commands, &mut simple, &pending_heredocs);
+                skip_next = false;
+                for h in std::mem::take(&mut pending_heredocs) {
+                    let (body, _) = read_heredoc_body(&mut chars, &h.delim, h.strip_tabs);
+                    if let Some(cmd) = commands.get_mut(h.cmd_idx) {
+                        cmd.heredocs.push(Heredoc {
+                            body,
+                            quoted: h.quoted,
+                        });
+                    }
+                }
+            }
+            ';' | '{' | '}' => {
+                finish_word(&mut word, &mut quoted, &mut skip_next, &mut simple);
+                push_simple(&mut commands, &mut simple, &pending_heredocs);
+                skip_next = false;
+            }
+            '`' => {
+                let sub = read_backtick_sub(&mut chars, false);
+                word.push('`');
+                word.push_str(&sub);
+                word.push('`');
+                simple.substitutions.push(sub);
+            }
+            '$' if chars.peek() == Some(&'(') => {
+                let mut look = chars.clone();
+                look.next();
+                if look.peek() == Some(&'(') {
+                    word.push('$');
+                } else {
+                    chars.next();
+                    let sub = read_dollar_sub(&mut chars);
+                    word.push_str("$(");
+                    word.push_str(&sub);
+                    word.push(')');
+                    simple.substitutions.push(sub);
+                }
+            }
+            c if c.is_whitespace() => {
+                finish_word(&mut word, &mut quoted, &mut skip_next, &mut simple);
+            }
+            c => word.push(c),
+        }
+    }
+    finish_word(&mut word, &mut quoted, &mut skip_next, &mut simple);
+    push_simple(&mut commands, &mut simple, &pending_heredocs);
+    commands
 }
 
 fn leading_help_or_version(args: &[String]) -> bool {
@@ -303,31 +953,7 @@ fn check_wait(words: &[String], depth: u8, in_loop: Option<LoopFrame>) -> Option
         return None;
     }
     match name {
-        "sudo" => inner(after_options(
-            args,
-            &[
-                "-u",
-                "-g",
-                "-h",
-                "-p",
-                "-C",
-                "-D",
-                "-r",
-                "-t",
-                "-U",
-                "-T",
-                "--user",
-                "--group",
-                "--host",
-                "--prompt",
-                "--close-from",
-                "--chdir",
-                "--role",
-                "--type",
-                "--other-user",
-                "--command-timeout",
-            ],
-        )),
+        "sudo" => inner(after_options(args, SUDO_WITH_ARG)),
         "doas" => inner(after_options(args, &["-u", "-C"])),
         "command" if args.first().is_some_and(|a| a == "-v" || a == "-V") => None,
         "nohup" | "time" | "command" | "exec" | "builtin" | "setsid" | "unbuffer"
@@ -386,13 +1012,7 @@ fn check_wait(words: &[String], depth: u8, in_loop: Option<LoopFrame>) -> Option
         }
         "eval" => script(&args.join(" ")),
         "ssh" => {
-            let rest = after_options(
-                args,
-                &[
-                    "-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-J", "-L", "-l", "-m", "-O",
-                    "-o", "-p", "-Q", "-R", "-S", "-W", "-w", "-B",
-                ],
-            );
+            let rest = after_options(args, SSH_WITH_ARG);
             let remote = rest.get(1..).unwrap_or_default();
             if remote.is_empty() {
                 return None;
@@ -1536,6 +2156,20 @@ mod tests {
             ("cargo watch -x test", "cargo watch"),
             ("npx vitest --watch", "npx --watch"),
             ("sleep 60 && (echo hi) &", "sleep 60"),
+            ("ssh box <<'EOF'\ngh run watch 5\nEOF", "gh run watch"),
+            ("ssh box <<'EOF'\nsleep 60\nEOF", "sleep 60"),
+            ("ssh box 'bash -s' <<'EOF'\nsleep 60\nEOF", "sleep 60"),
+            (
+                "bash <<'EOF'\nwhile true; do sleep 5; done\nEOF",
+                "poll loop",
+            ),
+            (
+                "sudo sh <<-EOF\n\twhile true; do sleep 5; done\nEOF",
+                "poll loop",
+            ),
+            ("cat <<'EOF' | sh\nsleep 60\nEOF", "sleep 60"),
+            ("cat <<EOF\n$(sleep 60)\nEOF", "sleep 60"),
+            ("echo \"`gh run watch 5`\"", "gh run watch"),
         ] {
             let found = classify_wait(command);
             assert_eq!(
@@ -1584,6 +2218,16 @@ mod tests {
             "while read url; do curl \"$url\"; sleep 5; done < urls.txt",
             "helm upgrade --install app ./chart --wait",
             "aws ecs describe-services --cluster prod",
+            "git commit -m \"$(cat <<'EOF'\nfix: stop polling\n\nwatch the queue instead of sleeping\nEOF\n)\"",
+            "git commit -m \"$(cat <<'EOF'\nfix(parser): handle ) in body\n\nwatch the queue instead of sleeping\nEOF\n)\"",
+            "gh pr create --title x --body 'Bots ran `gh pr checks 1 --watch` in the shell'",
+            "gh pr create --title x --body 'Bots ran $(sleep 60) in the shell'",
+            "gh pr create --body \"$(cat <<'EOF'\nReplaces `sleep 60` with a job.\nEOF\n)\"",
+            "cat > poll.sh <<'EOF'\nwhile true; do\n  curl -s x\n  sleep 60\ndone\nEOF",
+            "cat > poll.sh <<EOF\nwhile true; do\n  curl -s x\n  sleep 60\ndone\nEOF",
+            "ssh box 'cat > poll.sh' <<'EOF'\nwhile true; do\n  curl -s x\n  sleep 60\ndone\nEOF",
+            "echo \"\\$(sleep 60)\"",
+            "echo \"\\`sleep 60\\`\"",
         ] {
             assert_eq!(classify_wait(command), None, "{command}");
         }
