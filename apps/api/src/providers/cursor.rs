@@ -51,6 +51,7 @@ pub static DEFINITION: Definition = Definition {
     effort_note: " Cursor names the effort in the model ID, such as gpt-5.5-high.",
     tier_note: " Choose a model ID ending in -fast for its fast variant.",
     proxy: None,
+    steers_mid_turn: <protocol::Tracker as super::cli::attempt::Protocol>::STEERS_MID_TURN,
     build,
 };
 

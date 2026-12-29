@@ -51,6 +51,7 @@ pub static DEFINITION: Definition = Definition {
         family_hint: "Google models: IDs starting with gemini-.",
         url_hint: "The gateway's root, such as http://127.0.0.1:8317. Antigravity uses its OpenAI-compatible API.",
     }),
+    steers_mid_turn: <protocol::Tracker as super::cli::attempt::Protocol>::STEERS_MID_TURN,
     build,
 };
 

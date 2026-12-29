@@ -603,10 +603,10 @@ impl ElseApp {
             .filter(|_| bot.waiting().is_none())
             .and_then(|conversation| {
                 super::message_row::turn_status(
+                    conversation,
                     conversation.latest_unshown_turn()?,
                     bot.id,
                     &self.bots,
-                    conversation.routines(),
                     self.connection == Connection::Connected,
                     &app,
                     cx,

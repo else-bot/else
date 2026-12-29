@@ -336,18 +336,19 @@ impl Room {
         page.run(move || {
             let tick = signal(Utc::now());
             let generation = Rc::new(Cell::new(0u64));
-            let room_for_step = Rc::clone(&room);
-            let has_step = computed(move || {
-                room_for_step.chat.with(|chat| {
-                    chat.conversation()
-                        .and_then(conversation::active_step)
-                        .is_some()
+            let room_for_clock = Rc::clone(&room);
+            let needs_clock = computed(move || {
+                room_for_clock.chat.with(|chat| {
+                    chat.conversation().is_some_and(|conversation| {
+                        conversation::active_step(conversation).is_some()
+                            || conversation::needs_step_clock(conversation)
+                    })
                 })
             });
             effect(move || {
                 let next = generation.get().wrapping_add(1);
                 generation.set(next);
-                if !has_step.get() {
+                if !needs_clock.get() {
                     return;
                 }
                 tick.try_set(Utc::now());
@@ -373,13 +374,15 @@ impl Room {
                     let mut busy = false;
                     if let Some(conversation) = chat.conversation() {
                         let active_step = conversation::active_step(conversation);
-                        let now = if active_step.is_some() {
+                        let now = if active_step.is_some()
+                            || conversation::needs_step_clock(conversation)
+                        {
                             tick.get()
                         } else {
                             Utc::now()
                         };
                         lines.extend(
-                            conversation::rows(conversation)
+                            conversation::rows_at(conversation, now)
                                 .iter()
                                 .map(|row| line(row, &registry, &room)),
                         );

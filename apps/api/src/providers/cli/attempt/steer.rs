@@ -41,7 +41,7 @@ impl Steering {
         C: Channel,
         P: Protocol<Message = C::Message>,
     {
-        if *self == Self::Closed {
+        if *self == Self::Closed || !P::STEERS_MID_TURN {
             return;
         }
         for steer in sink.steers().await {

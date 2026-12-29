@@ -60,6 +60,7 @@ impl<P: Opens> Drop for Recording<P> {
 impl<P: Opens> Protocol for Recording<P> {
     type Message = P::Message;
     type Terminal = P::Terminal;
+    const STEERS_MID_TURN: bool = P::STEERS_MID_TURN;
 
     fn on(&mut self, message: &P::Message) -> Result<Vec<Event<P::Terminal>>, Violation> {
         let events = self.inner.on(message)?;

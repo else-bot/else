@@ -21,7 +21,7 @@ async fn park_unwound(
 ) -> Result<Vec<(Uuid, Uuid)>, sqlx::Error> {
     let parked: Vec<(Uuid, Uuid)> = sqlx::query_as(
         "UPDATE turns SET status = 'waiting', error_code = NULL, error_message = NULL,
-             effect_uncertain = true,
+             effect_uncertain = true, step_started_at = NULL,
              updated_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now')
          WHERE status = 'cancelling' AND error_code IS ?1 AND (?2 IS NULL OR id = ?2)
            AND ((SELECT coalesce(sum(h.pending), 0) FROM turn_holds h
@@ -54,7 +54,7 @@ async fn park_unwound(
 pub async fn recover_after_restart(pool: &SqlitePool) -> Result<(u64, u64), sqlx::Error> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let requeued: Vec<(Uuid, Uuid)> = sqlx::query_as(
-        "UPDATE turns SET status = 'queued', started_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now')
+        "UPDATE turns SET status = 'queued', started_at = NULL, step_started_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now')
          WHERE status = 'preparing'
            AND bot_id IN (SELECT id FROM bots WHERE status = 'active' AND NOT cancel_pending)
          RETURNING id, bot_id",

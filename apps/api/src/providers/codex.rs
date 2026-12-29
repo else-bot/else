@@ -77,6 +77,7 @@ pub static DEFINITION: Definition = Definition {
         family_hint: "OpenAI models: IDs starting with gpt-, chatgpt-, codex-, or o and a digit.",
         url_hint: "The gateway's root, such as http://127.0.0.1:8317. Codex uses its Responses API at /v1.",
     }),
+    steers_mid_turn: <policy::TurnEvents<'_> as super::cli::attempt::Protocol>::STEERS_MID_TURN,
     build,
 };
 

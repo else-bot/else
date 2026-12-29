@@ -51,6 +51,7 @@ pub static DEFINITION: Definition = Definition {
         family_hint: "xAI models: IDs starting with grok-.",
         url_hint: "The gateway's root, such as http://127.0.0.1:8317. Grok CLI uses its Chat Completions API at /v1.",
     }),
+    steers_mid_turn: <protocol::Tracker as super::cli::attempt::Protocol>::STEERS_MID_TURN,
     build,
 };
 

@@ -362,6 +362,7 @@ fn limit_windows(snapshot: &Value) -> Vec<LimitWindow> {
 impl Protocol for TurnEvents<'_> {
     type Message = Incoming;
     type Terminal = Completed;
+    const STEERS_MID_TURN: bool = true;
 
     fn on(&mut self, message: &Incoming) -> Result<Vec<Event<Completed>>, Violation> {
         let Some((method, params)) = self.thread.guard(message)? else {

@@ -695,6 +695,15 @@ impl SinkState {
                 .await;
         if let Err(err) = added {
             tracing::warn!(turn = %self.turn_id, error = %err, "recording a tool call failed");
+            return;
+        }
+        let publish_steer_step = crate::providers::definitions::steers_mid_turn(&self.provider_id);
+        if !self.fenced
+            && let Err(err) =
+                lifecycle::record_step(&self.pool, self.bot_id, self.turn_id, publish_steer_step)
+                    .await
+        {
+            tracing::warn!(turn = %self.turn_id, error = %err, "recording step timing failed");
         }
     }
 

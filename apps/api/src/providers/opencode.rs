@@ -46,6 +46,7 @@ pub static DEFINITION: Definition = Definition {
                   OpenCode lists for it.",
     tier_note: "",
     proxy: None,
+    steers_mid_turn: <protocol::Tracker as super::cli::attempt::Protocol>::STEERS_MID_TURN,
     build,
 };
 

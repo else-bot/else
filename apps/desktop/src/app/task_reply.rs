@@ -35,7 +35,7 @@ impl ConversationView {
         let working = task.state == ReplyState::Working;
         let complete = task.state == ReplyState::Complete;
         let now = Utc::now();
-        let (status, error) = super::message_row::turn_label(turn);
+        let (status, error) = task.status_label(conversation, now)?;
         let title = bot.map_or_else(|| "Task".to_owned(), |bot| bot.name.clone());
         let (working_detail, show_turn_elapsed) = match task.working_line(now) {
             WorkingLine::Step(step) => (step, false),

@@ -226,10 +226,10 @@ impl ConversationView {
 
     fn render_turn_status(&self, turn: &Turn, cx: &App) -> Option<Div> {
         turn_status(
+            self.conversation.as_ref()?,
             turn,
             self.bot_id,
             &self.inputs.bots,
-            self.routines(),
             self.inputs.connected,
             &self.app,
             cx,
@@ -561,15 +561,16 @@ impl ConversationView {
 /// A turn's status line: the bot at work, or how the turn ended, with what
 /// the owner can do about a failure.
 pub(super) fn turn_status(
+    conversation: &crate::model::Conversation,
     turn: &Turn,
     bot: Uuid,
     bots: &[Bot],
-    routines: &[Routine],
     connected: bool,
     app: &WeakEntity<ElseApp>,
     cx: &App,
 ) -> Option<Div> {
-    let (label, error) = turn_label(turn);
+    let target = turn.steered_into.and_then(|id| conversation.turn(id));
+    let (label, error) = else_client::turn_status::label_in(turn, target, chrono::Utc::now());
     if label.is_empty() {
         return None;
     }
@@ -599,7 +600,14 @@ pub(super) fn turn_status(
             )
             .children(model_remedy(turn, bot, app, cx))
             .children(owner_retry(turn, bot, connected, app, cx))
-            .children(routine_retry(turn, bot, routines, connected, app, cx)),
+            .children(routine_retry(
+                turn,
+                bot,
+                conversation.routines(),
+                connected,
+                app,
+                cx,
+            )),
     )
 }
 

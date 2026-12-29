@@ -4,9 +4,11 @@
 //! A command that formats, partitions or wipes a disk, or deletes a tree
 //! outside the project, runs once per approval of exactly that command in
 //! the running attempt: a card the attempt received, or an `ask_permission`
-//! approval. The owner's quoted words never approve a disk change. Other
-//! commands always run, so ordinary work never depends on the grant. The
-//! CLI blocks the call when the hook fails, so an unreachable API refuses
+//! approval. The owner's quoted words never approve a disk change. Pure
+//! foreground waits and poll loops are refused before they start so they do
+//! not block owner messages; run them through `host_job_start` or `mcp_wait`.
+//! Other commands always run, so ordinary work never depends on the grant.
+//! The CLI blocks the call when the hook fails, so an unreachable API refuses
 //! rather than letting a command through.
 //!
 //! Managed Claude Code settings that disable non-managed hooks also disable
@@ -35,11 +37,11 @@ pub async fn pre_tool_use(
     let command = event["tool_input"]["command"].as_str();
     match refusal(&state, &headers, command, event["cwd"].as_str()).await {
         None => Json(json!({})),
-        Some(reason) => Json(json!({
+        Some(refusal) => Json(json!({
             "hookSpecificOutput": {
                 "hookEventName": "PreToolUse",
                 "permissionDecision": "deny",
-                "permissionDecisionReason": reason,
+                "permissionDecisionReason": refusal.into_reason(),
             }
         })),
     }
@@ -116,12 +118,15 @@ async fn in_directory(
     .await;
     match refused {
         None => json!({ "decision": "allow" }),
-        Some(reason) => match checked.filter(|c| Some(c.as_str()) != command) {
-            Some(named) => json!({ "decision": "deny", "reason": format!(
+        Some(HookRefusal::Approval(reason)) => {
+            match checked.filter(|c| Some(c.as_str()) != command) {
+                Some(named) => json!({ "decision": "deny", "reason": format!(
                 "{reason} Name its directory: ask with exactly\n```\n{named}\n```"
             ) }),
-            None => json!({ "decision": "deny", "reason": reason }),
-        },
+                None => json!({ "decision": "deny", "reason": reason }),
+            }
+        }
+        Some(other) => json!({ "decision": "deny", "reason": other.into_reason() }),
     }
 }
 
@@ -149,23 +154,51 @@ pub struct Project {
     project: Option<String>,
 }
 
-/// Why `command` may not run now, or `None` when it may.
+enum HookRefusal {
+    Unreadable(String),
+    Approval(String),
+    Wait(String),
+}
+
+impl HookRefusal {
+    fn into_reason(self) -> String {
+        match self {
+            Self::Unreadable(reason) | Self::Approval(reason) | Self::Wait(reason) => reason,
+        }
+    }
+}
+
+/// Why `command` may not run in the foreground host shell now, or `None`
+/// when it may.
 async fn refusal(
     state: &AppState,
     headers: &HeaderMap,
     command: Option<&str>,
     project: Option<&str>,
-) -> Option<String> {
+) -> Option<HookRefusal> {
     let Some(command) = command else {
-        return Some("else.bot could not read this command, so it did not run.".into());
+        return Some(HookRefusal::Unreadable(
+            "else.bot could not read this command, so it did not run.".into(),
+        ));
     };
-    // Classify before resolving the grant: most commands are not flagged.
+    // Check pure waits before spending a one-shot destructive approval.
+    if let Some(wait) = host_command::classify_wait(command) {
+        tracing::info!(wait = %wait.what, "host hook blocked a foreground wait command");
+        return Some(HookRefusal::Wait(format!(
+            "else.bot blocked this foreground shell command because it waits ({}), which holds \
+             the owner's messages until it returns. Start it as a host job with host_job_start \
+             and park on it with host_job (wait: true), or use mcp_wait for an MCP job.",
+            wait.what
+        )));
+    }
     let flagged = host_command::classify(command, project.map(Path::new))?;
     let grant = match bearer(headers) {
         Some(token) => state.grants.resolve(token).await,
         None => None,
     };
-    blocked(state, grant.as_ref(), command, &flagged).await
+    blocked(state, grant.as_ref(), command, &flagged)
+        .await
+        .map(HookRefusal::Approval)
 }
 
 /// Why `command` may not run on this machine for `grant`'s turn, or `None`

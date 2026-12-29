@@ -679,7 +679,16 @@ pub(super) fn ticking<'a>(
     mut tasks: impl Iterator<Item = &'a TaskReply>,
     c: Option<&Conversation>,
 ) -> bool {
-    tasks.any(|task| task.state.ticking()) || c.is_some_and(|c| !c.waiting_on().is_empty())
+    tasks.any(|task| {
+        task.state.ticking()
+            || (task.state == super::task_reply::state::ReplyState::Joined
+                && c.is_some_and(|c| {
+                    c.turn(task.turn).is_some_and(|turn| {
+                        let target = turn.steered_into.and_then(|into| c.turn(into));
+                        else_client::turn_status::joined_step_started_at(turn, target).is_some()
+                    })
+                }))
+    }) || c.is_some_and(|c| !c.waiting_on().is_empty())
 }
 
 /// Projects `conversation` and the owner's unsent messages into rows in
