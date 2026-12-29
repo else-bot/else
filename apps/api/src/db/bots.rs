@@ -178,7 +178,7 @@ macro_rules! handed_back {
     };
 }
 
-const SELECT_BOT: &str = concat!(
+pub(super) const SELECT_BOT: &str = concat!(
     "SELECT b.id, b.name, c.id AS conversation_id, b.status,
         b.created_at, b.deleted_at, b.selected_provider_id, b.cancel_pending, b.category_id, b.muted,
         b.avatar_shape, b.avatar_color,
@@ -679,6 +679,14 @@ pub async fn list(pool: &SqlitePool, include_deleting: bool) -> Result<Listing, 
         categories,
         bots,
     })
+}
+
+/// Monotonic revision bumped by triggers whenever a committed change may alter
+/// [`list`].
+pub async fn list_version(pool: &SqlitePool) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar("SELECT version FROM bot_list_state WHERE id = 1")
+        .fetch_one(pool)
+        .await
 }
 
 /// Owner edits to a bot's metadata. Absent fields keep their value.

@@ -83,6 +83,7 @@ pub struct AppState {
     /// Task grants issued to running turns. Revoked when a turn ends.
     pub grants: Arc<crate::grants::Grants>,
     pub events: crate::events::EventHub,
+    pub(crate) bots_feed: ws::BotsFeed,
     /// Nonsecret identity of this API process, used to bind event cursors.
     pub server_instance_id: Uuid,
     pub auth_failures: auth::FailureLimiter,
