@@ -3,6 +3,7 @@
 //! conversation itself, its pages and the live events applied on top, is
 //! the shared `else_client::model::Conversation` the desktop uses too.
 
+use chrono::{DateTime, Utc};
 use else_client::model::Conversation;
 use else_wire::email::TurnMail;
 use else_wire::items::{Attachment, BotReplyStatus, Item, ItemKind, MessagePart, ReactionKind};
@@ -228,8 +229,28 @@ pub fn active_step(conversation: &Conversation) -> Option<&ActiveStep> {
         .and_then(|turn| turn.active_step.as_ref())
 }
 
+/// Whether any joined undelivered message waits on a working reply, so the
+/// chat needs a live step timer.
+pub fn needs_step_clock(conversation: &Conversation) -> bool {
+    conversation.turns_in_order().into_iter().any(|turn| {
+        turn.waiting_to_be_read()
+            && turn
+                .steered_into
+                .and_then(|id| conversation.turn(id))
+                .is_some_and(|target| {
+                    target.status.is_working()
+                        && target.step_started_at.or(target.started_at).is_some()
+                })
+    })
+}
+
 /// The transcript, oldest first.
 pub fn rows(conversation: &Conversation) -> Vec<Row> {
+    rows_at(conversation, Utc::now())
+}
+
+/// The transcript as seen at `now`.
+pub fn rows_at(conversation: &Conversation, now: DateTime<Utc>) -> Vec<Row> {
     let mut rows = Vec::new();
     let mut previous: Option<Uuid> = None;
     for item in conversation.items() {
@@ -271,7 +292,7 @@ pub fn rows(conversation: &Conversation) -> Vec<Row> {
                     id: item.id,
                     text,
                     files,
-                    outcome: turn.and_then(outcome),
+                    outcome: turn.and_then(|turn| outcome(conversation, turn, now)),
                 });
             }
             ItemKind::Assistant => {
@@ -528,8 +549,9 @@ pub fn thinking(conversation: &Conversation) -> bool {
         .is_none_or(|item| item.kind != ItemKind::Assistant)
 }
 
-fn outcome(turn: &Turn) -> Option<Outcome> {
-    let (label, failed) = else_client::turn_status::label(turn);
+fn outcome(conversation: &Conversation, turn: &Turn, now: DateTime<Utc>) -> Option<Outcome> {
+    let target = turn.steered_into.and_then(|id| conversation.turn(id));
+    let (label, failed) = else_client::turn_status::label_in(turn, target, now);
     let retry = turn
         .attempt
         .filter(|_| turn.status == TurnStatus::Failed && turn.retryable)

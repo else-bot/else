@@ -222,6 +222,9 @@ pub struct TurnRecord {
     pub effect_uncertain: bool,
     pub created_at: DateTime<Utc>,
     pub started_at: Option<DateTime<Utc>>,
+    /// When the running attempt's current step (its latest tool call, or the
+    /// attempt start before any tool call) began.
+    pub step_started_at: Option<DateTime<Utc>>,
     pub finished_at: Option<DateTime<Utc>>,
     pub reaction: Option<Json<Reaction>>,
     pub attempt: i32,
@@ -295,7 +298,7 @@ impl TurnRecord {
 
 pub const TURN_COLUMNS: &str = "t.id, t.bot_id, t.conversation_id, t.request_id, t.turn_no,
     t.owner_item_id AS source_item_id, t.provider_id, t.profile_revision, t.profile, t.status,
-    t.error_code, t.error_message, t.effect_uncertain, t.created_at, t.started_at, t.finished_at, t.attempt,
+    t.error_code, t.error_message, t.effect_uncertain, t.created_at, t.started_at, t.step_started_at, t.finished_at, t.attempt,
     t.retried_attempt,
     (SELECT i.reaction FROM items i WHERE i.id = t.owner_item_id) AS reaction,
     (SELECT count(*) FROM turn_limit_cuts l WHERE l.turn_id = t.id) AS limit_continuations,

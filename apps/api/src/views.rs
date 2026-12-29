@@ -121,6 +121,7 @@ impl From<&TurnRecord> for wire::turns::Turn {
             effect_uncertain: turn.effect_uncertain,
             created_at: Some(turn.created_at),
             started_at: turn.started_at,
+            step_started_at: turn.step_started_at,
             finished_at: turn.finished_at,
             reaction: turn.reaction.as_ref().map(|reaction| reaction.0.into()),
             steered_into: turn.steered_into,

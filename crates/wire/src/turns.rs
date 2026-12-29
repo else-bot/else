@@ -143,6 +143,9 @@ pub struct Turn {
     pub created_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub started_at: Option<DateTime<Utc>>,
+    /// When the running attempt's current step began. Absent from older servers.
+    #[serde(default)]
+    pub step_started_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub finished_at: Option<DateTime<Utc>>,
     #[serde(default, deserialize_with = "crate::items::known_reaction")]
@@ -197,6 +200,11 @@ impl Turn {
     /// The reply this message joined took it, so that reply answers it.
     pub fn taken_by_reply(&self) -> bool {
         self.steer_status == Some(SteerStatus::Delivered)
+    }
+
+    /// Joined another reply, which has not read it yet.
+    pub fn waiting_to_be_read(&self) -> bool {
+        self.status == TurnStatus::Queued && self.steered_into.is_some() && !self.taken_by_reply()
     }
 
     /// Whether the turn waits on work of its own rather than on the owner.

@@ -897,3 +897,95 @@ async fn a_parked_attempt_takes_no_owner_message() {
         "the attempt's end continues the reply with both"
     );
 }
+
+#[tokio::test]
+async fn step_started_at_updates_on_tool_calls_without_invalidating_bot_list() {
+    let db = TestDb::migrated().await;
+    let pool = &db.pool;
+    else_api::db::installation::setup(pool).await.unwrap();
+    let bot: Uuid = sqlx::query_scalar("SELECT id FROM bots LIMIT 1")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    let (first, _) = accept(pool, bot, "Watch CI.").await;
+    let claimed = else_api::db::turns::claim_next(pool, &[], true)
+        .await
+        .unwrap()
+        .expect("claimed");
+    assert_eq!(claimed.id, first);
+    let input = else_api::db::turns::input(pool, first).await.unwrap();
+    let sink = else_api::db::turn_sink::SqliteSink::new(pool.clone(), &input, "codex", None);
+    else_api::app::providers::TurnSink::sending(&sink)
+        .await
+        .unwrap();
+    else_api::app::providers::TurnSink::running(&sink)
+        .await
+        .unwrap();
+
+    let step_at = || async {
+        let mut conn = pool.acquire().await.unwrap();
+        let record = else_api::db::turns::load_turn(&mut conn, first)
+            .await
+            .unwrap();
+        else_wire::turns::Turn::from(&record).step_started_at
+    };
+    let initial = step_at().await;
+    assert!(initial.is_some(), "claim and running set step_started_at");
+
+    let list_before = else_api::db::bots::list_version(pool).await.unwrap();
+    let events_before: i64 = sqlx::query_scalar("SELECT last_event_seq FROM bots WHERE id = ?1")
+        .bind(bot)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(15)).await;
+    else_api::app::providers::TurnSink::tool_called(&sink).await;
+
+    let after_first = step_at().await;
+    assert!(
+        after_first > initial,
+        "tool_called advances step_started_at: {initial:?} -> {after_first:?}"
+    );
+    assert_eq!(
+        else_api::db::bots::list_version(pool).await.unwrap(),
+        list_before,
+        "ordinary tool_called updates must not invalidate the bot list"
+    );
+    let events_quiet: i64 = sqlx::query_scalar("SELECT last_event_seq FROM bots WHERE id = ?1")
+        .bind(bot)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(events_quiet, events_before);
+
+    let (_joined, _) = accept(pool, bot, "Check the status.").await;
+    let events_joined: i64 = sqlx::query_scalar("SELECT last_event_seq FROM bots WHERE id = ?1")
+        .bind(bot)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(15)).await;
+    else_api::app::providers::TurnSink::tool_called(&sink).await;
+
+    let after_second = step_at().await;
+    assert!(
+        after_second > after_first,
+        "second tool_called advances step_started_at: {after_first:?} -> {after_second:?}"
+    );
+    let events_after: i64 = sqlx::query_scalar("SELECT last_event_seq FROM bots WHERE id = ?1")
+        .bind(bot)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert!(
+        events_after > events_joined,
+        "a waiting steer publishes turn_changed so clients see the new step timer"
+    );
+
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    else_api::db::turns::lifecycle::finish_attempt(&mut tx, bot, first, 1, &TurnOutcome::Completed)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(step_at().await, None, "finishing clears step_started_at");
+}

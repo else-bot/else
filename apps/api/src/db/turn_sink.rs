@@ -695,6 +695,12 @@ impl SinkState {
                 .await;
         if let Err(err) = added {
             tracing::warn!(turn = %self.turn_id, error = %err, "recording a tool call failed");
+            return;
+        }
+        if !self.fenced
+            && let Err(err) = lifecycle::record_step(&self.pool, self.bot_id, self.turn_id).await
+        {
+            tracing::warn!(turn = %self.turn_id, error = %err, "recording step timing failed");
         }
     }
 

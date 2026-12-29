@@ -12,6 +12,7 @@ pub(in crate::app) use else_client::turn_status::format_elapsed;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::app) enum ReplyState {
     Queued,
+    Joined,
     Working,
     Waiting,
     Stopping,
@@ -25,6 +26,7 @@ impl ReplyState {
     pub(in crate::app) fn label(self) -> &'static str {
         match self {
             Self::Queued => "Queued",
+            Self::Joined => "Will read after current step",
             Self::Working => "Working",
             Self::Waiting => "Waiting",
             Self::Stopping => "Stopping",
@@ -104,7 +106,11 @@ impl TaskReply {
     /// the updates: it does unless an attempt is still generating or about
     /// to, and it was not kept for a reaction or a file.
     pub(in crate::app) fn shows_latest(&self) -> bool {
-        self.latest_kept || !matches!(self.state, ReplyState::Queued | ReplyState::Working)
+        self.latest_kept
+            || !matches!(
+                self.state,
+                ReplyState::Queued | ReplyState::Joined | ReplyState::Working
+            )
     }
 
     pub(in crate::app) fn elapsed(&self, now: DateTime<Utc>) -> Option<String> {
@@ -175,8 +181,11 @@ impl TaskReply {
     /// reply holds that place, so a fold does not reopen mid-task.
     fn superseding_attempt(&self, conversation: &Conversation) -> Option<i64> {
         let attempt = |id| conversation.item(id).and_then(|item| item.attempt);
-        let shown =
-            self.latest_kept || !matches!(self.state, ReplyState::Queued | ReplyState::Working);
+        let shown = self.latest_kept
+            || !matches!(
+                self.state,
+                ReplyState::Queued | ReplyState::Joined | ReplyState::Working
+            );
         if shown {
             self.latest.and_then(attempt)
         } else {
@@ -218,6 +227,7 @@ impl TaskReply {
     }
 }
 
+
 pub(in crate::app) fn task_replies(conversation: &Conversation) -> HashMap<Uuid, TaskReply> {
     let reactions: HashMap<_, _> = conversation
         .items()
@@ -236,6 +246,7 @@ pub(in crate::app) fn task_replies(conversation: &Conversation) -> HashMap<Uuid,
         .filter(|turn| !turn.taken_by_reply())
         .filter_map(|turn| {
             let state = match turn.status {
+                TurnStatus::Queued if turn.waiting_to_be_read() => ReplyState::Joined,
                 TurnStatus::Queued => ReplyState::Queued,
                 TurnStatus::Preparing | TurnStatus::Sending | TurnStatus::Running => {
                     ReplyState::Working

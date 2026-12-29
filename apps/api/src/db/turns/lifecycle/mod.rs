@@ -99,7 +99,10 @@ pub async fn claim(
     bot: Uuid,
 ) -> Result<bool, sqlx::Error> {
     let updated = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "UPDATE turns AS t SET status = 'preparing', started_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now'), updated_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now'),
+        "UPDATE turns AS t SET status = 'preparing',
+             started_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now'),
+             step_started_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now'),
+             updated_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now'),
              attempt = attempt + 1
          WHERE id = ?1 AND status = 'queued' AND NOT deferred
            AND NOT EXISTS (SELECT 1 FROM turn_steers s WHERE s.turn_id = ?1)
@@ -197,17 +200,71 @@ pub async fn advance(
     turn: Uuid,
     step: Step,
 ) -> Result<bool, sqlx::Error> {
+    let sql = match step {
+        Step::Sending => {
+            "UPDATE turns SET status = ?2, updated_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now')
+             WHERE id = ?1 AND status = ?3"
+        }
+        Step::Running => {
+            "UPDATE turns SET status = ?2,
+                 step_started_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now'),
+                 updated_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now')
+             WHERE id = ?1 AND status = ?3"
+        }
+    };
+    let updated = sqlx::query(sql)
+        .bind(turn)
+        .bind(step.target())
+        .bind(step.source())
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
+    Ok(updated == 1)
+}
+
+/// Records that a running turn started a new tool step, publishing
+/// `turn_changed` inside an immediate transaction only when an undelivered
+/// owner message is waiting on it.
+pub async fn record_step(
+    pool: &sqlx::SqlitePool,
+    bot: Uuid,
+    turn: Uuid,
+) -> Result<(), sqlx::Error> {
     let updated = sqlx::query(
-        "UPDATE turns SET status = ?2, updated_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now')
-         WHERE id = ?1 AND status = ?3",
+        "UPDATE turns
+         SET step_started_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now')
+         WHERE id = ?1 AND status = 'running'",
     )
     .bind(turn)
-    .bind(step.target())
-    .bind(step.source())
-    .execute(&mut *conn)
+    .execute(pool)
     .await?
     .rows_affected();
-    Ok(updated == 1)
+    if updated == 0 {
+        return Ok(());
+    }
+    let waiting: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM turn_steers
+             WHERE into_turn_id = ?1 AND status IN ('pending', 'sending')
+         )",
+    )
+    .bind(turn)
+    .fetch_one(pool)
+    .await?;
+    if !waiting {
+        return Ok(());
+    }
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let still_running: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM turns WHERE id = ?1 AND status = 'running')",
+    )
+    .bind(turn)
+    .fetch_one(&mut *tx)
+    .await?;
+    if still_running {
+        events::turn_changed(&mut tx, bot, turn).await?;
+    }
+    tx.commit().await
 }
 
 /// Fail `turn` of `bot` claimed but never started: nothing reached a
@@ -220,6 +277,7 @@ pub async fn fail_unstarted(
 ) -> Result<(), sqlx::Error> {
     let updated = sqlx::query(
         "UPDATE turns SET status = 'failed', error_code = 'start_failed', error_message = ?2,
+             step_started_at = NULL,
              finished_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now'), updated_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now')
          WHERE id = ?1 AND status = 'preparing'",
     )
@@ -495,6 +553,7 @@ pub async fn finish_attempt(
              error_code = CASE WHEN ?7 THEN error_code ELSE ?3 END,
              error_message = CASE WHEN ?7 THEN error_message ELSE ?4 END,
              effect_uncertain = effect_uncertain OR ?5,
+             step_started_at = NULL,
              finished_at = CASE WHEN ?6 THEN strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now') END, updated_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now')
          WHERE id = ?1 AND status IN {ACTIVE_STATUSES}"
     )))

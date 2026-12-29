@@ -362,9 +362,7 @@ impl ConversationView {
         if let Some(task) = &self.rows[ix].task
             && (task.history.contains(&target)
                 || (task.kept.contains(&target) && task.reply_superseded(conversation, target))
-                || (task.latest == Some(target)
-                    && !task.latest_kept
-                    && matches!(task.state, ReplyState::Queued | ReplyState::Working)))
+                || (task.latest == Some(target) && !task.shows_latest()))
         {
             self.expanded_tasks.insert(task.turn);
             self.list.remeasure_items(ix..ix + 1);

@@ -1539,12 +1539,12 @@ fn a_file_sent_again_later_folds_with_the_update_that_first_sent_it() {
 }
 
 #[test]
-fn a_message_waits_below_a_queued_status_until_the_reply_takes_it() {
+fn a_message_waits_below_a_joined_status_until_the_reply_takes_it() {
     let (items, mut turns) = parked_then_joined("waiting", 2, &[]);
     turns[1]["steer_status"] = json!("pending");
     let mut c = conversation(items, turns.clone());
     let tasks = task_replies(&c);
-    assert_eq!(tasks[&id(21)].state, ReplyState::Queued);
+    assert_eq!(tasks[&id(21)].state, ReplyState::Joined);
     assert_eq!(
         rows(&c),
         [

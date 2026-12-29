@@ -436,3 +436,83 @@ fn a_slow_tool_step_shows_on_the_phone_even_after_an_intermediate_reply_and_clea
     assert!(conversation.apply_step(None));
     assert_eq!(active_step(&conversation), None);
 }
+
+#[test]
+fn a_joined_undelivered_message_shows_step_wait_instead_of_queued() {
+    let second_turn = "00000000-0000-0000-0000-000000000002";
+    let second_req = "00000000-0000-0000-0000-000000000004";
+    let standalone_turn = "00000000-0000-0000-0000-000000000005";
+    let standalone_req = "00000000-0000-0000-0000-000000000006";
+    let snapshot: Snapshot = serde_json::from_value(json!({
+        "selected_provider_id": null,
+        "event_cursor": "srv:bot:4",
+        "items": [
+            {
+                "id": "00000000-0000-0000-0000-000000000010", "seq": 1, "turn_id": TURN,
+                "request_id": REQUEST, "kind": "user", "text": "check PR 919", "provider_id": null,
+            },
+            {
+                "id": "00000000-0000-0000-0000-000000000011", "seq": 2, "turn_id": second_turn,
+                "request_id": second_req, "kind": "user", "text": "also check logs", "provider_id": null,
+            },
+            {
+                "id": "00000000-0000-0000-0000-000000000012", "seq": 3, "turn_id": standalone_turn,
+                "request_id": standalone_req, "kind": "user", "text": "queued separately", "provider_id": null,
+            },
+        ],
+        "turns": [
+            {
+                "id": TURN, "request_id": REQUEST, "turn_no": 1, "provider_id": "claude",
+                "status": "running", "error": null, "effect_uncertain": false,
+                "started_at": "2026-12-29T10:00:00Z",
+                "step_started_at": "2026-12-29T10:04:00Z",
+            },
+            {
+                "id": second_turn, "request_id": second_req, "turn_no": 2, "provider_id": "claude",
+                "status": "queued", "error": null, "effect_uncertain": false,
+                "steered_into": TURN, "steer_status": "sending",
+            },
+            {
+                "id": standalone_turn, "request_id": standalone_req, "turn_no": 3, "provider_id": "codex",
+                "status": "queued", "error": null, "effect_uncertain": false,
+            },
+        ],
+        "activity": { "phase": "working", "active_turn_id": TURN, "queued_count": 1 },
+        "older_before_seq": null,
+    }))
+    .unwrap();
+    let mut conversation = Conversation::from_snapshot(snapshot).unwrap();
+    let now: DateTime<Utc> = "2026-12-29T10:05:12Z".parse().unwrap();
+    let list = rows_at(&conversation, now);
+    assert!(
+        matches!(
+            &list[1],
+            Row::Owner { outcome: Some(outcome), .. }
+                if outcome.label == "Will read after current step · 1m 12s" && !outcome.failed
+        ),
+        "{list:?}"
+    );
+    assert!(
+        matches!(
+            &list[2],
+            Row::Owner { outcome: Some(outcome), .. }
+                if outcome.label == "Queued" && !outcome.failed
+        ),
+        "{list:?}"
+    );
+
+    apply(
+        &mut conversation,
+        5,
+        json!({ "event": "turn.updated", "data": { "turn": {
+            "id": second_turn, "request_id": second_req, "turn_no": 2, "provider_id": "claude",
+            "status": "queued", "error": null, "effect_uncertain": false,
+            "steered_into": TURN, "steer_status": "delivered",
+        }}}),
+    );
+    let list = rows_at(&conversation, now);
+    assert!(
+        matches!(&list[1], Row::Owner { outcome: None, .. }),
+        "disappears once delivered: {list:?}"
+    );
+}
