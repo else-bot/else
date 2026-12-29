@@ -7,23 +7,24 @@
       "path": "../../crates/native",
       "module": "else-native",
       "exports": {
+        "else-native/scope": "ts/scope.ts",
         "else-native/session": "ts/session.ts"
       }
     },
     {
       "name": "nsh-extra",
-      "version": "0.8.1",
+      "version": "0.11.0",
       "source": "crates.io",
-      "checksum": "sha256-2ac8746abd111c6656def26d6735191c0462515f8a3a8a13a678f3d6ff53e5f3",
-      "dir": "nsh-extra/0.8.1",
+      "checksum": "sha256-be71f8d9ddfd978324deb26b00665ec20a239ef7f46f09927dd041950dde7f85",
+      "dir": "nsh-extra/0.11.0",
       "module": "nsh-extra"
     },
     {
       "name": "nsh-oauth2",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "source": "crates.io",
-      "checksum": "sha256-09f0cc09a05560578c9fcce3636e15de5d50c5a1e0e5cee0fa46fe4f279986e2",
-      "dir": "nsh-oauth2/0.2.0",
+      "checksum": "sha256-33026079072b43e64971d5fe3b569fa4b5373f61c2e819550ee5262a01f47559",
+      "dir": "nsh-oauth2/0.3.0",
       "module": "nsh-oauth2"
     },
     {

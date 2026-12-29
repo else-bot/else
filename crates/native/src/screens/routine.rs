@@ -1,15 +1,18 @@
 //! One routine or reminder: the owner's controls on it, as the desktop's
 //! panel has them: on or off, quiet runs, retrying a failure or clearing
-//! it, and deleting.
+//! it, and deleting; its check and its recent runs, which `bot.updated`
+//! leaves out, so the open page reads them, and again when its last run
+//! changes.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use else_wire::routines::{PausedReason, Routine};
+use else_wire::routines::{LastRun, PausedReason, RecentRun, Routine};
 use nsh_core::prelude::*;
 use uuid::Uuid;
 
 use crate::api::{Client, ClientError};
+use else_wire::settings::ProfileChoice;
 use std::rc::Rc;
 
 use else_client::request::Request;
@@ -29,6 +32,8 @@ pub enum Change {
     Retry(Uuid),
     /// The failures shown, named by the routine's `failure_revision`.
     ClearFailures(i64),
+    /// Its own model; none follows the bot's.
+    Model(Option<ProfileChoice>),
     Delete,
 }
 
@@ -38,13 +43,50 @@ impl Change {
         match self {
             Change::Enable(on) => client.set_routine_enabled(bot, id, on).await.map(drop),
             Change::Quiet(on) => client.set_routine_quiet(bot, id, on).await.map(drop),
-            Change::Retry(request_id) => client.retry_routine(bot, id, request_id).await.map(drop),
+            Change::Retry(request_id) => client
+                .retry_routine(bot, id, request_id)
+                .await
+                .map(drop)
+                .map_err(retry_failure),
             Change::ClearFailures(seen) => client
                 .dismiss_routine_failures(bot, id, seen)
                 .await
                 .map(drop),
+            Change::Model(model) => client.set_routine_model(bot, id, model).await.map(drop),
             Change::Delete => client.delete_routine(bot, id).await,
         }
+    }
+}
+
+/// A refused retry in plain words, as the GPUI panel says it; the error
+/// keeps its kind, so an unknown outcome stays unknown.
+fn retry_failure(err: ClientError) -> ClientError {
+    let ClientError::Api {
+        status,
+        code,
+        message,
+        retryable,
+    } = err
+    else {
+        return err;
+    };
+    let message = match code.as_str() {
+        "provider_unavailable" => "Couldn't retry. No provider can run this routine now. \
+            Check Settings or choose another model for the routine."
+            .to_owned(),
+        "already_running" => "A run of this routine is already in progress.".to_owned(),
+        "nothing_to_retry" => "This routine's last run no longer needs a retry.".to_owned(),
+        "queue_full" => {
+            "Couldn't retry. The bot's queue is full; try again once its requests finish."
+                .to_owned()
+        }
+        _ => format!("Couldn't retry. {message}"),
+    };
+    ClientError::Api {
+        status,
+        code,
+        message,
+        retryable,
     }
 }
 
@@ -128,6 +170,17 @@ pub fn delete_note(reminder: bool) -> &'static str {
     }
 }
 
+/// Where a routine's model comes from, as its menu's Change model… marks
+/// it: "Custom" for its own, "Bot" for the bot's; none for a reminder.
+pub fn model_badge(routine: &Routine) -> Option<String> {
+    let badge = if routine.model.is_some() {
+        "Custom"
+    } else {
+        "Bot"
+    };
+    routine.run_at.is_none().then(|| badge.to_owned())
+}
+
 /// What a page shows once the routine left the lists.
 pub const GONE: &str = "This routine is no longer on the list.";
 
@@ -167,6 +220,14 @@ pub struct RoutineView {
     /// Its last run, under its schedule.
     pub last: Option<String>,
     pub task: String,
+    /// The command its check runs first, if it has one.
+    pub check: Option<String>,
+    /// "Reads from Vault: …", the entries its check reads.
+    pub check_secrets: Option<String>,
+    /// Its recent runs, newest first: when, how each ended, what it cost.
+    pub runs: Vec<String>,
+    /// Why the recent runs shown may be stale.
+    pub runs_problem: Option<String>,
     pub enabled: bool,
     pub quiet: bool,
     /// Under the switches.
@@ -185,6 +246,8 @@ pub struct RoutineView {
     pub delete_label: String,
     /// What the delete's confirmation says.
     pub delete_note: String,
+    /// "Custom" or "Bot": whose model it runs with; none for a reminder.
+    pub model_badge: Option<String>,
 }
 
 fn routine_state(current: Option<&Routine>, loaded: bool) -> RoutineState {
@@ -209,6 +272,10 @@ fn routine_state(current: Option<&Routine>, loaded: bool) -> RoutineState {
         when,
         last: r.last_run_line().map(|(line, _)| line),
         task: r.prompt.clone(),
+        check: r.check.clone(),
+        check_secrets: r.check_secrets_line(),
+        runs: Vec::new(),
+        runs_problem: None,
         enabled: r.enabled,
         quiet: r.quiet,
         note: note(r),
@@ -229,6 +296,7 @@ fn routine_state(current: Option<&Routine>, loaded: bool) -> RoutineState {
         }
         .to_owned(),
         delete_note: delete_note(reminder).to_owned(),
+        model_badge: model_badge(r),
     };
     RoutineState {
         title: r.name.clone(),
@@ -239,7 +307,90 @@ fn routine_state(current: Option<&Routine>, loaded: bool) -> RoutineState {
     }
 }
 
-fn find_routine(page: &OpenBot, id: Uuid) -> Option<Routine> {
+/// The recent runs on screen and the read that replaces them.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct RunHistory {
+    /// The routine's last run when the latest read began; another one
+    /// makes `runs` stale. `None` before the first read.
+    after: Option<Option<LastRun>>,
+    runs: Vec<RecentRun>,
+    read: Read,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Read {
+    #[default]
+    Idle,
+    Pending(Uuid),
+    Done,
+    Failed,
+}
+
+impl RunHistory {
+    /// Whether the runs shown predate `last`.
+    fn stale(&self, last: &Option<LastRun>) -> bool {
+        self.after.as_ref() != Some(last)
+    }
+
+    /// Reads again after `last`; the runs on screen stay until the answer.
+    fn reload(&mut self, last: Option<LastRun>, attempt: Uuid) {
+        self.after = Some(last);
+        self.read = Read::Pending(attempt);
+    }
+
+    /// Takes the answer to `attempt`, unless a later read replaced it.
+    /// A failure keeps the runs on screen.
+    fn answer(&mut self, attempt: Uuid, runs: Option<Vec<RecentRun>>) {
+        if self.read != Read::Pending(attempt) {
+            return;
+        }
+        match runs {
+            Some(runs) => {
+                self.runs = runs;
+                self.read = Read::Done;
+            }
+            None => self.read = Read::Failed,
+        }
+    }
+
+    fn failed(&self) -> bool {
+        self.read == Read::Failed
+    }
+}
+
+/// Reads routine `id`'s recent runs once the page shows it, and again each
+/// time its last run changes. The effect follows the last run alone, and
+/// each read belongs to the page, so a chat update neither reads again nor
+/// cancels a read under way.
+fn follow_runs(held: std::rc::Weak<Scope<OpenBot>>, bot: Uuid, id: Uuid) -> Signal<RunHistory> {
+    let history = signal(RunHistory::default());
+    let page = Owner::current();
+    let last = computed(move || {
+        let page = held.upgrade()?;
+        find_routine(&page, id).map(|routine| routine.last_run)
+    });
+    effect(move || {
+        let Some(last) = last.get() else { return };
+        if !history.with_untracked(|h| h.stale(&last)) {
+            return;
+        }
+        let Ok(server) = session::current() else {
+            return;
+        };
+        let attempt = Uuid::new_v4();
+        history.update(|h| h.reload(last, attempt));
+        let client = server.client.clone();
+        page.run(|| {
+            spawn(async move {
+                let runs = client.routine_runs(bot, id).await.ok();
+                session::try_update(history, |h| h.answer(attempt, runs));
+            });
+        });
+    });
+    history
+}
+
+pub(super) fn find_routine(page: &OpenBot, id: Uuid) -> Option<Routine> {
     page.chat(|c| {
         c.conversation().and_then(|conversation| {
             conversation
@@ -255,7 +406,7 @@ fn find_routine(page: &OpenBot, id: Uuid) -> Option<Routine> {
     .flatten()
 }
 
-fn send_change(
+pub(super) fn send_change(
     bot: Uuid,
     id: Uuid,
     page: &Scope<OpenBot>,
@@ -303,9 +454,11 @@ impl BotRoutines {
     ) -> Result<Memo<RoutineState>, String> {
         let id = parse_id(&routine, "routine")?;
         let page = bot::leased(lease)?;
+        let bot = page.bot;
         let request = page.change(id);
         let held = Rc::downgrade(page.scope());
         Ok(page.page().run(move || {
+            let history = follow_runs(held.clone(), bot, id);
             computed(move || {
                 let Some(held) = held.upgrade() else {
                     return RoutineState::default();
@@ -313,6 +466,13 @@ impl BotRoutines {
                 let loaded = held.chat(|c| matches!(c, Chat::Ready(_))).unwrap_or(false);
                 let current = find_routine(&held, id);
                 let mut state = routine_state(current.as_ref(), loaded);
+                if let (Some(view), Some(routine)) = (state.routine.as_mut(), current.as_ref()) {
+                    history.with(|h| {
+                        view.runs = routine.recent_run_lines(&h.runs);
+                        view.runs_problem =
+                            h.failed().then(|| "Couldn't load recent runs.".to_owned());
+                    });
+                }
                 state.request = request.with(RequestStatus::of);
                 state
             })
@@ -381,6 +541,49 @@ impl BotRoutines {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_routine_says_whose_model_it_runs_with() {
+        let own = json!({ "model": { "provider_id": "a", "model": "m1", "reasoning_effort": "low", "service_tier": "default" } });
+        assert_eq!(model_badge(&routine(own)).as_deref(), Some("Custom"));
+        assert_eq!(model_badge(&routine(json!({}))).as_deref(), Some("Bot"));
+        let reminder = json!({ "run_at": "2026-12-24T09:00:00Z" });
+        assert_eq!(model_badge(&routine(reminder)), None);
+    }
+
+    #[test]
+    fn a_refused_retry_says_why_in_plain_words() {
+        let refused = |code: &str| {
+            retry_failure(ClientError::Api {
+                status: 409,
+                code: code.into(),
+                message: "raw".into(),
+                retryable: false,
+            })
+            .to_string()
+        };
+        assert_eq!(
+            refused("provider_unavailable"),
+            "Couldn't retry. No provider can run this routine now. Check Settings or choose another model for the routine."
+        );
+        assert_eq!(
+            refused("already_running"),
+            "A run of this routine is already in progress."
+        );
+        assert_eq!(
+            refused("nothing_to_retry"),
+            "This routine's last run no longer needs a retry."
+        );
+        assert_eq!(
+            refused("queue_full"),
+            "Couldn't retry. The bot's queue is full; try again once its requests finish."
+        );
+        assert_eq!(refused("other"), "Couldn't retry. raw");
+        // An unknown outcome stays one.
+        let lost = retry_failure(ClientError::Protocol("HTTP 502".into()));
+        assert!(lost.outcome_unknown());
+    }
+
     use super::*;
     use serde_json::json;
 
@@ -445,5 +648,78 @@ mod tests {
             note(&routine(json!({}))),
             "With Only Post News, a run with nothing new stays silent."
         );
+    }
+
+    fn run(status: &str) -> RecentRun {
+        serde_json::from_value(json!({
+            "due_at": "2026-12-16T09:00:00Z", "status": status, "skip_reason": null,
+            "check": null, "duration_ms": null, "input_tokens": null, "output_tokens": null,
+            "tool_calls": null,
+        }))
+        .unwrap()
+    }
+
+    fn last(status: &str) -> Option<LastRun> {
+        serde_json::from_value(json!({
+            "due_at": "2026-12-16T09:00:00Z", "status": status, "skip_reason": null,
+            "turn_id": null, "error": null, "finished_at": null,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn the_runs_read_again_only_after_another_last_run() {
+        let mut history = RunHistory::default();
+        assert!(history.stale(&None), "never read yet");
+        history.reload(None, Uuid::new_v4());
+        assert!(!history.stale(&None));
+        assert!(history.stale(&last("completed")));
+    }
+
+    #[test]
+    fn a_reload_keeps_the_runs_shown_until_its_answer_and_ignores_an_older_one() {
+        let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut history = RunHistory::default();
+        history.reload(last("running"), first);
+        history.answer(first, Some(vec![run("running")]));
+
+        history.reload(last("completed"), second);
+        assert_eq!(history.runs, [run("running")]);
+        history.answer(first, Some(Vec::new()));
+        assert_eq!(
+            history.runs,
+            [run("running")],
+            "an answer the reload replaced"
+        );
+        history.answer(second, Some(vec![run("completed")]));
+        assert_eq!(history.runs, [run("completed")]);
+    }
+
+    #[test]
+    fn a_failed_read_keeps_the_runs_shown() {
+        let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut history = RunHistory::default();
+        history.reload(last("completed"), first);
+        history.answer(first, Some(vec![run("completed")]));
+
+        history.reload(last("completed"), second);
+        history.answer(second, None);
+        assert!(history.failed());
+        assert_eq!(history.runs, [run("completed")]);
+    }
+
+    #[test]
+    fn the_page_shows_the_check_and_the_vault_entries_it_reads() {
+        let checked = routine(json!({ "check": "gh pr list", "check_secrets": ["GH_TOKEN"] }));
+        let view = routine_state(Some(&checked), true).routine.unwrap();
+        assert_eq!(view.check.as_deref(), Some("gh pr list"));
+        assert_eq!(
+            view.check_secrets.as_deref(),
+            Some("Reads from Vault: GH_TOKEN")
+        );
+        let plain = routine_state(Some(&routine(json!({}))), true)
+            .routine
+            .unwrap();
+        assert_eq!((plain.check, plain.check_secrets), (None, None));
     }
 }

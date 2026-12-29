@@ -17,6 +17,7 @@ pub mod routine;
 pub mod rules;
 pub mod search;
 pub mod waits;
+pub mod welcome;
 
 use else_client::request::Request;
 use nsh_core::prelude::*;
@@ -29,6 +30,8 @@ pub(crate) fn close_all() {
     bot::close_all();
     bot_model::close_all();
     search::close_all();
+    crate::computer::close_all();
+    crate::settings::close_all();
 }
 
 /// Where a request is, as a screen shows it.

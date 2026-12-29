@@ -83,7 +83,7 @@ impl SocialState {
         spawn(async move {
             social::follow_pairing(
                 client,
-                setup,
+                else_client::api::socials::PairingTarget::Setup(setup),
                 move |pairing| self.pairing.try_set(Some(pairing)) && untracked(|| asked()),
                 // A settled setup (declined, or finished elsewhere) stops
                 // the polling, whatever its last answer was.

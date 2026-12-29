@@ -5,7 +5,7 @@
 import { Scroll, Text, View } from "nsh";
 import { NavPage } from "nsh/base";
 import { BotModel, type ModelState, type OptionItem, type PickList } from "else-native";
-import { useScope } from "../scope";
+import { useScope } from "else-native/scope";
 import { Footnote, OptionRow, Section, separated } from "../components/Grouped";
 import { nav } from "../nav";
 
@@ -19,6 +19,12 @@ const LOADING: ModelState = {
   saveLabel: "Save",
   canSave: false,
   saveProblem: null,
+  refreshNote: null,
+  unavailable: null,
+  title: null,
+  follow: null,
+  followDetail: null,
+  appliesNote: null,
 };
 
 export function Model(props: { bot: string }) {

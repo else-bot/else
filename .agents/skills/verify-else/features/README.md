@@ -23,10 +23,10 @@ These user-facing surfaces have no feature file yet. Treat them as uncovered
 by this map, not as verified:
 
 - Servers: the server rail, Ctrl+1..9, the Ctrl+K quick switcher, server
-  icons and updates (`apps/desktop/src/connection/server_rail.rs`,
-  `apps/desktop/src/quick_switcher.rs`).
+  icons and updates (`apps/desktop/app/components/ServerRail.tsx`,
+  `apps/desktop/app/components/QuickSwitcher.tsx`).
 - Settings (Ctrl+,): Usage, Vault, Skills, MCP, Computers and Updates
-  (`apps/desktop/src/connection/settings.rs`).
+  (`apps/desktop/app/settings/`).
 - Owner exchanges in the desktop chat: questions, permissions, outgoing
   drafts, secret requests, waits and computer handoffs
   (`apps/api/src/http/questions.rs`, `outgoing_drafts.rs`, `task_secrets.rs`,
@@ -35,8 +35,8 @@ by this map, not as verified:
   [iPhone app](mobile.md) covers questions, drafts and secret requests.
 - Routines, reminders and triggers (`apps/api/src/http/routines.rs`,
   `webhooks.rs`). The iPhone app's Details screen lists them read-only.
-- Mail and social connectors (`apps/desktop/src/email.rs`,
-  `apps/desktop/src/socials.rs`), which mostly need external accounts.
+- Mail and social connectors (`apps/desktop/app/settings/EmailPane.tsx`,
+  `apps/desktop/app/settings/SocialsPane.tsx`), which mostly need external accounts.
 
 For native input on macOS without driving the owner's desktop, use
 [one Lume guest per run](../lume.md). Several worktrees may use the same session

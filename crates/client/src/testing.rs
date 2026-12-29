@@ -1,5 +1,4 @@
-//! Helpers for tests of code that talks to the server, here and in the apps
-//! (feature `testing`).
+//! Helpers for tests of code that talks to the server.
 
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 

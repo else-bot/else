@@ -26,7 +26,7 @@ def main():
     manifest = run.read()
     app = Path(args.app)
     lume.require(app.is_absolute() and app.suffix == ".app", "--app must be an absolute .app path")
-    executable = str(app / "Contents/MacOS/else-desktop")
+    executable = str(app / "Contents/MacOS/elsebot")
 
     def shell(script):
         guest = lume.Guest(run, lume.live_guest(run, manifest))

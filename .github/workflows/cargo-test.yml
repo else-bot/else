@@ -53,9 +53,7 @@ jobs:
         run: |
           sudo apt-get $APT_OPTIONS update
           sudo apt-get $APT_OPTIONS install -y --no-install-recommends \
-            build-essential pkg-config sqlite3 libssl-dev \
-            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev \
-            libx11-xcb-dev libx11-dev libfontconfig-dev libfreetype-dev libvulkan1 libzstd-dev
+            build-essential pkg-config sqlite3 libssl-dev libzstd-dev
       - name: Install stable Rust
         run: |
           rustup set profile minimal
@@ -87,9 +85,7 @@ jobs:
         run: |
           sudo apt-get $APT_OPTIONS update
           sudo apt-get $APT_OPTIONS install -y --no-install-recommends \
-            build-essential pkg-config sqlite3 libssl-dev \
-            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev \
-            libx11-xcb-dev libx11-dev libfontconfig-dev libfreetype-dev libvulkan1 libzstd-dev
+            build-essential pkg-config sqlite3 libssl-dev libzstd-dev
       - name: Install stable Rust
         run: |
           rustup set profile minimal

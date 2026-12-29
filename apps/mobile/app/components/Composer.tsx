@@ -23,8 +23,10 @@ export function Composer(props: { bot: string; state: ChatState }) {
   const height = signal(22);
   const empty = computed(() => draft().trim() === "" && composer().files.length === 0);
   const canSend = computed(() => !empty() && composer().uploaded && !composer().sending);
-  // Stop shows only with a turn at work and nothing typed.
-  const showStop = computed(() => props.state.busy && empty());
+  // Stop shows only with a turn at work (not one parked on the owner, its
+  // tasks or its jobs, which sending steers) and nothing typed.
+  const showStop = computed(() => props.state.stop !== "hidden" && empty());
+  const stopping = computed(() => props.state.stop === "stopping");
 
   const send = () => {
     if (!canSend()) return;
@@ -178,8 +180,10 @@ export function Composer(props: { bot: string; state: ChatState }) {
           >
             <Button
               onPress={() => Chats.stop(props.bot).catch(() => {})}
-              accessibilityLabel="Stop"
+              disabled={stopping()}
+              accessibilityLabel={stopping() ? "Stopping…" : "Stop"}
               class="size-8 items-center justify-center rounded-full bg-foreground active:opacity-60"
+              style={{ opacity: stopping() ? 0.5 : 1 }}
             >
               <Image src={stopIcon} class="size-3" style={{ tintColor: token("chat") }} />
             </Button>

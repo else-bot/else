@@ -1,4 +1,8 @@
-"""Translate GPUI's AT-SPI screenshot-pixel bounds into omabox layout coordinates."""
+"""Translate AT-SPI bounds into omabox layout coordinates: centre divided by TREE_SCALE.
+
+GPUI reported physical pixels (scale 2); GTK, which the NSH app uses on Linux,
+reports logical ones (scale 1, the default in shoot.sh).
+"""
 import re
 import sys
 name=sys.argv[1]

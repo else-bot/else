@@ -6,7 +6,7 @@ import { Button, ContextMenu, TextView } from "nsh/base";
 import { Haptics } from "nsh/mobile";
 import { type ChatLine, Chats, type ExchangeItem, type MailItem, type OutcomeItem } from "else-native";
 import chevronRight from "../../assets/chevron-right.svg";
-import { showError } from "../pages/Chat";
+import { showError } from "../alerts";
 import { nav } from "../nav";
 import { AskCard } from "./asks/AskCard";
 import { Files } from "./Files";
@@ -33,9 +33,11 @@ export function Line(props: { bot: string; line: ChatLine }) {
           case "bot":
             return (
               <WithMenu bot={props.bot} line={props.line}>
-                <BotBubble line={props.line} />
+                <BotBubble bot={props.bot} line={props.line} />
               </WithMenu>
             );
+          case "rule":
+          case "event":
           case "note":
             return (
               <View class="items-center px-6 py-2">
@@ -48,6 +50,11 @@ export function Line(props: { bot: string; line: ChatLine }) {
             return <Mail bot={props.bot} mails={props.line.mails} />;
           case "ask":
             return <AskCard bot={props.bot} ask={props.line.ask!} />;
+          case "quiet":
+            return <QuietRuns bot={props.bot} line={props.line} />;
+          case "gap":
+            // Only a desktop's Find loads windows with gaps between them.
+            return <View />;
           default:
             return <Typing />;
         }
@@ -73,12 +80,26 @@ function OwnerBubble(props: { bot: string; line: ChatLine }) {
               </View>
             )}
           </If>
+          {/* A reply to several passages: each numbered, then what the
+              owner said of it. */}
+          {line().passages.map((passage) => (
+            <View class="gap-1">
+              <View class="border-l-2 border-white/60 pl-2">
+                <Text class="text-sm leading-[19px] text-white/80">{`${passage.number} · ${passage.excerpt}`}</Text>
+              </View>
+              <If when={passage.comment !== ""}>
+                <Text class="select-text text-[17px] leading-[22px] text-white">{passage.comment}</Text>
+              </If>
+            </View>
+          ))}
           {/* Mentions of bots show in bold, the rest exactly as typed. */}
-          <Text class="select-text text-[17px] leading-[22px] text-white">
-            {line().pieces.map((piece) => (
-              <Text class={piece.mention ? "font-bold" : ""}>{piece.text}</Text>
-            ))}
-          </Text>
+          <If when={line().pieces.length > 0}>
+            <Text class="select-text text-[17px] leading-[22px] text-white">
+              {line().pieces.map((piece) => (
+                <Text class={piece.mention ? "font-bold" : ""}>{piece.text}</Text>
+              ))}
+            </Text>
+          </If>
         </View>
       </If>
       <If when={line().outcome}>{(outcome) => <OutcomeLine bot={props.bot} outcome={outcome()} />}</If>
@@ -126,10 +147,13 @@ const replyClasses = {
   link: "text-primary",
 };
 
-function BotBubble(props: { line: ChatLine }) {
+function BotBubble(props: { bot: string; line: ChatLine }) {
   const line = () => props.line;
   return (
     <View class="w-full gap-1 px-4 pt-1.5 pb-2.5">
+      <If when={line().files.length > 0}>
+        <Files bot={props.bot} files={line().files} />
+      </If>
       <TextView
         markdown={line().markdown}
         options={{ streaming: line().streaming }}
@@ -145,6 +169,22 @@ function BotBubble(props: { line: ChatLine }) {
         )}
       </If>
     </View>
+  );
+}
+
+/** Routine runs with no news, folded to one line; a tap shows their messages. */
+function QuietRuns(props: { bot: string; line: ChatLine }) {
+  const line = () => props.line;
+  return (
+    <Button
+      onPress={() => Chats.toggleQuiet(props.bot, line().key).catch(() => {})}
+      accessibilityLabel={`${line().text} ${line().detail}, ${line().meta}. ${line().open ? "Hide" : "Show"} the run's replies`}
+      class="items-center px-6 py-2"
+    >
+      <Text class="text-center text-xs leading-4 text-muted-foreground">
+        {`${line().detail} · ${line().meta}`}
+      </Text>
+    </Button>
   );
 }
 

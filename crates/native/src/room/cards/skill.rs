@@ -50,6 +50,8 @@ pub struct SkillCard {
     pub scope: String,
     /// The keys it needs, one masked field each.
     pub keys: Vec<String>,
+    /// A chip for each key: "Needs GITHUB_TOKEN".
+    pub needs: Vec<String>,
     /// What the key fields' note says, when there are any.
     pub keys_note: Option<String>,
     /// What the install button says.
@@ -98,6 +100,11 @@ pub(super) fn show(item: &mut AskItem, install: &SkillInstall, state: &SkillStat
         }
         .into(),
         keys: install.env.clone(),
+        needs: install
+            .env
+            .iter()
+            .map(|var| format!("Needs {var}"))
+            .collect(),
         keys_note: (!install.env.is_empty()).then(|| skill::keys_note(&install.secret)),
         install_label: skill::install_label(scope, resend, name),
     });

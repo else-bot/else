@@ -107,18 +107,37 @@ else:
 '''
 
 
-def make_binaries(directory):
+def make_binaries(directory, version=VERSION):
+    """The API executable and, per platform, the app as `nsh package` writes it."""
     directory.mkdir()
-    for binary in binaries.BINARIES:
-        path = directory / binary
-        path.write_bytes(f"fixture for {binary}".encode())
-        path.chmod(0o755)
+    api = directory / "else-api"
+    api.write_bytes(b"fixture for else-api")
+    api.chmod(0o755)
+    for platform in binaries.PLATFORMS:
+        root = directory / platform
+        if platform.startswith("macos"):
+            contents = root / "else.bot.app/Contents"
+            (contents / "MacOS").mkdir(parents=True)
+            (contents / "Info.plist").write_bytes(plistlib.dumps({
+                "CFBundleIdentifier": "bot.else.desktop", "CFBundleExecutable": "elsebot",
+                "CFBundleShortVersionString": version}))
+        else:
+            (root / "else.bot/nsh").mkdir(parents=True)
+            (root / "else.bot/nsh/app.json").write_text(json.dumps({"id": "bot.else.desktop", "version": version}))
+        runner = root / binaries.desktop_executable(platform)
+        runner.write_bytes(f"runner for {platform}".encode())
+        runner.chmod(0o755)
+
+
+def desktop_app(source, platform):
+    return source / platform / binaries.desktop_member(platform)
 
 
 def package_all(source, output):
     with contextlib.redirect_stdout(io.StringIO()):
         for platform in binaries.PLATFORMS:
-            binaries.package(VERSION, platform, source, output)
+            binaries.package_api(VERSION, platform, source / "else-api", output)
+            binaries.package_desktop(VERSION, platform, desktop_app(source, platform), output)
 
 
 class RustSetup(unittest.TestCase):
@@ -301,36 +320,55 @@ class Archives(unittest.TestCase):
             package_all(source, output)
             assets = binaries.release_assets(VERSION, output)
             self.assertEqual(len(assets), 7)
-            for archive in assets[:-1]:
-                binary = next(binary for binary in binaries.BINARIES if archive.name.startswith(binary))
-                bundled = binary == "else-desktop" and "macos-arm64" in archive.name
-                executable = "else.bot.app/Contents/MacOS/else-desktop" if bundled else binary
-                with tarfile.open(archive) as tar:
-                    self.assertEqual(tar.extractfile(executable).read(), (source / binary).read_bytes())
-                    self.assertEqual(tar.getmember(executable).mode, 0o755)
-                    if bundled:
+            for platform in binaries.PLATFORMS:
+                with tarfile.open(output / binaries.archive_name("else-api", VERSION, platform)) as tar:
+                    self.assertEqual(tar.getnames(), ["else-api"])
+                    self.assertEqual(tar.extractfile("else-api").read(), b"fixture for else-api")
+                    self.assertEqual(tar.getmember("else-api").mode, 0o755)
+                with tarfile.open(output / binaries.archive_name("else-desktop", VERSION, platform)) as tar:
+                    runner = ("else.bot.app/Contents/MacOS/elsebot" if platform == "macos-arm64"
+                              else "else.bot/elsebot")
+                    self.assertEqual(tar.extractfile(runner).read(), f"runner for {platform}".encode())
+                    self.assertTrue(tar.getmember(runner).mode & 0o111)
+                    if platform == "macos-arm64":
                         info = plistlib.loads(tar.extractfile("else.bot.app/Contents/Info.plist").read())
                         self.assertEqual(info["CFBundleShortVersionString"], VERSION)
-                        self.assertEqual(info["CFBundleExecutable"], binary)
-                        self.assertEqual(info["CFBundleIconFile"], "else-bot.icns")
-                        self.assertEqual(tar.extractfile("else.bot.app/Contents/Resources/else-bot.icns").read(),
-                                         (ROOT / "media/branding/icons/else-bot.icns").read_bytes())
                         self.assertNotIn("else.bot.app/Contents/Resources/installation.json", tar.getnames())
+                    else:
+                        self.assertEqual(json.loads(tar.extractfile("else.bot/nsh/app.json").read())["version"],
+                                         VERSION)
             for line in assets[-1].read_text().splitlines():
                 digest, name = line.split("  ")
                 self.assertEqual(digest, hashlib.sha256((output / name).read_bytes()).hexdigest())
             package_all(source, output)
             self.assertEqual(len(list(output.glob("*.tar.gz"))), 6)
 
-    def test_missing_binary_does_not_produce_a_partial_platform(self):
+    def test_missing_executable_produces_no_archive(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             source, output = root / "bin", root / "dist"
             make_binaries(source)
-            (source / "else-desktop").unlink()
+            (source / "else-api").unlink()
+            (source / "linux-amd64" / binaries.desktop_executable("linux-amd64")).unlink()
             with self.assertRaisesRegex(ValueError, "missing executable"):
-                binaries.package(VERSION, "linux-amd64", source, output)
-            self.assertEqual(list(output.iterdir()), [])
+                binaries.package_api(VERSION, "linux-amd64", source / "else-api", output)
+            with self.assertRaisesRegex(ValueError, "missing executable"):
+                binaries.package_desktop(VERSION, "linux-amd64", desktop_app(source, "linux-amd64"), output)
+            self.assertFalse(output.exists() and any(output.iterdir()))
+
+    def test_a_desktop_build_of_another_version_or_app_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, output = root / "bin", root / "dist"
+            make_binaries(source, version="0.0.1")
+            for platform in ("linux-amd64", "macos-arm64"):
+                with self.subTest(platform=platform), self.assertRaisesRegex(ValueError, "not '0.0.2'"):
+                    binaries.package_desktop(VERSION, platform, desktop_app(source, platform), output)
+            app = desktop_app(source, "linux-amd64")
+            (app / "nsh/app.json").write_text(json.dumps({"id": "com.example.other", "version": VERSION}))
+            with self.assertRaisesRegex(ValueError, "not 'bot.else.desktop'"):
+                binaries.package_desktop(VERSION, "linux-amd64", app, output)
+            self.assertFalse(output.exists() and any(output.iterdir()))
 
     def test_interrupted_packaging_preserves_the_previous_archive(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -342,13 +380,14 @@ class Archives(unittest.TestCase):
             previous = archive.read_bytes()
             with patch.object(tarfile.TarFile, "addfile", side_effect=OSError("disk full")):
                 with self.assertRaisesRegex(OSError, "disk full"):
-                    binaries.package(VERSION, "linux-amd64", source, output)
+                    binaries.package_api(VERSION, "linux-amd64", source / "else-api", output)
             self.assertEqual(archive.read_bytes(), previous)
             self.assertEqual(len(list(output.iterdir())), 6)
 
 
 IMAGE = "ghcr.io/else-bot/else-guest@sha256:" + "a" * 64
-CRATES = ("else-api", "else-desktop", "else-tailnet", "else-visual")
+CRATES = ("else-api", "else-client", "else-tailnet", "else-visual")
+NSH_JSON = '{\n  "name": "else.bot",\n  "id": "bot.else.desktop",\n  "version": "0.0.1",\n  "build": 1\n}\n'
 # A crates.io package that happens to share the initial workspace version.
 REGISTRY_CRATE = ('\n[[package]]\nname = "registry-crate"\nversion = "0.0.1"\n'
                   'source = "registry+https://github.com/rust-lang/crates.io-index"\n')
@@ -370,7 +409,7 @@ class Publication(unittest.TestCase):
         self.git("config", "tag.gpgsign", "false")
         self.git("remote", "add", "origin", str(self.remote))
         for path, text in (("infra/guest/Dockerfile", "FROM scratch\n"), ("infra/guest-base.json", "{}\n"),
-                           ("infra/guest-image.json", "{}\n")):
+                           ("infra/guest-image.json", "{}\n"), ("apps/desktop/nsh.json", NSH_JSON)):
             (self.repo / path).parent.mkdir(parents=True, exist_ok=True)
             (self.repo / path).write_text(text)
         self.commit_version("0.0.1")
@@ -458,7 +497,9 @@ class Publication(unittest.TestCase):
         candidate = self.prepare()
         self.assertEqual(self.git("rev-parse", f"{candidate}^"), main)
         self.assertEqual(self.git("diff-tree", "--no-commit-id", "--name-only", "-r", candidate).splitlines(),
-                         ["Cargo.lock", "Cargo.toml", "infra/guest-image.json"])
+                         ["Cargo.lock", "Cargo.toml", "apps/desktop/nsh.json", "infra/guest-image.json"])
+        self.assertEqual(self.git("show", f"{candidate}:apps/desktop/nsh.json"),
+                         NSH_JSON.replace('"0.0.1"', '"0.0.2"').strip())
         self.assertEqual(tomllib.loads(self.git("show", f"{candidate}:Cargo.toml"))["workspace"]["package"]["version"],
                          VERSION)
         lock = tomllib.loads(self.git("show", f"{candidate}:Cargo.lock"))
@@ -518,12 +559,23 @@ class Publication(unittest.TestCase):
     def test_dependency_changes_hidden_in_the_release_files_are_rejected(self):
         candidate = self.prepare()
         for path, extra in (("Cargo.lock", '\n[[package]]\nname = "gpui-base"\nversion = "9.9.9"\n'),
-                            ("Cargo.toml", '\n[patch.crates-io]\ngpui-base = { git = "https://example.invalid" }\n')):
+                            ("Cargo.toml", '\n[patch.crates-io]\ngpui-base = { git = "https://example.invalid" }\n'),
+                            ("apps/desktop/nsh.json", '{"dependencies": {"evil": {"path": "/tmp"}}}\n')):
             with self.subTest(path=path):
                 tampered = self.tamper(candidate, path, extra)
                 with self.assertRaisesRegex(release.Fail, f"changes {path} beyond the version bump"):
                     self.finalize(tampered)
         self.assertIsNone(self.remote_ref("refs/tags/v0.0.2"))
+
+    def test_a_commit_from_before_the_nsh_app_releases_without_nsh_json(self):
+        self.git("rm", "-q", "apps/desktop/nsh.json")
+        self.git("commit", "-q", "-m", "before the NSH app")
+        self.git("push", "-q", "origin", "main")
+        candidate = self.prepare()
+        self.assertEqual(self.git("diff-tree", "--no-commit-id", "--name-only", "-r", candidate).splitlines(),
+                         ["Cargo.lock", "Cargo.toml", "infra/guest-image.json"])
+        self.finalize(candidate)
+        self.assertEqual(self.git("rev-parse", "v0.0.2^{}"), candidate)
 
     def test_a_tampered_unpublished_tag_is_never_resumed(self):
         tampered = self.tamper(self.prepare(), "Cargo.lock", '\n[[package]]\nname = "evil"\nversion = "1.0.0"\n')

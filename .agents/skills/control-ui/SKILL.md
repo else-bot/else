@@ -13,11 +13,13 @@ harnesses and the current session's UI tools. Read the
 
 ## Setup
 
-1. Identify the surface: native Rust desktop, service-backed flow, or guest browser.
+1. Identify the surface: the NSH desktop app (`apps/desktop`), service-backed flow, or guest browser.
 2. Inspect existing test and demo scripts before choosing a driver.
 3. Follow the session's desktop containment rules before launching an app,
    running GUI tests, taking screenshots, or sending input.
-4. For native desktop work, use the documented isolated desktop harness.
+4. For native desktop work, use the documented isolated desktop harness:
+   [the native desktop guide](../verify-else/native-desktop.md). Package the
+   app with `scripts/package-desktop.sh`; the window class is `bot.else.desktop`.
    For browser work, follow the session's browser-tool rules and use the
    repository's existing browser controls when appropriate.
 5. Confirm the app is healthy and the selected window or page is the intended one.
@@ -38,8 +40,9 @@ verification gap. Do not add an unrelated application stack just to run a probe.
 
 ## Omabox command reference
 
-On Linux, read the installed omabox skill, then use `scripts/dev.py run` for
-an isolated API and desktop. Use `scripts/dev.py test` for Rust tests.
+On Linux, read the installed omabox skill, then use `scripts/dev.py run
+--desktop-binary .else-dev/desktop-package/else.bot/elsebot` for an isolated API
+and the packaged desktop (without `--desktop-binary` it starts only the API). Use `scripts/dev.py test` for Rust tests.
 Keep the printed box name and window address for all input and screenshots.
 Confirm installed syntax with `omabox help scroll` and `omabox help keys`.
 

@@ -1,6 +1,6 @@
 //! HTTP client for the else.bot API.
 //!
-//! Requests run on a private Tokio runtime, away from GPUI's render path.
+//! Requests run on a private Tokio runtime, away from the UI thread.
 //! Redirects are never followed, so the bearer token can only reach the one
 //! configured origin; it is attached as a sensitive header, never a URL.
 //! HTTPS and WSS share one TLS configuration that verifies certificates
@@ -387,6 +387,34 @@ impl Client {
         self.run(async move {
             let request = this.request(Method::GET, "/v1/capabilities");
             this.send_json(request).await
+        })
+        .await
+    }
+
+    /// The server's version and the work an update would interrupt.
+    pub async fn update_report(
+        self: Arc<Self>,
+    ) -> Result<else_wire::maintenance::Report, ClientError> {
+        let this = self.clone();
+        self.run(async move {
+            let request = this.request(Method::GET, "/v1/maintenance/update");
+            this.send_json(request).await
+        })
+        .await
+    }
+
+    /// Whether the server is ready to serve. An older server without the
+    /// check answers 404, which counts as ready.
+    pub async fn ready(self: Arc<Self>) -> Result<(), ClientError> {
+        let this = self.clone();
+        self.run(async move {
+            let request = this.request(Method::GET, "/readyz");
+            match this.send_json::<serde_json::Value>(request).await {
+                Ok(_) => Ok(()),
+                Err(ClientError::Api { status: 404, .. }) => Ok(()),
+                Err(ClientError::Protocol(why)) if why.starts_with("HTTP 404") => Ok(()),
+                Err(err) => Err(err),
+            }
         })
         .await
     }

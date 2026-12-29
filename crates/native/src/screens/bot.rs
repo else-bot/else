@@ -127,6 +127,8 @@ impl OpenBot {
                     .clone()
                     .rules(bot)
                     .await
+                    // The first read of a bot's rules counts as seen.
+                    .inspect(|file| crate::layout::rules_read(bot, file.version))
                     .map_err(|err| session::redact_keys(err.to_string()))
             },
         );

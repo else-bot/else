@@ -10,7 +10,7 @@ import { AlertDialog, Button, createNavStack, Dialog, NavPage, NavStack } from "
 import { Haptics } from "nsh/mobile";
 import { type AvatarChoice, BotAvatar, type BotFormState, BotForms, type OptionItem, type PickList, type ProfileLists } from "else-native";
 import { bots } from "else-native/session";
-import { type Form, message, useScope } from "../scope";
+import { type Form, message, useScope } from "else-native/scope";
 import { Group, LinkRow, NameField, OptionRow, Problem, Section, separated } from "../components/Grouped";
 import { closeSheet, nav, sheet, type SheetRoute } from "../nav";
 
@@ -20,11 +20,13 @@ const EMPTY: BotFormState = {
   color: "",
   action: "",
   ready: false,
+  locked: false,
   closing: "clean",
   problem: null,
   shapes: [],
   colors: [],
   model: null,
+  categories: [],
   done: null,
 };
 
@@ -162,6 +164,7 @@ function FormPage(props: {
           <Group class="p-4">
             <Choices
               choices={state().shapes}
+              locked={state().locked}
               onPick={(id) => form.act((form) => BotForms.setShape(form, id))}
               draw={(choice) => <BotAvatar shape={choice.id} color={state().color} size={34} />}
             />
@@ -169,6 +172,7 @@ function FormPage(props: {
           <Group class="p-4">
             <Choices
               choices={state().colors}
+              locked={state().locked}
               onPick={(id) => form.act((form) => BotForms.setColor(form, id))}
               draw={(choice) => (
                 <View
@@ -181,7 +185,7 @@ function FormPage(props: {
           <If when={state().model}>
             {(row) => (
               <Section footer="Starts at the server's default provider and model. Change it later from the bot's chat.">
-                <LinkRow title="Model" value={row().detail} onPress={row().opens ? props.onModel : null} />
+                <LinkRow title="Model" value={row().detail} onPress={row().opens && !state().locked ? props.onModel : null} />
               </Section>
             )}
           </If>
@@ -206,6 +210,7 @@ function BoundName(props: { form: Form<BotFormState>; autoFocus: boolean; onSubm
   return (
     <NameField
       value={name()}
+      readonly={form.state().locked}
       autoFocus={props.autoFocus}
       onChange={(value) => {
         name.set(value);
@@ -219,6 +224,7 @@ function BoundName(props: { form: Form<BotFormState>; autoFocus: boolean; onSubm
 /** A wrapping row of choices, the picked one ringed. */
 function Choices(props: {
   choices: AvatarChoice[];
+  locked: boolean;
   onPick: (id: string) => void;
   draw: (choice: AvatarChoice) => JSX.Element;
 }) {
@@ -227,6 +233,7 @@ function Choices(props: {
       {props.choices.map((choice) => (
         <Button
           selected={choice.picked}
+          disabled={props.locked}
           accessibilityLabel={choice.label}
           onPress={() => {
             Haptics.selection();

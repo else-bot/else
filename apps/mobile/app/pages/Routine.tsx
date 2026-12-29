@@ -1,11 +1,12 @@
 // One routine or reminder, opened from the bot's details: when it runs, its
-// task, and the owner's controls, as the desktop's panel has them: on or
-// off, quiet runs, retrying a failure or clearing it, and deleting. It shows
-// the routine from the open chat, so it follows live updates.
+// task, its recent runs, and the owner's controls, as the desktop's panel has
+// them: on or off, quiet runs, retrying a failure or clearing it, and
+// deleting. It shows the routine from the open chat, so it follows live
+// updates.
 import { effect, Scroll, Text, View } from "nsh";
 import { AlertDialog, NavPage } from "nsh/base";
 import { BotRoutines, type RoutineState, type RoutineView } from "else-native";
-import { ActionRow, Card, Footnote, Section, separated, Separator, SwitchRow } from "../components/Grouped";
+import { ActionRow, Card, Footnote, Problem, Section, separated, Separator, SwitchRow } from "../components/Grouped";
 import { nav } from "../nav";
 import { useBot } from "./Details";
 
@@ -54,7 +55,8 @@ export function Routine(props: { bot: string; routine: string }) {
   );
 }
 
-/** The routine on the lists: when it runs, its task and its controls. */
+/** The routine on the lists: when it runs, its task, its recent runs and its
+ * controls. */
 function Shown(props: {
   bot: string;
   routine: string;
@@ -76,6 +78,20 @@ function Shown(props: {
       <Section title="Task">
         <Text class="select-text px-4 py-[11px] text-[15px] leading-5 text-foreground">{view().task}</Text>
       </Section>
+      <If when={view().runsProblem}>{(problem) => <Problem text={problem()} />}</If>
+      <If when={view().runs.length > 0}>
+        <Section title="Recent runs">
+          <View>
+            {() =>
+              separated(
+                view().runs.map((line) => (
+                  <Text class="px-4 py-[11px] text-[15px] leading-5 text-muted-foreground">{line}</Text>
+                )),
+              )
+            }
+          </View>
+        </Section>
+      </If>
       <View>
         <Card>
           <SwitchRow

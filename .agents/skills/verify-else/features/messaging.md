@@ -46,7 +46,7 @@ to read `failed`, then POST `{"attempt":1}` to `.../turns/{turn}/retry`
 (`--expected 202`, then `200` for the repeat). The fixture has no failing
 marker, so natively send the failing turn through the probe and click the
 footer's **Retry**. The `ws` target starts real loopback
-WebSockets, but does not render GPUI.
+WebSockets, but does not render the desktop app.
 
 For native proof, use `--fixture-provider` with the private session in the
 [native desktop guide](../native-desktop.md). It supplies an offline Codex

@@ -4,7 +4,7 @@ import { Scroll, signal, Text, View } from "nsh";
 import { NavPage } from "nsh/base";
 import { type EmailView, Mail } from "else-native";
 import { Footnote, Group, LinkRow, Section, separated, ValueRow } from "../components/Grouped";
-import { message } from "../scope";
+import { message } from "else-native/scope";
 
 type Loaded = { kind: "loading" } | { kind: "failed"; message: string } | { kind: "shown"; email: EmailView };
 

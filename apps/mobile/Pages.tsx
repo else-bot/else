@@ -5,13 +5,14 @@ import { mount, signal, Storage, View } from "nsh";
 import { NavStack } from "nsh/base";
 import { Window } from "nsh/desktop";
 import { Session } from "else-native";
-import { ready } from "else-native/session";
 import { nav, newStack, type Route } from "./app/nav";
 import { FormSheet } from "./app/pages/BotForm";
 import { CategoryEditorPage, CategoryList, CategoryPickerPage } from "./app/pages/Categories";
 
 const started = signal(false);
-Promise.all([ready, Session.resume().catch(() => false)]).finally(() => started.set(true));
+Session.resume()
+  .catch(() => false)
+  .finally(() => started.set(true));
 
 function Pages() {
   const stack = newStack();
