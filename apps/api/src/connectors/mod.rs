@@ -48,62 +48,6 @@ pub fn sensitive_log_target(target: &str) -> bool {
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::io::Write;
-    use tracing_subscriber::layer::SubscriberExt;
-
-    #[derive(Clone, Default)]
-    struct Capture(Arc<std::sync::Mutex<Vec<u8>>>);
-    impl Write for Capture {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    #[test]
-    fn protocol_credentials_cannot_be_enabled_by_trace_directives() {
-        let capture = Capture::default();
-        let writer = capture.clone();
-        let subscriber = tracing_subscriber::registry()
-            .with(tracing_subscriber::EnvFilter::new(
-                "trace,io_imap::client=trace,io_smtp::client=trace",
-            ))
-            .with(tracing_subscriber::filter::filter_fn(|meta| {
-                !sensitive_log_target(meta.target())
-            }))
-            .with(
-                tracing_subscriber::fmt::layer()
-                    .without_time()
-                    .with_ansi(false)
-                    .with_writer(move || writer.clone()),
-            );
-        tracing::subscriber::with_default(subscriber, || {
-            tracing::trace!(target:"io_imap::client", "SASL private-app-password");
-            tracing::trace!(target:"io_smtp::client", "private message body");
-            tracing::trace!(target:"reqwest::body", "private refresh token");
-            tracing::info!(target:"else_api::connectors", "safe health update");
-        });
-        let bytes = capture.0.lock().unwrap();
-        let logged = String::from_utf8_lossy(&bytes);
-        assert!(logged.contains("safe health update"));
-        assert!(!logged.contains("private"));
-    }
-
-    #[test]
-    fn reconnect_delays_grow_and_stay_bounded() {
-        assert_eq!(retry_delay(1), Duration::from_secs(10));
-        assert_eq!(retry_delay(2), Duration::from_secs(20));
-        assert_eq!(retry_delay(5), Duration::from_secs(160));
-        assert_eq!(retry_delay(u32::MAX), Duration::from_secs(300));
-    }
-}
-
 /// How a mutating mail command that failed settles, logged at warn with
 /// its phase and reason. A send that stopped before the server had the
 /// whole message sent nothing; any other failed change may have happened.
@@ -977,4 +921,60 @@ async fn stop_watch(watching: &mut Option<Watching>) {
 }
 fn retry_delay(failures: u32) -> Duration {
     Duration::from_secs((5u64 << failures.min(6)).min(300))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    #[derive(Clone, Default)]
+    struct Capture(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl Write for Capture {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn protocol_credentials_cannot_be_enabled_by_trace_directives() {
+        let capture = Capture::default();
+        let writer = capture.clone();
+        let subscriber = tracing_subscriber::registry()
+            .with(tracing_subscriber::EnvFilter::new(
+                "trace,io_imap::client=trace,io_smtp::client=trace",
+            ))
+            .with(tracing_subscriber::filter::filter_fn(|meta| {
+                !sensitive_log_target(meta.target())
+            }))
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .without_time()
+                    .with_ansi(false)
+                    .with_writer(move || writer.clone()),
+            );
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::trace!(target:"io_imap::client", "SASL private-app-password");
+            tracing::trace!(target:"io_smtp::client", "private message body");
+            tracing::trace!(target:"reqwest::body", "private refresh token");
+            tracing::info!(target:"else_api::connectors", "safe health update");
+        });
+        let bytes = capture.0.lock().unwrap();
+        let logged = String::from_utf8_lossy(&bytes);
+        assert!(logged.contains("safe health update"));
+        assert!(!logged.contains("private"));
+    }
+
+    #[test]
+    fn reconnect_delays_grow_and_stay_bounded() {
+        assert_eq!(retry_delay(1), Duration::from_secs(10));
+        assert_eq!(retry_delay(2), Duration::from_secs(20));
+        assert_eq!(retry_delay(5), Duration::from_secs(160));
+        assert_eq!(retry_delay(u32::MAX), Duration::from_secs(300));
+    }
 }
