@@ -473,7 +473,7 @@ fn short_reason(reason: &str) -> String {
 }
 
 fn ratio(used: u64, size: u64) -> Option<f64> {
-    (size > 0).then(|| used as f64 / size as f64 * 100.)
+    (size > 0).then_some(used as f64 / size as f64 * 100.)
 }
 
 fn meter(label: &'static str, value: String, percent: Option<f64>, warning: bool, cx: &App) -> Div {

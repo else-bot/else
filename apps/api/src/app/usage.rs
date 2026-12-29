@@ -368,7 +368,7 @@ fn rise_ratio(base: &[Group], other: &[Group]) -> Option<f64> {
             }
         }
     }
-    (base_rise >= CLEAN_SIGNAL).then(|| other_rise / base_rise)
+    (base_rise >= CLEAN_SIGNAL).then_some(other_rise / base_rise)
 }
 
 fn window<'a>(
