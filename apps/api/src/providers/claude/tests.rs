@@ -1997,3 +1997,198 @@ async fn stream_with_text_between_tool_calls_saves_every_message_and_hides_argum
     .unwrap();
     assert_eq!(remembered, saved);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_sent_during_a_long_shell_call_is_delivered_at_the_first_boundary() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::{Arc, Mutex};
+    use tokio::sync::Notify;
+
+    struct SteerSink {
+        pending: Mutex<Vec<crate::app::providers::Steer>>,
+        events: Mutex<Vec<String>>,
+        tool_started: Notify,
+        steer_written: Notify,
+    }
+
+    #[async_trait]
+    impl crate::app::providers::TurnSink for SteerSink {
+        async fn packet(
+            &self,
+            _: &crate::app::providers::Selection,
+            _: &str,
+        ) -> Result<(), crate::app::providers::Fenced> {
+            Ok(())
+        }
+        async fn sending(&self) -> Result<(), crate::app::providers::Fenced> {
+            Ok(())
+        }
+        async fn running(&self) -> Result<(), crate::app::providers::Fenced> {
+            Ok(())
+        }
+        async fn text(&self, text: &str) -> Result<(), crate::app::providers::Fenced> {
+            self.events.lock().unwrap().push(format!("text:{text}"));
+            Ok(())
+        }
+        async fn end_message(&self) -> Result<(), crate::app::providers::Fenced> {
+            Ok(())
+        }
+        async fn tool_called(&self) {
+            self.events.lock().unwrap().push("tool_called".into());
+            self.tool_started.notify_one();
+        }
+        async fn session(&self, _: &SessionState) -> Result<(), crate::app::providers::Fenced> {
+            Ok(())
+        }
+        async fn reported(
+            &self,
+            _: &serde_json::Value,
+            _: &str,
+        ) -> Result<(), crate::app::providers::Fenced> {
+            Ok(())
+        }
+        async fn steers(&self) -> Vec<crate::app::providers::Steer> {
+            self.pending.lock().unwrap().clone()
+        }
+        async fn steer_sending(
+            &self,
+            turn_id: Uuid,
+        ) -> Result<bool, crate::app::providers::Fenced> {
+            let mut pending = self.pending.lock().unwrap();
+            let had = pending.len();
+            pending.retain(|s| s.turn_id != turn_id);
+            let moved = pending.len() != had;
+            if moved {
+                self.events
+                    .lock()
+                    .unwrap()
+                    .push(format!("steer_sending:{turn_id}"));
+                self.steer_written.notify_one();
+            }
+            Ok(moved)
+        }
+        async fn steered(&self, turn_id: Uuid) -> Result<(), crate::app::providers::Fenced> {
+            self.events
+                .lock()
+                .unwrap()
+                .push(format!("steered:{turn_id}"));
+            Ok(())
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let release = dir.path().join("release_tool1");
+    let program = dir.path().join("claude");
+    std::fs::write(
+        &program,
+        format!(
+            r#"#!/usr/bin/env python3
+import json, os, sys, threading, time
+a = sys.argv[1:]
+if a[:1] == ["--version"]: print("2.1.999 (Claude Code)"); sys.exit()
+if a[:1] == ["auth"]: print('{{"loggedIn":true}}'); sys.exit()
+out = lambda e: print(json.dumps(e), flush=True)
+model = a[a.index("--model") + 1]
+tools = [t for t in a[a.index("--tools") + 1].split(",") if t]
+out({{"type": "system", "subtype": "init", "model": model, "tools": tools,
+     "mcp_servers": [{{"name": "elsebot", "status": "connected"}}]}})
+initial = json.loads(sys.stdin.readline())
+out({{"type": "user", "uuid": initial["uuid"], "isReplay": True}})
+
+queued = []
+got_steer = threading.Event()
+def read_stdin():
+    for line in sys.stdin:
+        line = line.strip()
+        if line:
+            queued.append(json.loads(line))
+            got_steer.set()
+threading.Thread(target=read_stdin, daemon=True).start()
+
+out({{"type": "assistant", "message": {{"model": model, "role": "assistant",
+     "content": [{{"type": "tool_use", "id": "t1", "name": "Bash", "input": {{"command": "sleep 60"}}}}]}}}})
+while not os.path.exists({release:?}):
+    time.sleep(0.01)
+got_steer.wait(timeout=5)
+out({{"type": "user", "uuid": "r1", "message": {{"role": "user",
+     "content": [{{"type": "tool_result", "tool_use_id": "t1", "content": "one"}}]}}}})
+for extra in list(queued):
+    out({{"type": "user", "uuid": extra["uuid"], "isReplay": True}})
+queued.clear()
+
+for idx in (2, 3):
+    out({{"type": "assistant", "message": {{"model": model, "role": "assistant",
+         "content": [{{"type": "tool_use", "id": f"t{{idx}}", "name": "Bash", "input": {{"command": f"echo {{idx}}"}}}}]}}}})
+    out({{"type": "user", "uuid": f"r{{idx}}", "message": {{"role": "user",
+         "content": [{{"type": "tool_result", "tool_use_id": f"t{{idx}}", "content": str(idx)}}]}}}})
+
+out({{"type": "stream_event", "event": {{"type": "content_block_delta", "delta": {{"type": "text_delta", "text": "done"}}}}}})
+out({{"type": "result", "subtype": "success", "is_error": False, "result": "done", "num_turns": 4}})
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let claude = Claude::detect(
+        Some(Host::new(dir.path(), &dir.path().join("bots"))),
+        Some(program),
+        Some(claude_home::HostConfig {
+            dir: dir.path().join("config"),
+            explicit: true,
+        }),
+        String::new(),
+    )
+    .await;
+    assert_eq!(claude.availability(), Availability::Available);
+
+    let steer_id = Uuid::new_v4();
+    let sink = Arc::new(SteerSink {
+        pending: Mutex::new(Vec::new()),
+        events: Mutex::new(Vec::new()),
+        tool_started: Notify::new(),
+        steer_written: Notify::new(),
+    });
+    let stop = Stop::default();
+    let mut input = specialist_turn(None);
+    input.delegation.origin = crate::app::providers::Origin::OwnerRequest;
+
+    let driver = {
+        let sink = sink.clone();
+        let stop = stop.clone();
+        let release = release.clone();
+        tokio::spawn(async move {
+            sink.tool_started.notified().await;
+            sink.pending
+                .lock()
+                .unwrap()
+                .push(crate::app::providers::Steer {
+                    turn_id: steer_id,
+                    text: "Also include MANGO.".into(),
+                    parts: Vec::new(),
+                    files: Vec::new(),
+                });
+            stop.steer();
+            sink.steer_written.notified().await;
+            std::fs::write(&release, "").unwrap();
+        })
+    };
+
+    let outcome = claude.run(input, sink.as_ref(), stop).await;
+    driver.await.unwrap();
+    assert_eq!(outcome, TurnOutcome::Completed);
+
+    let events = sink.events.lock().unwrap().clone();
+    assert_eq!(
+        events,
+        vec![
+            "tool_called".to_owned(),
+            format!("steer_sending:{steer_id}"),
+            format!("steered:{steer_id}"),
+            "tool_called".to_owned(),
+            "tool_called".to_owned(),
+            "text:done".to_owned(),
+        ],
+        "the steer was written during tool 1 and echoed at the first tool boundary before tool 2"
+    );
+}
