@@ -19,11 +19,11 @@ const MAX_MINUTES: u64 = MAX_DURATION.as_secs() / 60;
 
 pub(super) fn start_schema() -> Value {
     json!({
-        "description": "Start a long shell command on the owner's machine, in your project \
-            directory, that outlives this turn and else.bot restarts; returns its job_id at \
-            once. Processes your own shell starts end with the turn; this one does not. Then \
-            call host_job with wait true. It never restarts. A command that deletes or wipes \
-            needs approval, as in your shell.",
+        "description": "Start a host command in your project that outlives this turn and \
+            else.bot restarts, returning job_id at once; then call host_job with wait true. \
+            Use it for waits (CI, deploys, --watch, poll loops, long sleep) or commands over \
+            ~1 minute, because your shell blocks owner messages and ends with the turn. It \
+            never restarts. Destructive commands still need approval.",
         "inputSchema": { "type": "object", "properties": {
             "command": { "type": "string", "minLength": 1, "maxLength": 8000 },
             "purpose": { "type": "string", "minLength": 1, "maxLength": 200,

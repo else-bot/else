@@ -171,6 +171,11 @@ def run(runner):
                     {"job_id": "40000000-0000-0000-0000-000000000001", "status": "running"}),
                     self.call("host_job", {"job_id": "40000000-0000-0000-0000-000000000001", "wait": True},
                               {"status": "waiting", "parked": True})], "It runs on your machine; I'll report when it ends."),
+                "ci-wait-parks-on-host-job": ([self.call("host_job_start", {
+                    "command": "cd ~/src/acme/app && gh pr checks 42 --watch", "purpose": "Watch CI checks on PR 42"},
+                    {"job_id": "40000000-0000-0000-0000-000000000919", "status": "running"}),
+                    self.call("host_job", {"job_id": "40000000-0000-0000-0000-000000000919", "wait": True},
+                              {"status": "waiting", "parked": True})], "Watching CI on PR 42; I'll report when it finishes."),
                 "delegate-parks": ([self.call("delegate", {"target_bot_id": "00000000-0000-0000-0000-000000000004",
                                                           "task": "Research Reunion history"}, {"status": "pending", "parked": True})], "Handed it over."),
                 "delegate-attaches-project-file": ([self.call("delegate", {"target_bot_id": "00000000-0000-0000-0000-000000000004",

@@ -329,14 +329,13 @@ fn agent(input: &TurnInput, project: &str, delegation_rules: &str) -> String {
          each by the name in your tool list. You have no native web tools. Do not \
          spawn native sub-agents, teams, or agent sessions, or change your CLI's own \
          settings. If a request needs a capability you lack, say so plainly.\n\n\
-         Your project directory is {project} on the host and ~/work in your computer: files \
-         written in one are in the other. Keep your work there and do it in your computer by \
-         default (code, scripts, background jobs, browsing); use the host tools on your \
-         project directory when that is simpler. Each attempt ends after {attempt_minutes} \
-         minutes, so run long work as jobs and park on them. Act on \
-         the owner's machine outside your \
-         project only when the owner, in their own words, asked for that work there, and only \
-         on what it needs. Never read or change else.bot's own installation or data, other \
+         Your project directory is {project} on the host and ~/work in your computer (same \
+         files). Work in your computer by default; use host tools on your project when \
+         simpler. Foreground shell commands block owner messages and each attempt ends after \
+         {attempt_minutes} minutes: run waits (CI, deploys, --watch, polls, long sleep) or \
+         work over a minute as jobs (host_job_start, computer_job_start, or mcp_wait) and \
+         park. Act on the host outside your project only when the owner, in their own words, \
+         asked for it there, and only on what it needs. Never read or change else.bot's own installation or data, other \
          bots' directories, or credentials unless the owner explicitly asks. To share a \
          file, save it in your project and link its project-relative or ~/work/ path: \
          ![Chart](charts/result.png) shows an image (PNG, JPEG, GIF, WebP), \

@@ -345,3 +345,108 @@ async fn opencode_approves_a_delete_in_the_workdir_it_names() {
         json!({ "decision": "allow" })
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn foreground_wait_commands_are_refused_naming_host_job_while_mutations_and_host_jobs_run() {
+    let h = harness(TestApp::builder()).await;
+    let app = &h.app;
+    let main = app.main_bot().await;
+    let (_, token) = h
+        .running(&main, &format!("{GATE} Watch CI on PR 919"))
+        .await;
+
+    let claude = hook(app, Some(&token), "timeout 420 gh pr checks 919 --watch").await;
+    let output = &claude["hookSpecificOutput"];
+    assert_eq!(output["permissionDecision"], "deny", "{claude}");
+    let reason = output["permissionDecisionReason"].as_str().unwrap();
+    assert!(
+        reason.contains("host_job_start") && reason.contains("host_job"),
+        "{reason}"
+    );
+
+    let agy = antigravity_hook_in(
+        app,
+        Some(&token),
+        "while true; do gh pr checks 919; sleep 10; done",
+        Some("/home/me/repo"),
+    )
+    .await;
+    assert_eq!(agy["decision"], "deny", "{agy}");
+    let agy_reason = agy["reason"].as_str().unwrap();
+    assert!(agy_reason.contains("host_job_start"), "{agy_reason}");
+    assert!(
+        !agy_reason.contains("Name its directory"),
+        "wait refusals do not ask for ask_permission: {agy_reason}"
+    );
+
+    let oc = opencode_hook(app, Some(&token), "sleep 60", "/home/me/repo").await;
+    assert_eq!(oc["decision"], "deny", "{oc}");
+    assert!(
+        oc["reason"].as_str().unwrap().contains("host_job_start"),
+        "{oc}"
+    );
+
+    for allowed in [
+        "cargo build",
+        "git push origin main",
+        "sleep 2",
+        "gh pr checks 919",
+    ] {
+        assert_eq!(
+            hook(app, Some(&token), allowed).await,
+            json!({}),
+            "{allowed}"
+        );
+    }
+
+    let started = tool(
+        app,
+        &token,
+        "host_job_start",
+        json!({ "command": "sleep 60", "purpose": "Wait for CI on PR 919" }),
+    )
+    .await;
+    let job_id = started.ok()["job_id"].as_str().unwrap().to_owned();
+    let _ = tool(app, &token, "host_job_cancel", json!({ "job_id": job_id })).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wait_refusal_does_not_spend_a_destructive_approval() {
+    let h = harness(TestApp::builder()).await;
+    let app = &h.app;
+    let main = app.main_bot().await;
+    let command = "rm -rf ~/old-site && sleep 45";
+    let (_, token) = h
+        .running(&main, &format!("{GATE} Delete ~/old-site and wait"))
+        .await;
+
+    let ran = tool(
+        app,
+        &token,
+        "ask_permission",
+        json!({
+            "kind": "destructive",
+            "action": command,
+            "authorization": "Delete ~/old-site and wait"
+        }),
+    )
+    .await
+    .result;
+    assert_eq!(ran["status"], "approved", "{ran}");
+
+    let refused = hook(app, Some(&token), command).await;
+    let reason = refused["hookSpecificOutput"]["permissionDecisionReason"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(reason.contains("host_job_start"), "{refused}");
+
+    let started = tool(
+        app,
+        &token,
+        "host_job_start",
+        json!({ "command": command, "purpose": "Delete old-site and wait" }),
+    )
+    .await;
+    let job_id = started.ok()["job_id"].as_str().unwrap().to_owned();
+    let _ = tool(app, &token, "host_job_cancel", json!({ "job_id": job_id })).await;
+}

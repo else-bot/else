@@ -694,3 +694,83 @@ async fn waiting_on_a_lost_job_returns_it_with_the_check_its_effects_hint() {
         "{waited}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_message_while_parked_on_a_ci_host_job_answers_without_waiting_for_ci() {
+    let h = setup().await;
+    let app = &h.app;
+    let bot = app.create_bot("Scout").await;
+    let (turn, token) = h
+        .running(&bot, &format!("{GATE} Wait for CI on PR 919"))
+        .await;
+    let job = id(&start(
+        app,
+        &token,
+        "while [ ! -f ci_done ]; do sleep 0.1; done; echo ci passed",
+    )
+    .await);
+    assert_eq!(taken(app, &bot, job).await.status.as_str(), "running");
+
+    let parked = tool(
+        app,
+        &token,
+        "host_job",
+        json!({ "job_id": job, "wait": true }),
+    )
+    .await;
+    assert!(
+        else_api::app::tools::parks("host_job", &parked.body["result"]),
+        "{}",
+        parked.body
+    );
+    h.release(turn).await;
+    app.wait_turn(turn, &["waiting"]).await;
+
+    let follow = app
+        .send(&bot, Uuid::new_v4(), "Also check the deploy logs.", None)
+        .await;
+    assert!(follow.status.is_success(), "{:?}", follow.body);
+    assert_eq!(follow.body["turn"]["steered_into"], turn.to_string());
+
+    until(
+        "attempt 2 to answer the owner message while CI still runs",
+        async {
+            loop {
+                let (status, attempt): (String, i32) =
+                    sqlx::query_as("SELECT status, attempt FROM turns WHERE id = ?1")
+                        .bind(turn)
+                        .fetch_one(&app.db.pool)
+                        .await
+                        .unwrap();
+                if attempt >= 2 && status == "waiting" {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        },
+    )
+    .await;
+    let packet = h.packets().await.last().unwrap().clone();
+    assert!(
+        packet.contains("Also check the deploy logs."),
+        "the continuation answered the owner message immediately: {packet}"
+    );
+    assert_eq!(
+        app.state
+            .host_jobs
+            .job(bot_id(&bot), job)
+            .await
+            .unwrap()
+            .unwrap()
+            .status
+            .as_str(),
+        "running",
+        "the CI host job is still running untouched"
+    );
+
+    std::fs::write(project(app, &bot).join("ci_done"), "").unwrap();
+    assert_eq!(ended(app, &bot, job).await.status.as_str(), "completed");
+    app.wait_turn(turn, &["completed"]).await;
+    let final_packet = h.packets().await.last().unwrap().clone();
+    assert!(final_packet.contains("ci passed"), "{final_packet}");
+}
