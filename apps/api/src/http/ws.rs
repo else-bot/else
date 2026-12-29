@@ -49,7 +49,10 @@ use uuid::Uuid;
 
 use super::conversation::{bot_is_active, encode_cursor, parse_cursor};
 use super::{AppState, Routes};
-use crate::db::{bots, events};
+use crate::db::events;
+
+mod bots_feed;
+pub(crate) use bots_feed::BotsFeed;
 
 const MAX_MESSAGE: usize = 64 * 1024;
 const MAX_SUBSCRIPTIONS: usize = 32;
@@ -395,25 +398,26 @@ async fn wait(
 }
 
 async fn bots_channel(state: Arc<AppState>, sub: Sub) {
-    let mut wake = state.events.subscribe();
-    let mut last: Option<Value> = None;
+    let mut rx = state.bots_feed.subscribe();
+    let mut last: Option<Arc<Value>> = None;
     loop {
-        match guarded(&sub.token, bots::list(&state.db, true)).await {
-            Read::Cancelled => return,
-            Read::Failed => {}
-            Read::Done(listing) => {
-                let data = json!(else_wire::bots::BotList::from(&listing));
-                if last.as_ref() != Some(&data) {
-                    let body = json!({ "channel": "bots", "event": "bots.snapshot", "data": data });
-                    if !sub.send(body).await {
-                        return;
-                    }
-                    last = Some(data);
+        let current = rx.borrow_and_update().clone();
+        if let Some(data) = current
+            && last.as_ref() != Some(&data)
+        {
+            let body = json!({ "channel": "bots", "event": "bots.snapshot", "data": *data });
+            if !sub.send(body).await {
+                return;
+            }
+            last = Some(data);
+        }
+        tokio::select! {
+            _ = sub.token.cancelled() => return,
+            changed = rx.changed() => {
+                if changed.is_err() {
+                    return;
                 }
             }
-        }
-        if !wait(&mut wake, None, &sub.token).await {
-            return;
         }
     }
 }

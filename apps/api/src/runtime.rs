@@ -268,6 +268,9 @@ pub async fn start(
         );
     }
     let events = crate::events::EventHub::start(pool.clone(), shutdown.clone());
+    let (bots_feed, bots_feed_task) =
+        crate::http::ws::BotsFeed::new(pool.clone(), &events, shutdown.clone());
+    background.spawn("bots feed", bots_feed_task);
     let host_jobs = crate::host_jobs::HostJobs::new(
         pool.clone(),
         &config.data_dir,
@@ -353,6 +356,7 @@ pub async fn start(
         gate,
         grants,
         events,
+        bots_feed,
         server_instance_id: Uuid::new_v4(),
         auth_failures: Default::default(),
         computers,

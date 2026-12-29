@@ -35,6 +35,9 @@ pub mod waits;
 pub mod watchers;
 pub mod webhooks;
 
+#[cfg(test)]
+mod query_plans;
+
 use std::time::Duration;
 
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
