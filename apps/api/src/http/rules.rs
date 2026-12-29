@@ -20,7 +20,7 @@ use crate::app::rules::{
     Edit, MAX_BODY_CHARS, MAX_OWNER_WORDS_CHARS, MAX_TITLE_CHARS, Rules, parse_owner_words,
 };
 use crate::db::routines;
-use crate::db::rules::{self, Caller, RulesError, Saved};
+use crate::db::rules::{self, Caller, RulesError, UpdateOutcome};
 use crate::grants::Grant;
 
 pub fn routes() -> Routes {
@@ -45,11 +45,10 @@ impl From<RulesError> for ApiError {
 
 pub(super) fn schema() -> Value {
     json!({
-        "description": "Set one section of your rules file, which reaches you at the start of \
-            every turn, routine, webhook, and event turns included. Pass the section's whole new \
-            text; other sections stay. Put text the owner wants sent or typed exactly in backticks, \
-            or a ``` fence when multi-line, with placeholders such as {ISSUE_ID}. Empty content \
-            removes the section. The owner sees each change as a card.",
+        "description": "Set one section of your rules file, sent to you on every turn. Pass the \
+            whole new section text; other sections stay. Put exact text to send or type in \
+            backticks or a ``` fence with {PLACEHOLDERS}. Empty content removes the section. In a \
+            delegated task without a verified owner answer, this opens an approval card and parks.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -62,8 +61,8 @@ pub(super) fn schema() -> Value {
                                  limits, or permissions else.bot enforces. No '## '." },
                 "owner_words": { "type": "string", "minLength": 1,
                                  "maxLength": MAX_OWNER_WORDS_CHARS,
-                                 "description": "The owner's own words this change follows, \
-                                     quoted exactly." },
+                                 "description": "The owner's own words this change follows, or in \
+                                     a delegated task the words passed on by the asking bot." },
             },
             "required": ["section", "content", "owner_words"],
             "additionalProperties": false,
@@ -102,32 +101,68 @@ pub(super) async fn update(state: &AppState, grant: &Grant, args: &Value) -> Too
         turn_id: grant.turn_id,
     };
     match rules::update_for_turn(&state.db, caller, &edit, &owner_words).await {
-        Ok(Saved::Unchanged { version }) => {
+        Ok(UpdateOutcome::Unchanged { version }) => {
             Ok(Done::json(json!({ "version": version, "changed": false }))
                 .logged(format!("rules unchanged at version {version}")))
         }
-        Ok(Saved::Saved(update)) => {
+        Ok(UpdateOutcome::Saved { update, standing }) => {
             let mut result = json!({
                 "version": update.version,
                 "changed": true,
                 "section": update.section,
                 "change": update.change,
             });
+            if standing {
+                result["standing_permission"] = json!(true);
+            }
             if update.change != RuleChange::Removed
                 && let Some(next) = routines_next(state, grant.bot_id).await
             {
                 result["next"] = json!(next);
             }
+            let suffix = if standing {
+                " [standing rule permission]"
+            } else {
+                ""
+            };
             Ok(Done::json(result).logged(format!(
-                "rules version {}: {} {}",
+                "rules version {}: {} {}{suffix}",
                 update.version,
                 update.change.as_str(),
                 update.section
             )))
         }
+        Ok(UpdateOutcome::PendingApproval { question_id }) => {
+            state.grants.park(grant.turn_id).await;
+            Err(Refusal::parked(json!({
+                "status": "pending",
+                "parked": true,
+                "question_id": question_id,
+                "kind": "external",
+                "next": "Nothing was saved yet. The owner sees an approval card with the exact \
+                         diff in your chat with them. End this attempt now; do not wait, poll, \
+                         call notify_owner, or call more tools. If they approve, else.bot saves \
+                         the rule and continues your task.",
+            }))
+            .logged(format!("awaiting rule approval {question_id}")))
+        }
+        Ok(UpdateOutcome::Denied { question_id }) => Err(Refusal::declined(json!({
+            "status": "denied",
+            "question_id": question_id,
+            "next": "The owner declined this rule change. Nothing was saved. Do not call \
+                     rules_update again for it; report the decline in your result.",
+        }))
+        .logged(format!("denied rule change {question_id} by the owner"))),
         Err(RulesError::Invalid(err)) => Err(Refusal::coded("INVALID_RULE", err.to_string())),
         Err(err @ RulesError::NotAllowed) => Err(Refusal::coded("NOT_ALLOWED", err.to_string())),
         Err(err @ RulesError::NotRunning) => Err(Refusal::coded("NOT_RUNNING", err.to_string())),
+        Err(err @ RulesError::AttemptParked) => {
+            Err(Refusal::coded("ATTEMPT_PARKED", err.to_string()))
+        }
+        Err(err @ RulesError::BudgetExhausted) => {
+            Err(Refusal::coded("BUDGET_EXHAUSTED", err.to_string()))
+        }
+        Err(err @ RulesError::Conflict) => Err(Refusal::coded("CONFLICT", err.to_string())),
         Err(err) => {
             tracing::warn!(error = %err, "saving a bot's rules failed");
             Err(Refusal::coded(

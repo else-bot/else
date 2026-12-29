@@ -62,7 +62,9 @@ pub async fn confirm(
     // into it.
     let task = matches!(target, PermissionTarget::Task { .. });
     let reach = super::grant_reach(&mut tx, turn_id).await?;
-    let allowed = if caller.owner_conversation {
+    let allowed = if matches!(target, PermissionTarget::DelegatedRules { .. }) {
+        false
+    } else if caller.owner_conversation {
         !task
             || (matches!(super::scope(&mut tx, turn_id).await?, super::Scope::Bot)
                 && crate::db::delegations::origin(&mut tx, turn_id).await? == Origin::OwnerRequest)
@@ -151,7 +153,8 @@ pub async fn confirm(
             PermissionTarget::Bot
             | PermissionTarget::McpTool { .. }
             | PermissionTarget::ComputerTool { .. }
-            | PermissionTarget::Task { .. } => sqlx::query_scalar(
+            | PermissionTarget::Task { .. }
+            | PermissionTarget::DelegatedRules { .. } => sqlx::query_scalar(
                 "SELECT EXISTS (SELECT 1 FROM bot_permissions WHERE bot_id = ?1 AND question_id = ?2)",
             )
             .bind(caller.bot_id)
@@ -178,6 +181,7 @@ pub async fn confirm(
         PermissionTarget::Routine { .. } => APPROVE_ROUTINE,
         PermissionTarget::McpTool { .. } | PermissionTarget::ComputerTool { .. } => APPROVE_TOOL,
         PermissionTarget::Task { .. } => APPROVE_TASK,
+        PermissionTarget::DelegatedRules { .. } => unreachable!("delegated rules rejected above"),
     };
     let row = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "UPDATE owner_questions SET status = 'answered', answer = ?2,
@@ -195,7 +199,8 @@ pub async fn confirm(
         PermissionTarget::Bot
         | PermissionTarget::McpTool { .. }
         | PermissionTarget::ComputerTool { .. }
-        | PermissionTarget::Task { .. } => {
+        | PermissionTarget::Task { .. }
+        | PermissionTarget::DelegatedRules { .. } => {
             sqlx::query(
                 "INSERT INTO bot_permissions (bot_id, scope, question_id) VALUES (?1, ?2, ?3)
                  ON CONFLICT (bot_id, scope) DO UPDATE SET question_id = excluded.question_id,

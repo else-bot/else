@@ -457,37 +457,1002 @@ async fn a_cleared_file_still_tells_the_next_turn_that_no_rules_apply() {
     h.release(next).await;
 }
 
-#[tokio::test]
-async fn delegated_tasks_and_routine_runs_cannot_edit_rules() {
-    let h = harness(common::TestApp::builder().max_active(2)).await;
-    let main = h.app.main_bot().await;
-    let worker = h.app.create_bot("Work").await;
-    let (root, token) = h.running(&main, GATE).await;
+async fn pending_questions(app: &TestApp, bot: &str) -> Vec<Value> {
+    let snapshot = app
+        .owner("GET", &format!("/v1/bots/{bot}/conversation"), None)
+        .await;
+    assert_eq!(snapshot.status, StatusCode::OK, "{}", snapshot.body);
+    snapshot.body["turns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|turn| turn["questions"].as_array().unwrap())
+        .filter(|q| q["status"] == "pending")
+        .cloned()
+        .collect()
+}
+
+async fn stop_task(app: &TestApp, parent: &str, root: Uuid) {
+    let delegation: Uuid = sqlx::query_scalar(
+        "SELECT id FROM delegations WHERE root_turn_id = ?1 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(root)
+    .fetch_one(&app.db.pool)
+    .await
+    .unwrap();
+    let stopped = app
+        .owner(
+            "POST",
+            &format!("/v1/bots/{parent}/waits/{delegation}/cancel"),
+            None,
+        )
+        .await;
+    assert_eq!(stopped.status, StatusCode::OK, "{}", stopped.body);
+}
+
+async fn delegate_task(
+    h: &common::recorder::Harness,
+    from: &str,
+    to: &str,
+    task: &str,
+) -> (Uuid, Uuid, String) {
+    let (root, token) = h.running(from, GATE).await;
     let pending = tool(
         &h.app,
         &token,
         "delegate",
-        json!({ "target_bot_id": worker, "task": format!("{GATE} Save a rule.") }),
+        json!({ "target_bot_id": to, "task": task }),
     )
     .await;
     pending.ok();
-    let child: Uuid =
-        sqlx::query_scalar("SELECT child_turn_id FROM delegations WHERE root_turn_id = ?1")
-            .bind(root)
+    let child: Uuid = sqlx::query_scalar(
+        "SELECT child_turn_id FROM delegations WHERE root_turn_id = ?1 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(root)
+    .fetch_one(&h.app.db.pool)
+    .await
+    .unwrap();
+    h.release(root).await;
+    let (_, child_token) = h.started(child).await;
+    (root, child, child_token)
+}
+
+#[tokio::test]
+async fn delegated_rule_update_opens_approval_card_and_saves_once_on_approve() {
+    let h = harness(common::TestApp::builder().max_active(2)).await;
+    let main = h.app.main_bot().await;
+    let worker = h.app.create_bot("Scout").await;
+    let (root, child, child_token) = delegate_task(
+        &h,
+        &main,
+        &worker,
+        &format!("{GATE_EVERY_ATTEMPT} Save the DM cap rule."),
+    )
+    .await;
+
+    let instructions = else_api::providers::prompt::instructions(&h.inputs(child).await[0], "/p");
+    assert!(
+        instructions.contains("call rules_update") && instructions.contains("notify_owner"),
+        "{instructions}"
+    );
+
+    let relayed = "Keep DMs to 3 per run.";
+    let parked = tool(
+        &h.app,
+        &child_token,
+        "rules_update",
+        update("DM cap", "Do: send at most 3 DMs per run.", relayed),
+    )
+    .await;
+    assert!(!parked.error, "{}", parked.body);
+    assert_eq!(parked.result["status"], "pending");
+    assert_eq!(parked.result["parked"], true);
+    let question_id = parked.result["question_id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        rules(&h.app, &worker).await["version"],
+        0,
+        "nothing is saved before approval"
+    );
+
+    let open = pending_questions(&h.app, &worker).await;
+    assert_eq!(open.len(), 1);
+    let card = &open[0];
+    assert_eq!(card["id"], question_id);
+    assert!(card["title"].as_str().unwrap().contains("Scout"), "{card}");
+    assert!(card["title"].as_str().unwrap().contains("DM cap"), "{card}");
+    assert!(
+        card["context"]
+            .as_str()
+            .unwrap()
+            .contains("not verified as your words"),
+        "{card}"
+    );
+    assert_eq!(card["action"]["rule_update"]["bot_name"], "Scout");
+    assert_eq!(card["action"]["rule_update"]["section"], "DM cap");
+    assert_eq!(card["action"]["rule_update"]["relayed_words"], relayed);
+    assert!(
+        card["action"]["rule_update"]["diff"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({ "op": "add", "text": "Do: send at most 3 DMs per run." }))
+    );
+
+    h.release(child).await;
+    h.app.wait_turn(root, &["waiting"]).await;
+    h.app.wait_turn(child, &["waiting"]).await;
+
+    else_api::db::turns::lifecycle::recover_after_restart(&h.app.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        rules(&h.app, &worker).await["version"],
+        0,
+        "restart alone saves nothing"
+    );
+
+    let answer_path = format!("/v1/bots/{worker}/questions/{question_id}/answer");
+    let approved = h
+        .app
+        .owner("POST", &answer_path, Some(json!({ "choice": "approve" })))
+        .await;
+    assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+    assert_eq!(approved.body["requeued"], true);
+    assert_eq!(
+        approved.body["question"]["action"]["rule_update"]["saved_version"],
+        1
+    );
+
+    let again = h
+        .app
+        .owner("POST", &answer_path, Some(json!({ "choice": "approve" })))
+        .await;
+    assert_eq!(again.status, StatusCode::OK, "{}", again.body);
+    assert_eq!(again.body["requeued"], false);
+
+    let saved = rules(&h.app, &worker).await;
+    assert_eq!(saved["version"], 1);
+    assert_eq!(saved["sections"][0]["title"], "DM cap");
+    assert_eq!(
+        saved["sections"][0]["body"],
+        "Do: send at most 3 DMs per run."
+    );
+    assert_eq!(saved["history"][0]["author"], "owner");
+    assert!(
+        saved["history"][0]["owner_words"]
+            .as_str()
+            .unwrap()
+            .contains("Approved by owner")
+    );
+    assert_eq!(cards(&h.app, child).await.len(), 1);
+
+    let _next_token = h.continued(child, &child_token).await;
+    let continuation_input = h.inputs(child).await.pop().unwrap();
+    let outcomes = else_api::providers::prompt::outcomes_block(&continuation_input);
+    assert!(
+        outcomes.contains("Approved and saved as version 1"),
+        "{outcomes}"
+    );
+
+    h.release(child).await;
+    h.app.wait_turn(child, &["completed"]).await;
+    h.app.wait_turn(root, &["completed"]).await;
+}
+
+async fn grant_always_approve_rules(h: &common::recorder::Harness, from: &str, to: &str) -> String {
+    let (root, child, token) = delegate_task(
+        h,
+        from,
+        to,
+        &format!("{GATE_EVERY_ATTEMPT} Save first rule."),
+    )
+    .await;
+    let parked = tool(
+        &h.app,
+        &token,
+        "rules_update",
+        update("Tone", "Do: keep replies short.", "Keep replies short."),
+    )
+    .await;
+    let q1 = parked.result["question_id"].as_str().unwrap().to_owned();
+    h.release(child).await;
+    h.app.wait_turn(root, &["waiting"]).await;
+    h.app.wait_turn(child, &["waiting"]).await;
+
+    let approved = h
+        .app
+        .owner(
+            "POST",
+            &format!("/v1/bots/{to}/questions/{q1}/answer"),
+            Some(json!({ "choice": "approve_rules" })),
+        )
+        .await;
+    assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+    let _ = h.continued(child, &token).await;
+    h.release(child).await;
+    h.app.wait_turn(child, &["completed"]).await;
+    h.app.wait_turn(root, &["completed"]).await;
+    format!("rules:{from}")
+}
+
+#[tokio::test]
+async fn always_approve_delegated_rules_skips_next_card_and_is_revocable() {
+    let h = harness(common::TestApp::builder().max_active(3)).await;
+    let main = h.app.main_bot().await;
+    let worker = h.app.create_bot("Scout").await;
+    let scope = grant_always_approve_rules(&h, &main, &worker).await;
+    assert_eq!(rules(&h.app, &worker).await["version"], 1);
+
+    let perms = h
+        .app
+        .owner("GET", &format!("/v1/bots/{worker}/permissions"), None)
+        .await;
+    assert_eq!(perms.status, StatusCode::OK, "{}", perms.body);
+    let listed = perms.body["permissions"].as_array().unwrap();
+    assert!(
+        listed.iter().any(|p| p["scope"] == scope
+            && p["target"]["scope"] == "delegated_rules"
+            && p["target"]["from_bot_id"] == main),
+        "{listed:?}"
+    );
+
+    let (own_turn, _) = h.running(&worker, GATE).await;
+    let own_input = &h.inputs(own_turn).await[0];
+    assert!(
+        own_input.standing_permissions.is_empty(),
+        "owner chat does not list delegated_rules as applicable: {:?}",
+        own_input.standing_permissions
+    );
+    h.release(own_turn).await;
+    h.app.wait_turn(own_turn, &["completed"]).await;
+
+    let (root2, child2, token2) =
+        delegate_task(&h, &main, &worker, &format!("{GATE} Save second rule.")).await;
+    let saved = tool(
+        &h.app,
+        &token2,
+        "rules_update",
+        update("Formatting", "Do: use plain bullets.", "Use plain bullets."),
+    )
+    .await;
+    saved.ok();
+    assert_eq!(saved.result["version"], 2);
+    assert_eq!(saved.result["standing_permission"], true);
+    assert!(pending_questions(&h.app, &worker).await.is_empty());
+    assert_eq!(cards(&h.app, child2).await.len(), 1);
+    h.release(child2).await;
+    h.app.wait_turn(child2, &["completed"]).await;
+    h.app.wait_turn(root2, &["completed"]).await;
+
+    let revoked = h
+        .app
+        .owner(
+            "DELETE",
+            &format!("/v1/bots/{worker}/permissions/{scope}"),
+            None,
+        )
+        .await;
+    assert_eq!(revoked.status, StatusCode::NO_CONTENT, "{}", revoked.body);
+
+    let (root3, child3, token3) = delegate_task(
+        &h,
+        &main,
+        &worker,
+        &format!("{GATE} Save rule after revoke."),
+    )
+    .await;
+    let after_revoke = tool(
+        &h.app,
+        &token3,
+        "rules_update",
+        update("Links", "Do: include URLs.", "Include URLs."),
+    )
+    .await;
+    assert_eq!(
+        after_revoke.result["status"], "pending",
+        "{}",
+        after_revoke.body
+    );
+    assert_eq!(rules(&h.app, &worker).await["version"], 2);
+    h.release(child3).await;
+    h.app.wait_turn(root3, &["waiting"]).await;
+    h.app.wait_turn(child3, &["waiting"]).await;
+    stop_task(&h.app, &main, root3).await;
+    h.app.wait_turn(child3, &["interrupted"]).await;
+    h.app.wait_turn(root3, &["completed"]).await;
+}
+
+#[tokio::test]
+async fn always_approve_delegated_rules_does_not_cover_other_bots_or_other_tools() {
+    let h = harness(common::TestApp::builder().max_active(3)).await;
+    let main = h.app.main_bot().await;
+    let worker = h.app.create_bot("Scout").await;
+    let other_sender = h.app.create_bot("Marketing").await;
+    let other_target = h.app.create_bot("Writer").await;
+    let _ = grant_always_approve_rules(&h, &main, &worker).await;
+
+    let (root1, child1, token1) =
+        delegate_task(&h, &main, &worker, &format!("{GATE} Check other tools.")).await;
+    let host_ask = tool(
+        &h.app,
+        &token1,
+        "ask_permission",
+        json!({ "kind": "destructive", "action": "rm -rf /tmp/demo" }),
+    )
+    .await;
+    assert_eq!(host_ask.result["status"], "pending", "{}", host_ask.body);
+    h.release(child1).await;
+    h.app.wait_turn(root1, &["waiting"]).await;
+    h.app.wait_turn(child1, &["waiting"]).await;
+    stop_task(&h.app, &main, root1).await;
+    h.app.wait_turn(child1, &["interrupted"]).await;
+    h.app.wait_turn(root1, &["completed"]).await;
+
+    let (root2, child2, token2) = delegate_task(
+        &h,
+        &other_sender,
+        &worker,
+        &format!("{GATE} Save marketing rule."),
+    )
+    .await;
+    let from_other = tool(
+        &h.app,
+        &token2,
+        "rules_update",
+        update("Sign-off", "Do: sign as Scout.", "Sign as Scout."),
+    )
+    .await;
+    assert_eq!(
+        from_other.result["status"], "pending",
+        "{}",
+        from_other.body
+    );
+    assert_eq!(rules(&h.app, &worker).await["version"], 1);
+    h.release(child2).await;
+    h.app.wait_turn(root2, &["waiting"]).await;
+    h.app.wait_turn(child2, &["waiting"]).await;
+    stop_task(&h.app, &other_sender, root2).await;
+    h.app.wait_turn(child2, &["interrupted"]).await;
+    h.app.wait_turn(root2, &["completed"]).await;
+
+    let (root3, child3, token3) = delegate_task(
+        &h,
+        &main,
+        &other_target,
+        &format!("{GATE} Save writer rule."),
+    )
+    .await;
+    let to_other = tool(
+        &h.app,
+        &token3,
+        "rules_update",
+        update("Style", "Do: be concise.", "Be concise."),
+    )
+    .await;
+    assert_eq!(to_other.result["status"], "pending", "{}", to_other.body);
+    assert_eq!(rules(&h.app, &other_target).await["version"], 0);
+    h.release(child3).await;
+    h.app.wait_turn(root3, &["waiting"]).await;
+    h.app.wait_turn(child3, &["waiting"]).await;
+    stop_task(&h.app, &main, root3).await;
+    h.app.wait_turn(child3, &["interrupted"]).await;
+    h.app.wait_turn(root3, &["completed"]).await;
+}
+
+#[tokio::test]
+async fn declining_or_stopping_a_delegated_rule_card_saves_nothing() {
+    let h = harness(common::TestApp::builder().max_active(3)).await;
+    let main = h.app.main_bot().await;
+    let worker = h.app.create_bot("Scout").await;
+
+    let (root1, child1, token1) = delegate_task(
+        &h,
+        &main,
+        &worker,
+        &format!("{GATE_EVERY_ATTEMPT} Change tone."),
+    )
+    .await;
+    let parked = tool(
+        &h.app,
+        &token1,
+        "rules_update",
+        update("Tone", "Do: write poems.", "Write poems."),
+    )
+    .await;
+    let q1 = parked.result["question_id"].as_str().unwrap().to_owned();
+    h.release(child1).await;
+    h.app.wait_turn(root1, &["waiting"]).await;
+    h.app.wait_turn(child1, &["waiting"]).await;
+
+    let denied = h
+        .app
+        .owner(
+            "POST",
+            &format!("/v1/bots/{worker}/questions/{q1}/answer"),
+            Some(json!({ "choice": "deny" })),
+        )
+        .await;
+    assert_eq!(denied.status, StatusCode::OK, "{}", denied.body);
+    assert_eq!(rules(&h.app, &worker).await["version"], 0);
+    let cont1 = h.continued(child1, &token1).await;
+    let retry_denied = tool(
+        &h.app,
+        &cont1,
+        "rules_update",
+        update("Tone", "Do: write poems.", "Write poems."),
+    )
+    .await;
+    assert_eq!(
+        retry_denied.result["status"], "denied",
+        "{}",
+        retry_denied.body
+    );
+    assert_eq!(rules(&h.app, &worker).await["version"], 0);
+    h.release(child1).await;
+    h.app.wait_turn(child1, &["completed"]).await;
+    h.app.wait_turn(root1, &["completed"]).await;
+
+    let (root2, child2, token2) =
+        delegate_task(&h, &main, &worker, &format!("{GATE} Stop test.")).await;
+    let parked2 = tool(
+        &h.app,
+        &token2,
+        "rules_update",
+        update("Tone", "Do: yell.", "Yell."),
+    )
+    .await;
+    assert_eq!(parked2.result["status"], "pending");
+    h.release(child2).await;
+    h.app.wait_turn(root2, &["waiting"]).await;
+    h.app.wait_turn(child2, &["waiting"]).await;
+    stop_task(&h.app, &main, root2).await;
+    h.app.wait_turn(child2, &["interrupted"]).await;
+    h.app.wait_turn(root2, &["completed"]).await;
+    assert_eq!(rules(&h.app, &worker).await["version"], 0);
+    assert!(pending_questions(&h.app, &worker).await.is_empty());
+}
+
+#[tokio::test]
+async fn stale_section_refreshes_diff_without_overwriting_or_contradictory_outcomes() {
+    let h = harness(common::TestApp::builder().max_active(3)).await;
+    let main = h.app.main_bot().await;
+    let worker = h.app.create_bot("Scout").await;
+
+    let (seed, seed_token) = h.running(&worker, GATE).await;
+    tool(
+        &h.app,
+        &seed_token,
+        "rules_update",
+        update("Tone", "Do: keep replies short.", "Keep replies short."),
+    )
+    .await
+    .ok();
+    h.release(seed).await;
+    h.app.wait_turn(seed, &["completed"]).await;
+    assert_eq!(rules(&h.app, &worker).await["version"], 1);
+
+    let (root, child, token) = delegate_task(
+        &h,
+        &main,
+        &worker,
+        &format!("{GATE_EVERY_ATTEMPT} Update tone."),
+    )
+    .await;
+    let parked = tool(
+        &h.app,
+        &token,
+        "rules_update",
+        update("Tone", "Do: be ultra-brief.", "Be ultra-brief."),
+    )
+    .await;
+    let q_stale = parked.result["question_id"].as_str().unwrap().to_owned();
+    h.release(child).await;
+    h.app.wait_turn(root, &["waiting"]).await;
+    h.app.wait_turn(child, &["waiting"]).await;
+
+    let cleared = h
+        .app
+        .owner(
+            "POST",
+            &format!("/v1/bots/{worker}/rules/restore"),
+            Some(json!({ "version": 0, "expected_version": 1 })),
+        )
+        .await;
+    assert_eq!(cleared.status, StatusCode::OK, "{}", cleared.body);
+    assert_eq!(rules(&h.app, &worker).await["version"], 2);
+
+    let stale_resp = h
+        .app
+        .owner(
+            "POST",
+            &format!("/v1/bots/{worker}/questions/{q_stale}/answer"),
+            Some(json!({ "choice": "approve_rules" })),
+        )
+        .await;
+    assert_eq!(
+        stale_resp.status,
+        StatusCode::CONFLICT,
+        "{}",
+        stale_resp.body
+    );
+    assert_eq!(stale_resp.body["error"]["code"], "rule_changed");
+    assert_eq!(rules(&h.app, &worker).await["version"], 2);
+    let perms = h
+        .app
+        .owner("GET", &format!("/v1/bots/{worker}/permissions"), None)
+        .await;
+    assert!(perms.body["permissions"].as_array().unwrap().is_empty());
+
+    let open = pending_questions(&h.app, &worker).await;
+    assert_eq!(open.len(), 1);
+    let q_fresh = open[0]["id"].as_str().unwrap().to_owned();
+    assert_ne!(q_fresh, q_stale);
+    assert_eq!(open[0]["action"]["rule_update"]["change"], "added");
+    assert_eq!(
+        open[0]["action"]["rule_update"]["diff"],
+        json!([
+            { "op": "add", "text": "## Tone" },
+            { "op": "add", "text": "Do: be ultra-brief." }
+        ])
+    );
+
+    let approved = h
+        .app
+        .owner(
+            "POST",
+            &format!("/v1/bots/{worker}/questions/{q_fresh}/answer"),
+            Some(json!({ "choice": "approve" })),
+        )
+        .await;
+    assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+    assert_eq!(rules(&h.app, &worker).await["version"], 3);
+    assert_eq!(
+        rules(&h.app, &worker).await["sections"][0]["body"],
+        "Do: be ultra-brief."
+    );
+    let _ = h.continued(child, &token).await;
+    let continuation_input = h.inputs(child).await.pop().unwrap();
+    let outcomes = else_api::providers::prompt::outcomes_block(&continuation_input);
+    assert!(
+        outcomes.contains("Approved and saved as version 3"),
+        "{outcomes}"
+    );
+    assert!(
+        !outcomes.contains("Not approved"),
+        "superseded stale card must not emit a contradictory outcome: {outcomes}"
+    );
+    h.release(child).await;
+    h.app.wait_turn(child, &["completed"]).await;
+    h.app.wait_turn(root, &["completed"]).await;
+}
+
+#[tokio::test]
+async fn approving_after_a_different_section_changed_keeps_both_changes() {
+    let h = harness(common::TestApp::builder().max_active(3)).await;
+    let main = h.app.main_bot().await;
+    let worker = h.app.create_bot("Scout").await;
+
+    let (root, child, token) = delegate_task(
+        &h,
+        &main,
+        &worker,
+        &format!("{GATE_EVERY_ATTEMPT} Add DM cap."),
+    )
+    .await;
+    let parked = tool(
+        &h.app,
+        &token,
+        "rules_update",
+        update("DM cap", "Do: at most 3 DMs per run.", "3 DMs per run."),
+    )
+    .await;
+    let question_id = parked.result["question_id"].as_str().unwrap().to_owned();
+    h.release(child).await;
+    h.app.wait_turn(root, &["waiting"]).await;
+    h.app.wait_turn(child, &["waiting"]).await;
+
+    let worker_id: Uuid = worker.parse().unwrap();
+    sqlx::query(
+        "INSERT INTO bot_rules (bot_id, version, markdown, section, change, owner_words, author, diff)
+         VALUES (?1, 1, '## Tone\nShort.\n', 'Tone', 'added', 'Be short.', 'bot', '[]')",
+    )
+    .bind(worker_id)
+    .execute(&h.app.db.pool)
+    .await
+    .unwrap();
+
+    let approved = h
+        .app
+        .owner(
+            "POST",
+            &format!("/v1/bots/{worker}/questions/{question_id}/answer"),
+            Some(json!({ "choice": "approve" })),
+        )
+        .await;
+    assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+    let saved = rules(&h.app, &worker).await;
+    assert_eq!(saved["version"], 2);
+    let titles: Vec<&str> = saved["sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles, ["Tone", "DM cap"]);
+    let _ = h.continued(child, &token).await;
+    h.release(child).await;
+    h.app.wait_turn(child, &["completed"]).await;
+    h.app.wait_turn(root, &["completed"]).await;
+}
+
+#[tokio::test]
+async fn typed_always_allow_answers_a_fresh_rule_card_and_ignores_a_stale_one() {
+    let h = harness(common::TestApp::builder().max_active(3)).await;
+    let main = h.app.main_bot().await;
+    let worker = h.app.create_bot("Scout").await;
+
+    let (root1, child1, token1) = delegate_task(
+        &h,
+        &main,
+        &worker,
+        &format!("{GATE_EVERY_ATTEMPT} Save tone rule."),
+    )
+    .await;
+    let parked1 = tool(
+        &h.app,
+        &token1,
+        "rules_update",
+        update("Tone", "Do: be direct.", "Be direct."),
+    )
+    .await;
+    assert_eq!(parked1.result["status"], "pending");
+    h.release(child1).await;
+    h.app.wait_turn(root1, &["waiting"]).await;
+    h.app.wait_turn(child1, &["waiting"]).await;
+
+    let _ = h.send(&worker, "Always allow.").await;
+    assert_eq!(rules(&h.app, &worker).await["version"], 1);
+    let perms = h
+        .app
+        .owner("GET", &format!("/v1/bots/{worker}/permissions"), None)
+        .await;
+    let scope = format!("rules:{main}");
+    assert!(
+        perms.body["permissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["scope"] == scope),
+        "{}",
+        perms.body
+    );
+    let _ = h.continued(child1, &token1).await;
+    h.release(child1).await;
+    h.app.wait_turn(child1, &["completed"]).await;
+    h.app.wait_turn(root1, &["completed"]).await;
+
+    let revoked = h
+        .app
+        .owner(
+            "DELETE",
+            &format!("/v1/bots/{worker}/permissions/{scope}"),
+            None,
+        )
+        .await;
+    assert_eq!(revoked.status, StatusCode::NO_CONTENT);
+
+    let (root2, child2, token2) = delegate_task(
+        &h,
+        &main,
+        &worker,
+        &format!("{GATE_EVERY_ATTEMPT} Update tone rule."),
+    )
+    .await;
+    let parked2 = tool(
+        &h.app,
+        &token2,
+        "rules_update",
+        update("Tone", "Do: be super brief.", "Be super brief."),
+    )
+    .await;
+    assert_eq!(parked2.result["status"], "pending");
+    h.release(child2).await;
+    h.app.wait_turn(root2, &["waiting"]).await;
+    h.app.wait_turn(child2, &["waiting"]).await;
+
+    let cleared = h
+        .app
+        .owner(
+            "POST",
+            &format!("/v1/bots/{worker}/rules/restore"),
+            Some(json!({ "version": 0, "expected_version": 1 })),
+        )
+        .await;
+    assert_eq!(cleared.status, StatusCode::OK, "{}", cleared.body);
+    assert_eq!(rules(&h.app, &worker).await["version"], 2);
+
+    let _ = h.send(&worker, "Always allow.").await;
+    assert_eq!(
+        rules(&h.app, &worker).await["version"],
+        2,
+        "typed Always allow must not save a stale rule card"
+    );
+    let perms = h
+        .app
+        .owner("GET", &format!("/v1/bots/{worker}/permissions"), None)
+        .await;
+    assert!(perms.body["permissions"].as_array().unwrap().is_empty());
+    let _ = h.continued(child2, &token2).await;
+    h.release(child2).await;
+    h.app.wait_turn(child2, &["completed"]).await;
+    h.app.wait_turn(root2, &["completed"]).await;
+}
+
+#[tokio::test]
+async fn stale_section_at_question_budget_withdraws_without_saving_and_requeues() {
+    let h = harness(common::TestApp::builder().max_active(3)).await;
+    let main = h.app.main_bot().await;
+    let worker = h.app.create_bot("Scout").await;
+    let worker_id: Uuid = worker.parse().unwrap();
+
+    let (seed, seed_token) = h.running(&worker, GATE).await;
+    tool(
+        &h.app,
+        &seed_token,
+        "rules_update",
+        update("Tone", "Do: be concise.", "Be concise."),
+    )
+    .await
+    .ok();
+    h.release(seed).await;
+    h.app.wait_turn(seed, &["completed"]).await;
+
+    let (root, child, token) = delegate_task(
+        &h,
+        &main,
+        &worker,
+        &format!("{GATE_EVERY_ATTEMPT} Update tone."),
+    )
+    .await;
+    let parked = tool(
+        &h.app,
+        &token,
+        "rules_update",
+        update("Tone", "Do: use bullets.", "Use bullets."),
+    )
+    .await;
+    let q_stale = parked.result["question_id"].as_str().unwrap().to_owned();
+    h.release(child).await;
+    h.app.wait_turn(root, &["waiting"]).await;
+    h.app.wait_turn(child, &["waiting"]).await;
+
+    for i in 1..else_api::app::questions::MAX_PER_TURN {
+        sqlx::query(
+            "INSERT INTO owner_questions (id, bot_id, turn_id, attempt, kind, title, choices, status, answer, settled_at, delivered_attempt)
+             VALUES (?1, ?2, ?3, 1, 'choice', ?4, '[{\"id\":\"a\",\"label\":\"Yes\"}]', 'answered', 'a', strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now'), 1)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(worker_id)
+        .bind(child)
+        .bind(format!("Prior question {i}"))
+        .execute(&h.app.db.pool)
+        .await
+        .unwrap();
+    }
+
+    let cleared = h
+        .app
+        .owner(
+            "POST",
+            &format!("/v1/bots/{worker}/rules/restore"),
+            Some(json!({ "version": 0, "expected_version": 1 })),
+        )
+        .await;
+    assert_eq!(cleared.status, StatusCode::OK, "{}", cleared.body);
+
+    let stale_resp = h
+        .app
+        .owner(
+            "POST",
+            &format!("/v1/bots/{worker}/questions/{q_stale}/answer"),
+            Some(json!({ "choice": "approve" })),
+        )
+        .await;
+    assert_eq!(
+        stale_resp.status,
+        StatusCode::CONFLICT,
+        "{}",
+        stale_resp.body
+    );
+    assert_eq!(stale_resp.body["error"]["code"], "rule_changed");
+    assert_eq!(rules(&h.app, &worker).await["version"], 2);
+    assert!(pending_questions(&h.app, &worker).await.is_empty());
+
+    let _ = h.continued(child, &token).await;
+    h.release(child).await;
+    h.app.wait_turn(child, &["completed"]).await;
+    h.app.wait_turn(root, &["completed"]).await;
+}
+
+#[tokio::test]
+async fn routine_webhook_mail_and_social_origins_and_their_tasks_cannot_edit_rules() {
+    let h = harness(common::TestApp::builder().max_active(3)).await;
+    let main = h.app.main_bot().await;
+    let worker = h.app.create_bot("Work").await;
+    let main_id: Uuid = main.parse().unwrap();
+
+    let (setup, token) = h.running(&main, GATE).await;
+    let created = tool(
+        &h.app,
+        &token,
+        "routine_create",
+        json!({ "name": "Check", "prompt": format!("{GATE} Run check."), "cron": "0 9 * * *" }),
+    )
+    .await;
+    created.ok();
+    let routine_id = created.result["routine"]["id"].as_str().unwrap().to_owned();
+    h.release(setup).await;
+    h.app.wait_turn(setup, &["completed"]).await;
+
+    let due: chrono::DateTime<chrono::Utc> = created.result["routine"]["next_run_at"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let admitted =
+        else_api::db::routines::admit_due(&h.app.db.pool, &h.app.state.registry, None, due, 8)
+            .await
+            .unwrap();
+    assert_eq!(admitted.queued, 1);
+    h.app.scheduler.wake();
+    let run_turn: Uuid =
+        sqlx::query_scalar("SELECT turn_id FROM routine_runs WHERE routine_id = ?1")
+            .bind(routine_id.parse::<Uuid>().unwrap())
             .fetch_one(&h.app.db.pool)
             .await
             .unwrap();
-    let (_, child_token) = h.started(child).await;
-    let args = update("Tone", "Short.", "Be short.");
-    let denied = tool(&h.app, &child_token, "rules_update", args.clone()).await;
-    assert_eq!(denied.status, StatusCode::FORBIDDEN);
+    let (_, run_token) = h.started(run_turn).await;
 
-    let forged = h.grant_with(child, vec![Tool::Rules]).await;
-    let refused = tool(&h.app, &forged, "rules_update", args).await;
-    assert_eq!(refused.code(), "NOT_ALLOWED");
+    let args = update("Tone", "Short.", "Be short.");
+    assert_eq!(
+        tool(&h.app, &run_token, "rules_update", args.clone())
+            .await
+            .status,
+        StatusCode::FORBIDDEN
+    );
+    let forged_run = h.grant_with(run_turn, vec![Tool::Rules]).await;
+    assert_eq!(
+        tool(&h.app, &forged_run, "rules_update", args.clone())
+            .await
+            .code(),
+        "NOT_ALLOWED"
+    );
+
+    let delegated = tool(
+        &h.app,
+        &run_token,
+        "delegate",
+        json!({ "target_bot_id": worker, "task": format!("{GATE} Save a rule.") }),
+    )
+    .await;
+    delegated.ok();
+    let routine_child: Uuid =
+        sqlx::query_scalar("SELECT child_turn_id FROM delegations WHERE root_turn_id = ?1")
+            .bind(run_turn)
+            .fetch_one(&h.app.db.pool)
+            .await
+            .unwrap();
+    h.release(run_turn).await;
+    let (_, child_token) = h.started(routine_child).await;
+    assert_eq!(
+        tool(&h.app, &child_token, "rules_update", args.clone())
+            .await
+            .status,
+        StatusCode::FORBIDDEN
+    );
+    let forged_child = h.grant_with(routine_child, vec![Tool::Rules]).await;
+    assert_eq!(
+        tool(&h.app, &forged_child, "rules_update", args.clone())
+            .await
+            .code(),
+        "NOT_ALLOWED"
+    );
+    assert!(pending_questions(&h.app, &worker).await.is_empty());
+    h.release(routine_child).await;
+    h.app.wait_turn(routine_child, &["completed"]).await;
+    h.app.wait_turn(run_turn, &["completed"]).await;
+
+    for (label, item_kind, with_social) in [
+        ("webhook", "routine", false),
+        ("mail", "connector", false),
+        ("social", "connector", true),
+    ] {
+        let (root, _) = h.running(&main, GATE).await;
+        sqlx::query(
+            "UPDATE items SET kind = ?2 WHERE id = (SELECT owner_item_id FROM turns WHERE id = ?1)",
+        )
+        .bind(root)
+        .bind(item_kind)
+        .execute(&h.app.db.pool)
+        .await
+        .unwrap();
+        if with_social {
+            let conn_id = Uuid::new_v4();
+            sqlx::query(
+                "INSERT INTO social_connections (id, provider, remote_id, display_name, state,
+                     credential_salt, credential)
+                 VALUES (?1, 'telegram', ?2, 'Test', 'active', X'01', X'02')",
+            )
+            .bind(conn_id)
+            .bind(format!("remote-{label}"))
+            .execute(&h.app.db.pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO social_deliveries (connection_id, event_id, bot_id, trigger_id,
+                     destination, message_id, turn_id)
+                 VALUES (?1, ?2, ?3, ?4, 'c1', ?2, ?5)",
+            )
+            .bind(conn_id)
+            .bind(format!("msg-{label}"))
+            .bind(main_id)
+            .bind(Uuid::new_v4())
+            .bind(root)
+            .execute(&h.app.db.pool)
+            .await
+            .unwrap();
+        }
+        let forged_root = h.grant_with(root, vec![Tool::Rules]).await;
+        assert_eq!(
+            tool(&h.app, &forged_root, "rules_update", args.clone())
+                .await
+                .code(),
+            "NOT_ALLOWED",
+            "direct {label}"
+        );
+        if !with_social {
+            let forged_del = h.grant_with(root, vec![Tool::Delegate]).await;
+            let del = tool(
+                &h.app,
+                &forged_del,
+                "delegate",
+                json!({ "target_bot_id": worker, "task": format!("{GATE} {label} rule") }),
+            )
+            .await;
+            del.ok();
+            let child: Uuid =
+                sqlx::query_scalar("SELECT child_turn_id FROM delegations WHERE root_turn_id = ?1")
+                    .bind(root)
+                    .fetch_one(&h.app.db.pool)
+                    .await
+                    .unwrap();
+            h.release(root).await;
+            let (_, ctok) = h.started(child).await;
+            assert_eq!(
+                tool(&h.app, &ctok, "rules_update", args.clone())
+                    .await
+                    .status,
+                StatusCode::FORBIDDEN,
+                "delegated {label}"
+            );
+            let forged_c = h.grant_with(child, vec![Tool::Rules]).await;
+            assert_eq!(
+                tool(&h.app, &forged_c, "rules_update", args.clone())
+                    .await
+                    .code(),
+                "NOT_ALLOWED",
+                "forged delegated {label}"
+            );
+            h.release(child).await;
+            h.app.wait_turn(child, &["completed"]).await;
+            h.app.wait_turn(root, &["completed"]).await;
+        } else {
+            h.release(root).await;
+            h.app.wait_turn(root, &["completed"]).await;
+        }
+    }
+    assert_eq!(rules(&h.app, &main).await["version"], 0);
     assert_eq!(rules(&h.app, &worker).await["version"], 0);
-    h.release(child).await;
-    h.release(root).await;
+    assert!(pending_questions(&h.app, &worker).await.is_empty());
 }
 
 #[tokio::test]

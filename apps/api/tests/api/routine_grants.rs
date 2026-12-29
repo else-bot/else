@@ -748,14 +748,18 @@ async fn upgrading_removes_the_bot_grant_option_from_pending_routine_cards() {
         refused,
         Err(else_api::db::owner_questions::SettleError::InvalidChoice)
     ));
-    let approved = else_api::db::owner_questions::answer(
-        &db.pool,
-        bot,
-        question,
-        &Answer::Single("approve".into()),
-    )
-    .await
-    .unwrap();
+    let else_api::db::owner_questions::AnswerOutcome::Settled(approved) =
+        else_api::db::owner_questions::answer(
+            &db.pool,
+            bot,
+            question,
+            &Answer::Single("approve".into()),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected settled approval");
+    };
     assert!(approved.question.approved());
     assert!(
         else_api::db::owner_questions::permissions(&db.pool, bot)

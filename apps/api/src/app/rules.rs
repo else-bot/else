@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use else_wire::rules::{self as wire, RuleChange, RuleSection};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use similar::{Algorithm, ChangeTag};
 
 pub const MAX_TITLE_CHARS: usize = 80;
@@ -121,6 +122,10 @@ pub struct Edit {
 }
 
 impl Edit {
+    pub fn body(&self) -> &str {
+        &self.body
+    }
+
     pub fn parse(title: &str, body: &str) -> Result<Self, InvalidRules> {
         if title.contains('\0') || body.contains('\0') {
             return Err(InvalidRules::Nul);
@@ -268,6 +273,14 @@ impl Rules {
 
     pub fn is_empty(&self) -> bool {
         self.sections.is_empty()
+    }
+
+    /// SHA-256 hex digest of the named section's body, or `None` when absent.
+    pub fn section_sha256(&self, title: &str) -> Option<String> {
+        self.sections
+            .iter()
+            .find(|s| same_title(&s.title, title))
+            .map(|s| hex::encode(Sha256::digest(s.body.as_bytes())))
     }
 
     /// Set one section. A matching title (ignoring case) keeps its place and

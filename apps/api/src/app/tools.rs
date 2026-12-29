@@ -528,7 +528,7 @@ pub const TOOLS: &[ToolDef] = &[
         &[Tool::Social],
     )
     .logs(social_action),
-    ToolDef::listed(ToolId::RulesUpdate, "rules_update", &[Tool::Rules]),
+    ToolDef::listed(ToolId::RulesUpdate, "rules_update", &[Tool::Rules]).parking(),
     // Previews read the project, which only turns with the computer may do.
     ToolDef::listed(ToolId::VisualPreview, "visual_preview", &[Tool::Computer]),
     ToolDef::deferred(

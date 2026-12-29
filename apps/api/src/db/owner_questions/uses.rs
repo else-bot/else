@@ -127,6 +127,25 @@ pub async fn record_use(
     Ok(true)
 }
 
+/// Stamps an approval whose effect ran atomically inside settlement as completed.
+pub(super) async fn mark_completed_in(
+    tx: &mut SqliteConnection,
+    question_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    let rows = sqlx::query(
+        "UPDATE owner_questions
+         SET used_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now'),
+             use_outcome = ?2
+         WHERE id = ?1 AND used_at IS NULL AND use_outcome IS NULL",
+    )
+    .bind(question_id)
+    .bind(UseOutcome::Completed)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    Ok(rows == 1)
+}
+
 /// An approved tool call that ran in a turn that did not complete.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RanAction {
@@ -182,7 +201,8 @@ async fn ran(
         "SELECT t.turn_no, t.status,
                 coalesce(json_extract(q.action, '$.tool'),
                          iif(json_type(q.action, '$.bot_deletion') IS NOT NULL, 'delete_bot', NULL),
-                         iif(json_type(q.action, '$.email_removal') IS NOT NULL, 'mail_disconnect', NULL)),
+                         iif(json_type(q.action, '$.email_removal') IS NOT NULL, 'mail_disconnect', NULL),
+                         iif(json_type(q.action, '$.rule_update') IS NOT NULL, 'rules_update', NULL)),
                 q.title, q.used_at,
                 q.use_outcome
          FROM owner_questions q JOIN turns t ON t.id = q.turn_id

@@ -57,6 +57,7 @@ pub const APPROVE_FOREVER: &str = "approve_forever";
 pub const APPROVE_ROUTINE: &str = "approve_routine";
 pub const APPROVE_TOOL: &str = "approve_tool";
 pub const APPROVE_TASK: &str = "approve_task";
+pub const APPROVE_RULES: &str = "approve_rules";
 
 /// Where a standing approval applies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -72,6 +73,8 @@ pub enum Standing {
     /// One declared task on one target, with one effect, in the bot's owner
     /// requests and scheduled runs of its routines.
     Task,
+    /// Delegated rule updates passed on by one specific asking bot to this bot.
+    Rules,
 }
 
 #[derive(
@@ -214,6 +217,9 @@ pub enum Action {
     MailAttachments {
         mail_attachments: MailAttachments,
     },
+    RuleUpdate {
+        rule_update: Box<RuleUpdateApproval>,
+    },
 }
 
 impl Action {
@@ -350,6 +356,30 @@ pub struct MailFile {
     pub size: u64,
 }
 
+/// A rule update requested by a delegated task from another bot, awaiting the
+/// owner's approval before saving.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuleUpdateApproval {
+    pub bot_id: Uuid,
+    pub bot_name: String,
+    pub from_bot_id: Uuid,
+    pub from_bot_name: String,
+    pub section: String,
+    pub content: String,
+    pub change: crate::app::rules::ChangeKind,
+    pub diff: Vec<crate::app::rules::DiffLine>,
+    /// Words relayed by the asking bot, never verified as the owner's own words.
+    pub relayed_words: String,
+    /// SHA-256 hex digest of the section body when the diff was computed, or
+    /// `None` when the section did not exist yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_section_sha256: Option<String>,
+    /// Saved rules version once approved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_version: Option<i64>,
+}
+
 fn hash(parts: &[&[u8]]) -> [u8; 32] {
     let mut hasher = Sha256::new();
     for part in parts {
@@ -459,6 +489,21 @@ impl From<&Action> for wire::QuestionAction {
                         })
                         .collect(),
                 },
+            },
+            Action::RuleUpdate { rule_update } => Self::RuleUpdate {
+                rule_update: Box::new(wire::RuleUpdate {
+                    bot_id: Some(rule_update.bot_id),
+                    bot_name: rule_update.bot_name.clone(),
+                    from_bot_id: Some(rule_update.from_bot_id),
+                    from_bot_name: rule_update.from_bot_name.clone(),
+                    section: rule_update.section.clone(),
+                    content: rule_update.content.clone(),
+                    change: rule_update.change.into(),
+                    diff: rule_update.diff.iter().map(Into::into).collect(),
+                    relayed_words: rule_update.relayed_words.clone(),
+                    base_section_sha256: rule_update.base_section_sha256.clone(),
+                    saved_version: rule_update.saved_version,
+                }),
             },
         }
     }

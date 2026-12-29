@@ -139,16 +139,29 @@ fn delegated_rules(input: &TurnInput, sender: Option<&(Uuid, String)>) -> String
             "Saved task permissions do not apply to this task: call ask_permission \
              before each sensitive host action."
         };
+        let (cards, retry_note) = if delegation.can_edit_rules()
+            && !delegation.can_edit_rules_directly()
+        {
+            (
+                "social_connect, request_secret, ask_owner, drafts, rules_update, and gated tool calls",
+                " (rules_update saves automatically on approval)",
+            )
+        } else {
+            (
+                "social_connect, request_secret, ask_owner, drafts, and gated tool calls",
+                "",
+            )
+        };
         format!(
             "{handing}{follow_ups} {root} started this task and you act for the \
              owner, so when the work needs the owner, ask the owner yourself instead of \
-             reporting back: social_connect, request_secret, ask_owner, drafts, and gated \
-             tool calls show their cards in your own chat with the owner and return parked. \
-             End the attempt then; you continue after the owner answers, and retry an \
-             approved call exactly once. Unless a tool result says standing permission \
-             applies, a gated destructive or external tool call, or an MCP sign-in, asks \
-             this way. {saved} If it returns pending, end this attempt; if the continuation \
-             says it was approved, do exactly that host action once without asking again."
+             reporting back: {cards} show their cards in your own chat with the owner and \
+             return parked. End the attempt then; you continue after the owner answers, and \
+             retry an approved call exactly once{retry_note}. \
+             Unless a tool result says standing permission applies, a gated destructive or \
+             external tool call, or an MCP sign-in, asks this way. {saved} If it returns \
+             pending, end this attempt; if the continuation says it was approved, do exactly \
+             that host action once without asking again."
         )
     } else {
         format!(
@@ -265,11 +278,17 @@ fn agent(input: &TurnInput, project: &str, delegation_rules: &str) -> String {
     } else {
         ""
     };
-    let rules_rules = if input.delegation.can_edit_rules() {
+    let rules_rules = if input.delegation.can_edit_rules_directly() {
         "Call rules_update only when the owner says to remember or always or never do \
          something, describes a recurring workflow, corrects your mistake, or changes a rule. \
          Quote their exact words and save before you reply. Never save praise, a reaction, an \
          inferred preference, or a one-off request.\n\n"
+    } else if input.delegation.can_edit_rules() {
+        "When this task asks to add, change, or remove one of your rules, call rules_update \
+         with the words passed on by the asking bot; it opens an approval card in your chat \
+         with the owner and parks. Never report blocked or call notify_owner for a rule change. \
+         End this attempt when it returns parked; if approved, else.bot saves the rule and \
+         continues your task.\n\n"
     } else {
         ""
     };
