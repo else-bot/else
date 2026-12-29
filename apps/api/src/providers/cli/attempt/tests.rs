@@ -582,3 +582,164 @@ async fn an_owner_stop_gives_up_as_uncertain() {
         TurnOutcome::Interrupted
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_multi_minute_tool_call_publishes_once_at_30s_ignores_heartbeats_detects_silence_and_clears()
+ {
+    use std::sync::Mutex;
+    use tokio::sync::mpsc;
+
+    struct LiveChannel {
+        rx: mpsc::UnboundedReceiver<Value>,
+    }
+
+    #[async_trait]
+    impl Channel for LiveChannel {
+        type Message = Value;
+        async fn next(&mut self) -> Result<Option<Value>, String> {
+            Ok(self.rx.recv().await)
+        }
+        async fn interrupt(&mut self) {}
+    }
+
+    struct ToolProto;
+
+    impl Protocol for ToolProto {
+        type Message = Value;
+        type Terminal = ();
+
+        fn on(&mut self, message: &Value) -> Result<Vec<Event<()>>, Violation> {
+            Ok(match message["kind"].as_str().unwrap() {
+                "accept" => vec![Event::Accepted {
+                    model: "m".into(),
+                    native_turn: "t".into(),
+                }],
+                "start" => vec![Event::ToolStarted {
+                    id: message["id"].as_str().unwrap().into(),
+                    kind: StepKind::Command,
+                }],
+                "progress" => vec![Event::ToolProgress {
+                    id: message["id"].as_str().unwrap().into(),
+                }],
+                "finish" => vec![Event::ToolFinished {
+                    id: message["id"].as_str().unwrap().into(),
+                }],
+                "end" => vec![Event::Finished(())],
+                _ => return Err(Violation::policy("bad")),
+            })
+        }
+
+        fn outcome(&self, (): (), stopping: Option<StopCause>, accepted: bool) -> TurnOutcome {
+            Plain.outcome((), stopping, accepted)
+        }
+
+        fn tool_quiet_after(&self) -> Option<Duration> {
+            Some(Duration::from_secs(90))
+        }
+    }
+
+    #[derive(Default)]
+    struct StepLog {
+        steps: Mutex<Vec<Option<else_wire::turns::ActiveStep>>>,
+    }
+
+    #[async_trait]
+    impl TurnSink for StepLog {
+        async fn sending(&self) -> Result<(), crate::app::providers::Fenced> {
+            Ok(())
+        }
+        async fn running(&self) -> Result<(), crate::app::providers::Fenced> {
+            Ok(())
+        }
+        async fn text(&self, _: &str) -> Result<(), crate::app::providers::Fenced> {
+            Ok(())
+        }
+        async fn end_message(&self) -> Result<(), crate::app::providers::Fenced> {
+            Ok(())
+        }
+        async fn session(
+            &self,
+            _: &crate::app::providers::SessionState,
+        ) -> Result<(), crate::app::providers::Fenced> {
+            Ok(())
+        }
+        async fn reported(&self, _: &Value, _: &str) -> Result<(), crate::app::providers::Fenced> {
+            Ok(())
+        }
+        async fn active_step(&self, step: Option<else_wire::turns::ActiveStep>) {
+            self.steps.lock().unwrap().push(step);
+        }
+    }
+
+    let (tx, rx) = mpsc::unbounded_channel();
+    let input = input();
+    let sink = std::sync::Arc::new(StepLog::default());
+    let sink_driver = sink.clone();
+    let driver = tokio::spawn(async move {
+        let mut turn = PreparedTurn::new(&input, "fp".into(), Opened::Fresh("n".into()));
+        let mut channel = LiveChannel { rx };
+        drive(
+            &mut channel,
+            &mut ToolProto,
+            &mut turn,
+            sink_driver.as_ref(),
+            &Stop::default(),
+            "P",
+        )
+        .await
+    });
+
+    tx.send(json!({"kind": "accept"})).unwrap();
+    tx.send(json!({"kind": "start", "id": "c1"})).unwrap();
+    tokio::task::yield_now().await;
+
+    tokio::time::advance(Duration::from_secs(29)).await;
+    tokio::task::yield_now().await;
+    assert_eq!(sink.steps.lock().unwrap().len(), 0);
+
+    tokio::time::advance(Duration::from_secs(1)).await;
+    tokio::task::yield_now().await;
+    {
+        let steps = sink.steps.lock().unwrap();
+        assert_eq!(steps.len(), 1);
+        let step = steps[0].as_ref().unwrap();
+        assert_eq!(step.kind, StepKind::Command);
+        assert_eq!(step.quiet_since, None);
+    }
+
+    for _ in 0..7 {
+        tx.send(json!({"kind": "progress", "id": "c1"})).unwrap();
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(30)).await;
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        sink.steps.lock().unwrap().len(),
+        1,
+        "steady heartbeats must not rebroadcast"
+    );
+
+    tokio::time::advance(Duration::from_secs(60)).await;
+    tokio::task::yield_now().await;
+    {
+        let steps = sink.steps.lock().unwrap();
+        assert_eq!(steps.len(), 2);
+        let step = steps[1].as_ref().unwrap();
+        assert_eq!(step.kind, StepKind::Command);
+        assert!(step.quiet_since.is_some());
+    }
+
+    tx.send(json!({"kind": "finish", "id": "c1"})).unwrap();
+    tx.send(json!({"kind": "end"})).unwrap();
+    let ended = driver.await.unwrap();
+    assert_eq!(
+        ended,
+        Ended::Terminal {
+            outcome: TurnOutcome::Completed,
+            resumable: true,
+        }
+    );
+    let steps = sink.steps.lock().unwrap();
+    assert_eq!(steps.len(), 3);
+    assert_eq!(steps[2], None);
+}

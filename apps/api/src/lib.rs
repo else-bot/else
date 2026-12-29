@@ -19,6 +19,7 @@ pub mod grants;
 pub mod handoff;
 pub mod host_jobs;
 pub mod http;
+pub mod live_steps;
 pub mod maintenance;
 pub mod mcp;
 pub mod memory_worker;

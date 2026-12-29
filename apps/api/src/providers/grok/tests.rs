@@ -284,7 +284,19 @@ fn each_tool_use_counts_as_a_tool_call() {
     let call = json!({"type":"assistant","message":{"content":[
         {"type":"tool_use","name":"run_terminal_command","id":"c1","input":{}},
         {"type":"tool_use","name":"run_terminal_command","id":"c2","input":{}}]}});
-    assert_eq!(t.on(&call), Ok(vec![Event::ToolCalled, Event::ToolCalled]));
+    assert_eq!(
+        t.on(&call),
+        Ok(vec![
+            Event::ToolStarted {
+                id: "c1".into(),
+                kind: else_wire::turns::StepKind::Command,
+            },
+            Event::ToolStarted {
+                id: "c2".into(),
+                kind: else_wire::turns::StepKind::Command,
+            },
+        ])
+    );
     assert_eq!(t.on(&call), Ok(vec![]), "a repeated report counts once");
 }
 
@@ -358,7 +370,7 @@ fn only_elsebot_mcp_calls_are_allowed_and_parking_is_preserved() {
     t.on(&json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"c1","name":"use_tool","input":{"tool_name":"elsebot__ask_owner"}}]}})).unwrap();
     assert_eq!(
         t.on(&json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"c1","content":"{\"parked\":true}"}]}})),
-        Ok(vec![Event::Parked])
+        Ok(vec![Event::ToolFinished { id: "c1".into() }, Event::Parked])
     );
     for name in ["other__ask_owner", "mcp__other__ask_owner"] {
         assert!(t.on(&json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"c2","name":"use_tool","input":{"tool_name":name}}]}})).is_err());

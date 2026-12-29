@@ -73,13 +73,22 @@ async fn snapshot(
         return Err(bot_deleted());
     }
     let bot = &snapshot.bot;
+    let live_step = state.live_steps.current(bot.id).await;
+    let mut turns: Vec<wire::turns::Turn> = snapshot.turns.iter().map(Into::into).collect();
+    if let Some(live) = live_step
+        && let Some(turn) = turns
+            .iter_mut()
+            .find(|turn| turn.id == live.turn_id && turn.status.is_working())
+    {
+        turn.active_step = Some(live.step);
+    }
     Ok(Json(wire::conversation::Snapshot {
         conversation_id: Some(bot.conversation_id),
         bot_id: Some(bot.id),
         selected_provider_id: bot.selected_provider_id.clone(),
         event_cursor: encode_cursor(state.server_instance_id, bot.id, snapshot.last_event_seq),
         items: snapshot.items.iter().map(Into::into).collect(),
-        turns: snapshot.turns.iter().map(Into::into).collect(),
+        turns,
         activity: bot.into(),
         older_before_seq: snapshot.older_before_seq,
         extras: snapshot.extras,

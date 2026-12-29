@@ -138,6 +138,7 @@ impl From<&TurnRecord> for wire::turns::Turn {
             computer_handoffs: turn.computer_handoffs.iter().map(Into::into).collect(),
             owner_notices: turn.owner_notices.iter().map(Into::into).collect(),
             retryable: turn.retryable(),
+            active_step: None,
         }
     }
 }

@@ -85,6 +85,7 @@ pub struct AppState {
     pub grants: Arc<crate::grants::Grants>,
     pub events: crate::events::EventHub,
     pub(crate) bots_feed: ws::BotsFeed,
+    pub live_steps: crate::live_steps::LiveSteps,
     /// Nonsecret identity of this API process, used to bind event cursors.
     pub server_instance_id: Uuid,
     pub auth_failures: auth::FailureLimiter,

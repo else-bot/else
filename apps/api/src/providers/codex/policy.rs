@@ -1,11 +1,13 @@
 //! What Codex may do in a turn, checked from its own reports.
 
+use else_wire::turns::StepKind;
 use serde_json::{Value, json};
 
 use super::super::codex_rpc::{AppServer, Incoming};
 use super::{Codex, RPC_TIMEOUT};
 use crate::app::providers::{FailureCode, LimitWindow, Profile, Steer, TurnOutcome};
 use crate::app::tools::{SERVER_NAME, TOOL_NAMES};
+use crate::live_steps::step_kind_for_elsebot;
 use crate::providers::cli::attempt::{Event, Protocol, StopCause, Violation};
 use crate::providers::cli::turn::ToolSet;
 use crate::providers::prompt;
@@ -368,12 +370,20 @@ impl Protocol for TurnEvents<'_> {
         let mut events = Vec::new();
         match method {
             "item/completed"
-                if params["item"]["type"] == "mcpToolCall"
-                    && params["item"]["tool"].as_str().is_some_and(|t| {
-                        crate::app::tools::parks(t, &params["item"]["result"])
-                    }) =>
+                if params["item"]["type"].as_str().is_some_and(|kind| {
+                    kind == "mcpToolCall" || HOST_TOOL_ITEMS.contains(&kind)
+                }) =>
             {
-                events.push(Event::Parked);
+                if let Some(id) = params["item"]["id"].as_str().filter(|id| !id.is_empty()) {
+                    events.push(Event::ToolFinished { id: id.to_owned() });
+                }
+                if params["item"]["type"] == "mcpToolCall"
+                    && params["item"]["tool"]
+                        .as_str()
+                        .is_some_and(|t| crate::app::tools::parks(t, &params["item"]["result"]))
+                {
+                    events.push(Event::Parked);
+                }
             }
             // `turn/steer` input comes back as a user message carrying the
             // `clientUserMessageId` it was given, once started and once
@@ -388,12 +398,25 @@ impl Protocol for TurnEvents<'_> {
                 }
             }
             "item/started" => {
-                self.check_item(&params["item"])?;
-                if params["item"]["type"]
+                let item = &params["item"];
+                self.check_item(item)?;
+                if item["type"]
                     .as_str()
                     .is_some_and(|kind| kind == "mcpToolCall" || HOST_TOOL_ITEMS.contains(&kind))
                 {
-                    events.push(Event::ToolCalled);
+                    if let Some(id) = item["id"].as_str().filter(|id| !id.is_empty()) {
+                        events.push(Event::ToolStarted {
+                            id: id.to_owned(),
+                            kind: codex_step_kind(item),
+                        });
+                    } else {
+                        events.push(Event::ToolCalled);
+                    }
+                }
+            }
+            "item/commandExecution/outputDelta" | "item/mcpToolCall/progress" => {
+                if let Some(id) = params["itemId"].as_str().filter(|id| !id.is_empty()) {
+                    events.push(Event::ToolProgress { id: id.to_owned() });
                 }
             }
             "item/agentMessage/delta" => {
@@ -438,5 +461,17 @@ impl Protocol for TurnEvents<'_> {
 
     fn outcome(&self, completed: Completed, _: Option<StopCause>, _: bool) -> TurnOutcome {
         outcome(completed)
+    }
+}
+
+fn codex_step_kind(item: &Value) -> StepKind {
+    match item["type"].as_str() {
+        Some("commandExecution") => StepKind::Command,
+        Some("fileChange") => StepKind::EditFiles,
+        Some("mcpToolCall") => item["tool"]
+            .as_str()
+            .map(step_kind_for_elsebot)
+            .unwrap_or(StepKind::Tool),
+        _ => StepKind::Tool,
     }
 }

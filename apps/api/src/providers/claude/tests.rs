@@ -296,7 +296,10 @@ fn an_offered_tool_call_counts_once_and_an_unoffered_one_never() {
     };
     assert_eq!(
         t.on(&call("toolu_1", &offered)),
-        Ok(vec![Event::ToolCalled])
+        Ok(vec![Event::ToolStarted {
+            id: "toolu_1".into(),
+            kind: else_wire::turns::StepKind::Tool,
+        }])
     );
     assert_eq!(
         t.on(&call("toolu_1", &offered)),
@@ -322,7 +325,9 @@ fn a_heartbeat_for_a_slow_main_thread_tool_call_is_not_a_sub_agent() {
     .unwrap();
     assert_eq!(
         t.on(&heartbeat("toolu_1", "mcp__elsebot__mcp_request")),
-        Ok(Emitted::new())
+        Ok(vec![Event::ToolProgress {
+            id: "toolu_1".into(),
+        }])
     );
     for (parent, tool) in [
         ("toolu_unknown", "mcp__elsebot__mcp_request"),
@@ -403,7 +408,10 @@ fn a_call_to_an_unoffered_name_that_the_cli_refuses_keeps_the_turn() {
     .unwrap();
     let parked = t.on(&json!({"type":"user","message":{"content":[
         {"type":"tool_result","tool_use_id":"d1","content":[{"type":"text","text":"{\"status\":\"pending\",\"parked\":true}"}]}]}}));
-    assert_eq!(parked, Ok(vec![Event::Parked]));
+    assert_eq!(
+        parked,
+        Ok(vec![Event::ToolFinished { id: "d1".into() }, Event::Parked])
+    );
 }
 
 #[test]
@@ -416,7 +424,10 @@ fn a_pending_delegation_or_secret_request_is_noticed_from_its_tool_result() {
     .unwrap();
     let events = t.on(&json!({"type":"user","message":{"content":[
             {"type":"tool_result","tool_use_id":"d1","content":[{"type":"text","text":"{\"status\":\"pending\",\"parked\":true}"}]}]}}));
-    assert_eq!(events, Ok(vec![Event::Parked]));
+    assert_eq!(
+        events,
+        Ok(vec![Event::ToolFinished { id: "d1".into() }, Event::Parked])
+    );
     let mut t = tracker();
     t.on(
         &json!({"type":"assistant","message":{"model":"claude-haiku-5-5","content":[
@@ -427,7 +438,14 @@ fn a_pending_delegation_or_secret_request_is_noticed_from_its_tool_result() {
     let events = t.on(&json!({"type":"user","message":{"content":[
             {"type":"tool_result","tool_use_id":"m1","content":[{"type":"text","text":"pending"}]},
             {"type":"tool_result","tool_use_id":"s1","content":[{"type":"text","text":"{\"status\":\"pending\",\"parked\":true}"}]}]}}));
-    assert_eq!(events, Ok(vec![Event::Parked]));
+    assert_eq!(
+        events,
+        Ok(vec![
+            Event::ToolFinished { id: "m1".into() },
+            Event::ToolFinished { id: "s1".into() },
+            Event::Parked,
+        ])
+    );
 }
 
 #[test]
@@ -1771,4 +1789,211 @@ fn a_gateway_refusing_the_key_ends_the_turn_at_the_first_retry() {
         tracker().on(&retry(401)).unwrap().is_empty(),
         "a direct login keeps the CLI's own retries"
     );
+}
+
+#[tokio::test]
+async fn stream_with_text_between_tool_calls_saves_every_message_and_hides_arguments() {
+    use crate::app::providers::{DelegationContext, Origin};
+    use crate::db::turn_sink::SqliteSink;
+    use crate::providers::cli::attempt::{Channel, Ended, drive};
+    use crate::providers::cli::session::{Opened, PreparedTurn};
+    use std::collections::VecDeque;
+
+    struct Scripted(VecDeque<Value>);
+
+    #[async_trait]
+    impl Channel for Scripted {
+        type Message = Value;
+        async fn next(&mut self) -> Result<Option<Value>, String> {
+            Ok(self.0.pop_front())
+        }
+        async fn interrupt(&mut self) {}
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let url = crate::config::DatabaseUrl::new(format!(
+        "sqlite://{}?mode=rwc",
+        dir.path().join("test.sqlite3").display()
+    ));
+    let pool = crate::db::connect(&url).await.unwrap();
+    crate::db::migrate(&pool).await.unwrap();
+    crate::db::installation::setup(&pool).await.unwrap();
+    let bot = crate::db::bots::list(&pool, false)
+        .await
+        .unwrap()
+        .bots
+        .remove(0);
+    let accepted = crate::db::turns::accept(
+        &pool,
+        crate::db::turns::SendRequest {
+            bot_id: bot.id,
+            request_id: Uuid::new_v4(),
+            text: "Check everything",
+            hidden: false,
+            parts: &[],
+            reaction: None,
+            requested_provider: Some("claude"),
+            provider_id: "claude",
+            uses_profile: false,
+            open_draft: None,
+            answers_notice: None,
+        },
+        crate::db::turns::Admission::Open,
+    )
+    .await
+    .unwrap();
+    let claimed = crate::db::turns::claim_next(&pool, &[], true)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(claimed.id, accepted.turn.id);
+    let input = TurnInput {
+        bot_id: bot.id,
+        conversation_id: bot.conversation_id,
+        turn_id: accepted.turn.id,
+        turn_no: accepted.turn.turn_no,
+        bot_name: "Worker".into(),
+        text: "Check everything".into(),
+        parts: Vec::new(),
+        steered: Vec::new(),
+        files: Vec::new(),
+        profile: None,
+        history: Vec::new(),
+        session: None,
+        tool_grant: None,
+        memory: None,
+        attempt: 1,
+        delegation: DelegationContext {
+            origin: Origin::OwnerRequest,
+            ..Default::default()
+        },
+        secrets: Vec::new(),
+        questions: Vec::new(),
+        standing_permissions: Vec::new(),
+        draft_tasks: Vec::new(),
+        outgoing_drafts: Vec::new(),
+        social_setups: Vec::new(),
+        mcp_waits: Vec::new(),
+        mcp_waits_in_progress: Vec::new(),
+        job_waits: Vec::new(),
+        mcps: None,
+        skill_installs: Vec::new(),
+        computer_handoffs: Vec::new(),
+        computer_control: None,
+        host_disk: None,
+        skills: None,
+        handoff: None,
+        jobs: Vec::new(),
+        run: None,
+        rules: None,
+        ran_actions: Vec::new(),
+        earlier_replies: Vec::new(),
+        limit_continuation: None,
+    };
+    let sink = SqliteSink::new(pool.clone(), &input, ID, None);
+    sink.sending().await.unwrap();
+
+    let secret_cmd =
+        "curl -H 'Authorization: Bearer SECRET_TOKEN_XYZ' https://private.internal/secret.txt";
+    let mut tools = claude_home::HOST_TOOLS
+        .iter()
+        .map(|t| (*t).to_owned())
+        .collect::<Vec<_>>();
+    tools.extend(claude_home::tool_names());
+
+    let stream = vec![
+        init(tools.clone(), connected()),
+        json!({"type":"user","uuid":"u-1","isReplay":true,"message":{"role":"user","content":"Check everything"}}),
+        json!({"type":"stream_event","event":{"type":"message_start","message":{"model":"claude-haiku-5-5"}}}),
+        json!({"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}}),
+        json!({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Step 1: reading the config."}}}),
+        json!({"type":"assistant","message":{"model":"claude-haiku-5-5","content":[{"type":"text","text":"Step 1: reading the config."}]}}),
+        json!({"type":"assistant","message":{"model":"claude-haiku-5-5","content":[{"type":"tool_use","id":"toolu_1","name":"Read","input":{"file_path":"/private/secrets.env"}}]}}),
+        json!({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"ok"}]}}),
+        json!({"type":"stream_event","event":{"type":"message_start","message":{"model":"claude-haiku-5-5"}}}),
+        json!({"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}}),
+        json!({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Step 2: searching the repository."}}}),
+        json!({"type":"assistant","message":{"model":"claude-haiku-5-5","content":[{"type":"text","text":"Step 2: searching the repository."}]}}),
+        json!({"type":"assistant","message":{"model":"claude-haiku-5-5","content":[{"type":"tool_use","id":"toolu_2","name":"Grep","input":{"pattern":"api_key"}}]}}),
+        json!({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_2","content":"found"}]}}),
+        json!({"type":"stream_event","event":{"type":"message_start","message":{"model":"claude-haiku-5-5"}}}),
+        json!({"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}}),
+        json!({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Step 3: running the check."}}}),
+        json!({"type":"assistant","message":{"model":"claude-haiku-5-5","content":[{"type":"text","text":"Step 3: running the check."}]}}),
+        json!({"type":"assistant","message":{"model":"claude-haiku-5-5","content":[{"type":"tool_use","id":"toolu_3","name":"Bash","input":{"command":secret_cmd}}]}}),
+        heartbeat("toolu_3", "Bash"),
+        json!({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_3","content":"done"}]}}),
+        json!({"type":"stream_event","event":{"type":"message_start","message":{"model":"claude-haiku-5-5"}}}),
+        json!({"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}}),
+        json!({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"All checks passed."}}}),
+        json!({"type":"assistant","message":{"model":"claude-haiku-5-5","content":[{"type":"text","text":"All checks passed."}]}}),
+        json!({"type":"result","subtype":"success","is_error":false,"result":"All checks passed."}),
+    ];
+
+    let mut inspect = Tracker::new(tools.clone(), "claude-haiku-5-5", "u-1");
+    let mut emitted = Vec::new();
+    for event in &stream {
+        emitted.extend(inspect.on(event).unwrap());
+    }
+    let debug = format!("{emitted:?}");
+    assert!(!debug.contains("SECRET_TOKEN_XYZ"), "{debug}");
+    assert!(!debug.contains("/private/secrets.env"), "{debug}");
+    assert!(!debug.contains("private.internal"), "{debug}");
+    assert!(emitted.contains(&Event::ToolStarted {
+        id: "toolu_3".into(),
+        kind: else_wire::turns::StepKind::Command,
+    }));
+    assert!(emitted.contains(&Event::ToolProgress {
+        id: "toolu_3".into(),
+    }));
+    assert!(emitted.contains(&Event::ToolFinished {
+        id: "toolu_3".into(),
+    }));
+
+    let mut channel = Scripted(stream.into());
+    let mut proto = Tracker::new(tools, "claude-haiku-5-5", "u-1");
+    let mut prepared = PreparedTurn::new(&input, "fp".into(), Opened::Fresh("s-1".into()));
+    let ended = drive(
+        &mut channel,
+        &mut proto,
+        &mut prepared,
+        &sink,
+        &Stop::default(),
+        "Claude",
+    )
+    .await;
+    assert_eq!(
+        ended,
+        Ended::Terminal {
+            outcome: TurnOutcome::Completed,
+            resumable: true,
+        }
+    );
+    sink.finish(&TurnOutcome::Completed).await.unwrap();
+
+    let saved: Vec<String> = sqlx::query_scalar(
+        "SELECT text FROM items WHERE turn_id = ?1 AND kind = 'assistant' ORDER BY seq",
+    )
+    .bind(accepted.turn.id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        saved,
+        vec![
+            "Step 1: reading the config.",
+            "Step 2: searching the repository.",
+            "Step 3: running the check.",
+            "All checks passed.",
+        ]
+    );
+
+    let remembered: Vec<String> = sqlx::query_scalar(
+        "SELECT body FROM memory_entry WHERE bot_id = ?1 AND kind = 'assistant_message' ORDER BY seq",
+    )
+    .bind(bot.id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(remembered, saved);
 }

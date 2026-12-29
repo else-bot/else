@@ -68,6 +68,9 @@ const PROGRESS_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 pub struct SqliteSink {
     state: Actor<SinkState>,
     flush_wanted: Arc<tokio::sync::Notify>,
+    bot_id: Uuid,
+    turn_id: Uuid,
+    live_steps: Option<crate::live_steps::LiveSteps>,
 }
 
 impl SqliteSink {
@@ -79,6 +82,9 @@ impl SqliteSink {
     ) -> Self {
         let flush_wanted = Arc::new(tokio::sync::Notify::new());
         Self {
+            bot_id: input.bot_id,
+            turn_id: input.turn_id,
+            live_steps: None,
             state: Actor::new(SinkState {
                 pool,
                 turn_id: input.turn_id,
@@ -143,6 +149,11 @@ impl SqliteSink {
             }),
             flush_wanted,
         }
+    }
+
+    pub fn with_live_steps(mut self, live_steps: crate::live_steps::LiveSteps) -> Self {
+        self.live_steps = Some(live_steps);
+        self
     }
 
     pub async fn flush_wanted(&self) {
@@ -822,6 +833,15 @@ impl TurnSink for SqliteSink {
         self.state
             .call_async(|state| Box::pin(state.tool_called()))
             .await;
+    }
+    async fn active_step(&self, step: Option<else_wire::turns::ActiveStep>) {
+        if let Some(live_steps) = &self.live_steps {
+            let next = step.map(|step| else_wire::turns::TurnStep {
+                turn_id: self.turn_id,
+                step,
+            });
+            live_steps.publish(self.bot_id, next).await;
+        }
     }
     async fn usage(&self, usage: crate::app::providers::Usage) {
         self.state
